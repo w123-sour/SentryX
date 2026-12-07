@@ -57,6 +57,26 @@ flowchart LR
 
 ## 五、本地启动
 
+### 方式一：一键脚本（推荐）
+
+前置：先在 Windows 启动 **Docker Desktop**，等托盘图标变绿（脚本会检测 daemon，没起来会直接报错退出）。
+
+```bash
+cd "C:/Users/13396/学习/2.语音陪伴工单智能体"
+bash scripts/dev.sh
+```
+
+脚本自动完成：`docker compose up -d` 起 PostgreSQL + Redis 容器 → 等数据库就绪 →
+`alembic upgrade head` 建 14 张表 + 两个 HNSW 向量索引 → 启动 FastAPI。
+首次运行会拉取镜像，数据存在 Docker 卷里，重复运行不会重复建表。
+
+打开 <http://127.0.0.1:8000/docs> 查看全部路由；健康检查 `GET /healthz`。
+不用库时执行 `docker compose down` 收掉容器（数据卷保留）。
+
+### 方式二：手工步骤（不使用 Docker）
+
+先自行准备 PostgreSQL 15+（含 pgvector 扩展）与 Redis 6+，再执行：
+
 ```bash
 uv sync --extra dev
 cp .env.example .env          # 按需修改数据库/Redis/JWT 密钥
@@ -64,7 +84,7 @@ uv run alembic upgrade head   # 建 14 张表 + 两个 HNSW 向量索引
 uv run uvicorn companion.main:app --reload --port 8000
 ```
 
-打开 <http://127.0.0.1:8000/docs> 查看全部路由；健康检查 `GET /healthz`。
+项目路径按你的实际位置调整；`.env` 里的 `DATABASE_URL` / `REDIS_URL` 要指向你自己的服务。
 
 ## 六、验证
 
