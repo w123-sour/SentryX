@@ -97,3 +97,6 @@ migrations/versions/0001_initial.py   初始迁移
 - 外部依赖全部是 mock adapter；上线实现接口后改配置即可，业务代码不动
 - 业务 CRUD 目前返回占位数据；真实落库逻辑按路由注释逐条替换
 - 微信推送形态锁定公众号模板消息，DB 与接口已预留 `channel` 字段便于多渠道切换
+- 护工 token 由 `/api/v1/auth/staff` 签发时必须携带 `elder_ids`（按排班授权负责的长者），
+  服务端自动生成 `elder:<id>` scope，不接受调用方手写通配；骨架阶段由调用方传入，
+  后续接真排班系统时需在服务端补一层校验

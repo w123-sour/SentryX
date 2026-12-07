@@ -56,6 +56,40 @@ async def test_staff_token_needs_elder_scope(client: AsyncClient) -> None:
     assert resp.status_code == 403  # 未授权该长者
 
 
+async def test_staff_token_requires_elder_ids(client: AsyncClient) -> None:
+    resp = await client.post("/api/v1/auth/staff", json={
+        "identity_type": "staff", "subject": "staff-1", "elder_ids": [],
+    })
+    assert resp.status_code == 400
+
+
+async def test_staff_token_can_access_own_elder(client: AsyncClient) -> None:
+    resp = await client.post("/api/v1/auth/staff", json={
+        "identity_type": "staff", "subject": "staff-1", "elder_ids": ["elder-1"],
+    })
+    assert resp.status_code == 200
+    token = resp.json()["data"]["access_token"]
+
+    detail = await client.get(
+        "/api/v1/elders/elder-1",
+        headers={"Authorization": f"Bearer {token}", "X-Elder-Id": "elder-1"},
+    )
+    assert detail.status_code == 200
+
+
+async def test_staff_token_cannot_access_other_elder(client: AsyncClient) -> None:
+    resp = await client.post("/api/v1/auth/staff", json={
+        "identity_type": "staff", "subject": "staff-1", "elder_ids": ["elder-1"],
+    })
+    token = resp.json()["data"]["access_token"]
+
+    detail = await client.get(
+        "/api/v1/elders/elder-2",
+        headers={"Authorization": f"Bearer {token}", "X-Elder-Id": "elder-2"},
+    )
+    assert detail.status_code == 403  # token 里只有 elder:elder-1
+
+
 async def test_expired_token_rejected(client: AsyncClient) -> None:
     from companion.config import get_settings
 
