@@ -16,15 +16,30 @@ permissions:
 env:
   UV_FROZEN: "1"
 
+# 说明：本仓库是 SHA-256 对象格式（提交哈希 64 位），GitHub 不会稳定提供
+# refs/pull/N/merge，actions/checkout 按 SHA 拉取会报 "couldn't find remote ref"。
+# 因此这里统一按引用名拉取（PR 用 refs/pull/N/head，push 用 refs/heads/<branch>），
+# 对 fork 来的 PR 同样有效。
+
 jobs:
   lint:
     name: lint
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v5
-        with:
-          # SHA-256 仓库下 GitHub 不会稳定提供 refs/pull/N/merge，改为按 head SHA 拉取
-          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+      - name: Checkout
+        env:
+          REPO: ${{ github.repository }}
+          PR: ${{ github.event.pull_request.number }}
+          BRANCH: ${{ github.ref_name }}
+        run: |
+          git init -q .
+          git remote add origin "https://github.com/${REPO}.git"
+          if [ -n "${PR}" ]; then
+            git fetch -q --no-tags --depth=1 origin "refs/pull/${PR}/head"
+          else
+            git fetch -q --no-tags --depth=1 origin "refs/heads/${BRANCH}"
+          fi
+          git checkout -q --detach FETCH_HEAD
       - uses: astral-sh/setup-uv@v6
         with:
           python-version: "3.12"
@@ -39,10 +54,20 @@ jobs:
     name: typecheck
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v5
-        with:
-          # SHA-256 仓库下 GitHub 不会稳定提供 refs/pull/N/merge，改为按 head SHA 拉取
-          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+      - name: Checkout
+        env:
+          REPO: ${{ github.repository }}
+          PR: ${{ github.event.pull_request.number }}
+          BRANCH: ${{ github.ref_name }}
+        run: |
+          git init -q .
+          git remote add origin "https://github.com/${REPO}.git"
+          if [ -n "${PR}" ]; then
+            git fetch -q --no-tags --depth=1 origin "refs/pull/${PR}/head"
+          else
+            git fetch -q --no-tags --depth=1 origin "refs/heads/${BRANCH}"
+          fi
+          git checkout -q --detach FETCH_HEAD
       - uses: astral-sh/setup-uv@v6
         with:
           python-version: "3.12"
@@ -55,10 +80,20 @@ jobs:
     name: test
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v5
-        with:
-          # SHA-256 仓库下 GitHub 不会稳定提供 refs/pull/N/merge，改为按 head SHA 拉取
-          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+      - name: Checkout
+        env:
+          REPO: ${{ github.repository }}
+          PR: ${{ github.event.pull_request.number }}
+          BRANCH: ${{ github.ref_name }}
+        run: |
+          git init -q .
+          git remote add origin "https://github.com/${REPO}.git"
+          if [ -n "${PR}" ]; then
+            git fetch -q --no-tags --depth=1 origin "refs/pull/${PR}/head"
+          else
+            git fetch -q --no-tags --depth=1 origin "refs/heads/${BRANCH}"
+          fi
+          git checkout -q --detach FETCH_HEAD
       - uses: astral-sh/setup-uv@v6
         with:
           python-version: "3.12"
@@ -71,10 +106,20 @@ jobs:
     name: migrations
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v5
-        with:
-          # SHA-256 仓库下 GitHub 不会稳定提供 refs/pull/N/merge，改为按 head SHA 拉取
-          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+      - name: Checkout
+        env:
+          REPO: ${{ github.repository }}
+          PR: ${{ github.event.pull_request.number }}
+          BRANCH: ${{ github.ref_name }}
+        run: |
+          git init -q .
+          git remote add origin "https://github.com/${REPO}.git"
+          if [ -n "${PR}" ]; then
+            git fetch -q --no-tags --depth=1 origin "refs/pull/${PR}/head"
+          else
+            git fetch -q --no-tags --depth=1 origin "refs/heads/${BRANCH}"
+          fi
+          git checkout -q --detach FETCH_HEAD
       - uses: astral-sh/setup-uv@v6
         with:
           python-version: "3.12"
