@@ -1,0 +1,54 @@
+"""aiortc PeerConnection 管理骨架：只搭媒体通道，不做 ASR/TTS 实现。"""
+
+from __future__ import annotations
+
+import logging
+from typing import Any
+
+from aiortc import RTCPeerConnection, RTCSessionDescription
+
+logger = logging.getLogger(__name__)
+
+
+class PeerManager:
+    """按 session_id 管理 WebRTC 连接，连接断开时自动回收。"""
+
+    def __init__(self) -> None:
+        self._peers: dict[str, RTCPeerConnection] = {}
+
+    async def create_answer(self, session_id: str, sdp: str, elder_id: str) -> str:
+        pc = self._peers.get(session_id)
+        if pc is None:
+            pc = RTCPeerConnection()
+            self._peers[session_id] = pc
+
+            @pc.on("datachannel")
+            def on_datachannel(channel: Any) -> None:
+                @channel.on("message")
+                def on_message(message: Any) -> None:
+                    # 骨架：回声通道，真实实现把消息转给 System One
+                    channel.send(f"echo: {message}")
+
+            @pc.on("connectionstatechange")
+            async def on_state_change() -> None:
+                if pc.connectionState in ("failed", "closed", "disconnected"):
+                    await self.close(session_id)
+
+            logger.info("WebRTC 连接建立 session=%s elder_id=%s", session_id, elder_id)
+
+        await pc.setRemoteDescription(RTCSessionDescription(sdp=sdp, type="offer"))
+        answer = await pc.createAnswer()
+        await pc.setLocalDescription(answer)
+        return pc.localDescription.sdp  # type: ignore[union-attr]
+
+    async def add_ice(self, session_id: str, candidate: dict[str, Any]) -> None:
+        pc = self._peers.get(session_id)
+        if pc is None:
+            raise KeyError(f"未知 session_id: {session_id}")
+        await pc.addIceCandidate(candidate)
+
+    async def close(self, session_id: str) -> None:
+        pc = self._peers.pop(session_id, None)
+        if pc is not None:
+            await pc.close()
+            logger.info("WebRTC 连接关闭 session=%s", session_id)

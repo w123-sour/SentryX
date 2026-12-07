@@ -1,1 +1,99 @@
-# SentryX
+# Companion — 语音陪伴工单智能体
+
+> 部署在 CCRC 康养社区长者卧室 10 寸平板上的 3D 数字人后端 **FastAPI 骨架**。
+> 骨架已落地：HTTP API、JWT 三身份鉴权、三道隔离闸门、14 张表 + pgvector 迁移、
+> WebRTC 信令、LangGraph 主控 Agent、System One 可替换 mock 分类器、外部依赖 mock adapter。
+
+## 一、业务目标
+
+**谁付钱、谁使用、谁最痛**：付钱的是康养机构（B 端），每天使用的是 75–95 岁长者（C 端），
+最痛的是护工（漏服担责）和异地子女（信息不对称）。
+
+- 单人间用药提醒口头确认率 ≥ 85%，漏服工单 15 分钟内到达护工端
+- 长者日均主动对话 ≥ 3 次，每次 ≥ 2 分钟
+- 每日健康采集完成率 ≥ 90%，结构化字段完整率 ≥ 80%
+- 家属日报推送打开率 ≥ 60%
+- 端到端延迟 ≤ 2 秒（P95）；System One 分类 ≤ 200ms、准确率 ≥ 90%、敏感召回 ≥ 95%
+- ≥ 60% 请求在快决策层闭环；单人间身份识别 ≥ 99%，双人间 ≥ 90%
+- 接口自动化测试覆盖率 ≥ 70%，核心 Tool 与权限场景 100%
+
+## 二、架构
+
+```mermaid
+flowchart LR
+    PAD[长者平板 WebRTC+3D] --> RTC[WebRTC 信令 / aiortc]
+    NURSE[护工看板] --> API[FastAPI HTTP API]
+    FAMILY[家属 H5] --> API
+    API --> S1[System One 快决策<br/>mock 分类器]
+    S1 -->|简单意图| AGENT[LangGraph Supervisor<br/>+ 5 个子 Agent]
+    S1 -->|敏感告警| HIS[护工工单 / HIS]
+    AGENT --> ADAPTER[mock adapter<br/>ASR/TTS/推送/片库]
+    API --> PG[(PostgreSQL + pgvector)]
+    API --> REDIS[(Redis 会话/限流)]
+```
+
+三层分工：高频确定意图走快决策直接路由，复杂多步进受约束主控 Agent，
+高危副作用（建工单/通知陪护）走 HITL 子图，不自动越级。
+
+## 三、业务边界（非目标）
+
+- 不做医疗诊断：只记录和提醒，异常值统一走"建议问医生"话术并告警人工
+- 不替代 SOS 紧急呼叫：红色按钮直连护士站
+- 不做高精度 3D 建模和动捕：现成 VRM + 文本驱动口型
+- 不做 AI 歌曲生成/演唱，不用盗版曲库/影库
+- 不依赖商业 Jev API：System One 用开源中文权重，可本地部署
+- 不接支付、采购、门禁等物业系统
+- 不存完整病历和原始录音：只存结构化摘要与脱敏文本，原始音频 72 小时删除
+- 不做移动端原生 App：家属侧只做最简 H5
+- 不做多租户 SaaS：MVP 单社区部署
+- 不做完整 diarization：重叠语音时主动问"谁在说话"
+
+## 四、环境准备
+
+- **uv**（本项目包管理器，已验证 0.12.17）
+- **Python 3.12.8**：写在 `.python-version`，`uv sync` 会自动拉取
+- **PostgreSQL 15+ 并启用 pgvector 扩展**（迁移脚本会自动 `CREATE EXTENSION`）
+- **Redis 6+**（会话状态与限流，骨架阶段延迟连接、不阻塞启动）
+
+## 五、本地启动
+
+```bash
+uv sync --extra dev
+cp .env.example .env          # 按需修改数据库/Redis/JWT 密钥
+uv run alembic upgrade head   # 建 14 张表 + 两个 HNSW 向量索引
+uv run uvicorn companion.main:app --reload --port 8000
+```
+
+打开 <http://127.0.0.1:8000/docs> 查看全部路由；健康检查 `GET /healthz`。
+
+## 六、验证
+
+```bash
+uv run pytest              # 鉴权 / 三道闸门 / adapter / 敏感告警用例
+uv run pytest --cov=companion --cov-report=term-missing
+```
+
+## 七、目录结构
+
+```
+src/companion/
+  main.py                 应用装配、lifespan、异常处理
+  config.py               pydantic-settings 配置
+  api/                    路由与依赖注入（deps.py 集中注入身份）
+  schemas/                Pydantic 请求/响应契约
+  domain/models.py        SQLAlchemy 14 张表 + pgvector
+  infra/                  数据库、Redis、外部依赖 mock adapter
+  security/               JWT 三身份、RBAC、三道隔离闸门
+  system_one/             快决策接口 + 可替换 mock 分类器
+  agents/                 LangGraph Supervisor + 5 个子 Agent 骨架
+  rtc/                    WebRTC 信令 + aiortc PeerConnection
+  tests/                  鉴权、闸门、adapter 用例
+migrations/versions/0001_initial.py   初始迁移
+```
+
+## 八、骨架边界（后续迭代点）
+
+- System One 当前是确定性关键词 mock；接真模型只需实现 `SystemOneClassifier` 并在工厂注册
+- 外部依赖全部是 mock adapter；上线实现接口后改配置即可，业务代码不动
+- 业务 CRUD 目前返回占位数据；真实落库逻辑按路由注释逐条替换
+- 微信推送形态锁定公众号模板消息，DB 与接口已预留 `channel` 字段便于多渠道切换
