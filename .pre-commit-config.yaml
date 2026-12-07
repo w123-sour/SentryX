@@ -1,0 +1,19 @@
+minimum_pre_commit_version: "3.8.0"
+
+repos:
+  - repo: https://github.com/astral-sh/ruff-pre-commit
+    rev: v0.17.6
+    hooks:
+      - id: ruff
+        args: [--fix]
+      - id: ruff-format
+
+  - repo: local
+    hooks:
+      - id: mypy
+        name: mypy
+        # mypy 需要整个包的类型信息，所以不接收单个文件名
+        entry: uv run --extra dev mypy
+        language: system
+        types: [python]
+        pass_filenames: false

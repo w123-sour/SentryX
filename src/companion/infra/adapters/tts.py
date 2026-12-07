@@ -12,4 +12,4 @@ logger = logging.getLogger(__name__)
 class MockTtsAdapter(TtsAdapter):
     async def synthesize(self, text: str, *, voice_id: str) -> bytes:
         logger.info("MOCK TTS voice_id=%s text=%s", voice_id, text[:40])
-        return f"<mock-audio:{voice_id}:{len(text)}>".encode("utf-8")
+        return f"<mock-audio:{voice_id}:{len(text)}>".encode()

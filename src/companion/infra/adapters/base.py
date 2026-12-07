@@ -11,7 +11,12 @@ class NotificationAdapter(ABC):
 
     @abstractmethod
     def send_report(
-        self, *, elder_id: str, openid: str, template_id: str, data: dict[str, Any],
+        self,
+        *,
+        elder_id: str,
+        openid: str,
+        template_id: str,
+        data: dict[str, Any],
         channel: str = "official_account",
     ) -> bool:
         """发送日报，返回是否成功。"""
@@ -21,16 +26,14 @@ class AsrAdapter(ABC):
     """流式语音识别。"""
 
     @abstractmethod
-    async def transcribe(self, audio: bytes, *, elder_id: str) -> str:
-        ...
+    async def transcribe(self, audio: bytes, *, elder_id: str) -> str: ...
 
 
 class TtsAdapter(ABC):
     """流式语音合成。"""
 
     @abstractmethod
-    async def synthesize(self, text: str, *, voice_id: str) -> bytes:
-        ...
+    async def synthesize(self, text: str, *, voice_id: str) -> bytes: ...
 
 
 class HisAdapter(ABC):
@@ -46,7 +49,10 @@ class MediaAdapter(ABC):
 
     @abstractmethod
     def search(
-        self, *, media_type: str, genre: str | None = None,
-        era: str | None = None, limit: int = 5,
-    ) -> list[dict[str, Any]]:
-        ...
+        self,
+        *,
+        media_type: str,
+        genre: str | None = None,
+        era: str | None = None,
+        limit: int = 5,
+    ) -> list[dict[str, Any]]: ...

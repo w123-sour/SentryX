@@ -14,10 +14,15 @@ from companion.tests.conftest import device_token
 
 def test_mock_notification_records_send() -> None:
     adapter = MockNotificationAdapter()
-    assert adapter.send_report(
-        elder_id="elder-1", openid="openid-1", template_id="tpl-1",
-        data={"today": "挺好的"},
-    ) is True
+    assert (
+        adapter.send_report(
+            elder_id="elder-1",
+            openid="openid-1",
+            template_id="tpl-1",
+            data={"today": "挺好的"},
+        )
+        is True
+    )
     assert adapter.sent[0]["channel"] == "official_account"
 
 

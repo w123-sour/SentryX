@@ -5,13 +5,13 @@ from __future__ import annotations
 from fastapi import APIRouter, Depends
 
 from companion.api.deps import get_classifier, get_his, get_runtime_context, require_scope
+from companion.infra.adapters.base import HisAdapter
 from companion.schemas.common import ApiResponse
 from companion.schemas.dialogue import DialogueRequest, DialogueResponse
 from companion.security.auth import TokenPayload
 from companion.security.guards import RuntimeContext, assert_thread_access, tool_elder_id
 from companion.security.rbac import Action
 from companion.system_one.base import Intent, SystemOneClassifier
-from companion.infra.adapters.base import HisAdapter
 
 router = APIRouter(prefix="/dialogues", tags=["dialogues"])
 
@@ -52,14 +52,17 @@ async def create_dialogue(
             detail=payload.text[:200],
         )
 
-    return ApiResponse(data=DialogueResponse(
-        intent=decision.intent,
-        confidence=decision.confidence,
-        is_sensitive=decision.is_sensitive,
-        needs_escalation=decision.needs_escalation,
-        privacy_constrained=decision.privacy_constrained,
-        latency_ms=decision.latency_ms,
-        work_order_id=work_order_id,
-        reply="我已经通知护工来帮您，您先休息。" if decision.is_sensitive
-        else _reply(decision.intent, decision.needs_escalation),
-    ))
+    return ApiResponse(
+        data=DialogueResponse(
+            intent=decision.intent,
+            confidence=decision.confidence,
+            is_sensitive=decision.is_sensitive,
+            needs_escalation=decision.needs_escalation,
+            privacy_constrained=decision.privacy_constrained,
+            latency_ms=decision.latency_ms,
+            work_order_id=work_order_id,
+            reply="我已经通知护工来帮您，您先休息。"
+            if decision.is_sensitive
+            else _reply(decision.intent, decision.needs_escalation),
+        )
+    )

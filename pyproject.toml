@@ -30,6 +30,9 @@ dev = [
     "pytest>=8.3",
     "pytest-asyncio>=0.24",
     "pytest-cov>=6.0",
+    "ruff>=0.6",
+    "mypy>=1.11",
+    "pre-commit>=3.8",
 ]
 
 [project.scripts]
@@ -49,3 +52,55 @@ addopts = "-q"
 [tool.ruff]
 line-length = 100
 target-version = "py312"
+src = ["src", "migrations"]
+
+[tool.ruff.lint]
+select = ["E", "F", "W", "I", "UP", "B", "SIM", "RUF"]
+ignore = [
+    # 中文注释/文案里的全角标点不是词法歧义，属误报
+    "RUF001",
+    "RUF002",
+    "RUF003",
+    # FastAPI 依赖注入的标准写法 Depends(...) 作为默认值
+    "B008",
+    # str+Enum → StrEnum 会改动对外暴露的枚举类型，暂不做
+    "UP042",
+    # PEP 695 泛型会改 ApiResponse 等公共类型的写法，暂不做
+    "UP046",
+]
+
+[tool.ruff.lint.per-file-ignores]
+# 教学样例片库是长数据行，折行反而难读
+"src/companion/infra/adapters/media.py" = ["E501"]
+# Alembic 自动生成的迁移脚本
+"migrations/versions/*.py" = ["E501"]
+
+[tool.mypy]
+python_version = "3.12"
+mypy_path = "src"
+files = ["src/companion"]
+check_untyped_defs = true
+disallow_untyped_defs = true
+warn_unused_ignores = true
+warn_redundant_casts = true
+no_implicit_optional = true
+plugins = ["pydantic.mypy"]
+
+[[tool.mypy.overrides]]
+module = [
+    "aiortc",
+    "aiortc.*",
+    "pgvector",
+    "pgvector.*",
+    "redis",
+    "redis.*",
+    "langgraph",
+    "langgraph.*",
+    "langchain_core",
+    "langchain_core.*",
+    "alembic",
+    "alembic.*",
+    "uvicorn",
+    "uvicorn.*",
+]
+ignore_missing_imports = true

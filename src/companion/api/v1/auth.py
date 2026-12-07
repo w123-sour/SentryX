@@ -32,12 +32,19 @@ def _issue(
     scopes = body.scopes or sorted(scopes_for(identity_type))
     ttl = body.ttl_seconds or _ttl(settings, identity_type)
     token = manager.issue(
-        identity_type, body.subject, scopes,
-        ttl_seconds=ttl, elder_ids=body.elder_ids,
+        identity_type,
+        body.subject,
+        scopes,
+        ttl_seconds=ttl,
+        elder_ids=body.elder_ids,
     )
-    return ApiResponse(data=TokenIssueResponse(
-        access_token=token, token_type="bearer", expires_in=ttl,
-    ))
+    return ApiResponse(
+        data=TokenIssueResponse(
+            access_token=token,
+            token_type="bearer",
+            expires_in=ttl,
+        )
+    )
 
 
 @router.post("/device", response_model=ApiResponse[TokenIssueResponse])
@@ -66,7 +73,9 @@ async def issue_staff_token(
     scopes = sorted(set(base_scopes) | {f"elder:{eid}" for eid in body.elder_ids})
     return _issue(
         body.model_copy(update={"scopes": scopes}),
-        IdentityType.STAFF, manager, settings,
+        IdentityType.STAFF,
+        manager,
+        settings,
     )
 
 

@@ -19,10 +19,12 @@ class MockHisAdapter(HisAdapter):
         self._seq += 1
         order_id = f"MOCK-WO-{self._seq:04d}"
         logger.info("MOCK 工单 %s elder_id=%s type=%s", order_id, elder_id, order_type)
-        self.orders.append({
-            "order_id": order_id,
-            "elder_id": elder_id,
-            "type": order_type,
-            "detail": detail,
-        })
+        self.orders.append(
+            {
+                "order_id": order_id,
+                "elder_id": elder_id,
+                "type": order_type,
+                "detail": detail,
+            }
+        )
         return order_id

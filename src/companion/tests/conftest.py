@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+from collections.abc import AsyncGenerator
+
 import pytest
 import pytest_asyncio
 from httpx import ASGITransport, AsyncClient
@@ -25,7 +27,9 @@ def setup_app_state() -> None:
     app.state.settings = settings
     app.state.token_manager = TokenManager(settings)
     app.state.permission_repo = InMemoryPermissionRepository()
-    app.state.classifier = MockClassifier(confidence_threshold=settings.system_one_confidence_threshold)
+    app.state.classifier = MockClassifier(
+        confidence_threshold=settings.system_one_confidence_threshold,
+    )
     app.state.notification = MockNotificationAdapter()
     app.state.asr = MockAsrAdapter()
     app.state.tts = MockTtsAdapter()
@@ -35,7 +39,7 @@ def setup_app_state() -> None:
 
 
 @pytest_asyncio.fixture
-async def client() -> AsyncClient:
+async def client() -> AsyncGenerator[AsyncClient, None]:
     transport = ASGITransport(app=app)
     async with AsyncClient(transport=transport, base_url="http://test") as ac:
         yield ac
@@ -44,7 +48,8 @@ async def client() -> AsyncClient:
 def device_token(elder_id: str = "elder-1") -> str:
     settings = get_settings()
     return TokenManager(settings).issue(
-        IdentityType.DEVICE, "device-1",
+        IdentityType.DEVICE,
+        "device-1",
         ["dialogue:personal", "health:read", "workorder:create"],
         elder_ids=[elder_id],
     )

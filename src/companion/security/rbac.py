@@ -20,30 +20,35 @@ class Action(str, Enum):
 
 # 默认角色权限。同房间另一人通过 privacy_constrained 收敛，不在此表体现。
 ROLE_PERMISSIONS: dict[IdentityType, frozenset[Action]] = {
-    IdentityType.DEVICE: frozenset({
-        Action.PERSONAL_DIALOGUE,
-        Action.VIEW_HEALTH,  # 语音播报
-        Action.CREATE_WORK_ORDER,
-        Action.DELETE_VOICEPRINT,  # 申请
-    }),
-    IdentityType.STAFF: frozenset({
-        Action.PERSONAL_DIALOGUE,  # 工作模式
-        Action.VIEW_HEALTH,
-        Action.MODIFY_MEDICATION,  # 还需 HITL 确认
-        Action.CREATE_WORK_ORDER,
-        Action.DELETE_VOICEPRINT,  # 退房流程
-    }),
-    IdentityType.FAMILY: frozenset({
-        Action.READ_FAMILY_REPORT,  # 仅日报摘要，看不到完整健康记录
-    }),
+    IdentityType.DEVICE: frozenset(
+        {
+            Action.PERSONAL_DIALOGUE,
+            Action.VIEW_HEALTH,  # 语音播报
+            Action.CREATE_WORK_ORDER,
+            Action.DELETE_VOICEPRINT,  # 申请
+        }
+    ),
+    IdentityType.STAFF: frozenset(
+        {
+            Action.PERSONAL_DIALOGUE,  # 工作模式
+            Action.VIEW_HEALTH,
+            Action.MODIFY_MEDICATION,  # 还需 HITL 确认
+            Action.CREATE_WORK_ORDER,
+            Action.DELETE_VOICEPRINT,  # 退房流程
+        }
+    ),
+    IdentityType.FAMILY: frozenset(
+        {
+            Action.READ_FAMILY_REPORT,  # 仅日报摘要，看不到完整健康记录
+        }
+    ),
 }
 
 
 class PermissionRepository(Protocol):
     """权限数据源抽象：运行时接数据库，测试时注入内存实现。"""
 
-    def get_scopes(self, subject: str, identity_type: IdentityType) -> set[str]:
-        ...
+    def get_scopes(self, subject: str, identity_type: IdentityType) -> set[str]: ...
 
 
 class InMemoryPermissionRepository:

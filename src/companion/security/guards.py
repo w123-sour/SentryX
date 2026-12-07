@@ -63,7 +63,9 @@ def tool_elder_id(ctx: RuntimeContext, proposed: str | None = None) -> str:
     if proposed is not None and proposed != ctx.elder_id:
         logger.warning(
             "blocked elder_id override: proposed=%s runtime=%s subject=%s",
-            proposed, ctx.elder_id, ctx.subject,
+            proposed,
+            ctx.elder_id,
+            ctx.subject,
         )
     if not ctx.elder_id:
         raise GuardViolation(403, "无有效 elder_id，禁止调用长者工具")

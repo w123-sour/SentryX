@@ -54,7 +54,14 @@ def get_media_adapter(settings: Settings) -> MediaAdapter:
 
 
 __all__ = [
-    "AsrAdapter", "HisAdapter", "MediaAdapter", "NotificationAdapter", "TtsAdapter",
-    "get_asr_adapter", "get_his_adapter", "get_media_adapter",
-    "get_notification_adapter", "get_tts_adapter",
+    "AsrAdapter",
+    "HisAdapter",
+    "MediaAdapter",
+    "NotificationAdapter",
+    "TtsAdapter",
+    "get_asr_adapter",
+    "get_his_adapter",
+    "get_media_adapter",
+    "get_notification_adapter",
+    "get_tts_adapter",
 ]

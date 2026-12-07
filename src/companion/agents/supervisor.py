@@ -10,6 +10,7 @@ from typing import Any
 from langchain_core.messages import AIMessage
 from langgraph.checkpoint.memory import MemorySaver
 from langgraph.graph import END, START, StateGraph
+from langgraph.graph.state import CompiledStateGraph
 
 from companion.agents.state import AgentState
 from companion.agents.subagents import (
@@ -32,9 +33,19 @@ _ROUTE_BY_INTENT: dict[str, str] = {
 }
 
 
-def build_supervisor(classifier: SystemOneClassifier, settings: Settings):
+def _message_text(content: str | list[str | dict[str, Any]]) -> str:
+    """LangChain 的 content 可能是字符串或内容块列表，这里统一收敛成文本。"""
+    if isinstance(content, str):
+        return content
+    return " ".join(part if isinstance(part, str) else str(part) for part in content)
+
+
+def build_supervisor(
+    classifier: SystemOneClassifier,
+    settings: Settings,
+) -> CompiledStateGraph:
     async def system_one_node(state: AgentState) -> dict[str, Any]:
-        last = state["messages"][-1].content
+        last = _message_text(state["messages"][-1].content)
         if state.get("tool_calls_count", 0) >= settings.max_tool_calls:
             return {
                 "decision": None,
@@ -64,9 +75,16 @@ def build_supervisor(classifier: SystemOneClassifier, settings: Settings):
 
     builder.add_edge(START, "system_one")
     builder.add_conditional_edges(
-        "system_one", route,
-        {"companion": "companion", "remind": "remind", "health": "health",
-         "entertain": "entertain", "info": "info", END: END},
+        "system_one",
+        route,
+        {
+            "companion": "companion",
+            "remind": "remind",
+            "health": "health",
+            "entertain": "entertain",
+            "info": "info",
+            END: END,
+        },
     )
     for node in ("companion", "remind", "health", "entertain", "info"):
         builder.add_edge(node, END)
