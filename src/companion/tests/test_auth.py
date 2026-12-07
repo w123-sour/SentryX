@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from datetime import datetime, timezone
+from datetime import UTC, datetime
 
 from httpx import AsyncClient
 
@@ -12,9 +12,14 @@ from companion.tests.conftest import device_token
 
 
 async def test_issue_and_use_device_token(client: AsyncClient) -> None:
-    resp = await client.post("/api/v1/auth/device", json={
-        "identity_type": "device", "subject": "device-1", "elder_ids": ["elder-1"],
-    })
+    resp = await client.post(
+        "/api/v1/auth/device",
+        json={
+            "identity_type": "device",
+            "subject": "device-1",
+            "elder_ids": ["elder-1"],
+        },
+    )
     assert resp.status_code == 200
     token = resp.json()["data"]["access_token"]
 
@@ -32,9 +37,14 @@ async def test_missing_token_returns_401(client: AsyncClient) -> None:
 
 
 async def test_family_token_cannot_view_health(client: AsyncClient) -> None:
-    resp = await client.post("/api/v1/auth/family", json={
-        "identity_type": "family", "subject": "family-1", "elder_ids": ["elder-1"],
-    })
+    resp = await client.post(
+        "/api/v1/auth/family",
+        json={
+            "identity_type": "family",
+            "subject": "family-1",
+            "elder_ids": ["elder-1"],
+        },
+    )
     token = resp.json()["data"]["access_token"]
 
     resp = await client.get(
@@ -48,7 +58,9 @@ async def test_staff_token_needs_elder_scope(client: AsyncClient) -> None:
     from companion.config import get_settings
 
     token = TokenManager(get_settings()).issue(
-        IdentityType.STAFF, "staff-1", sorted(scopes_for(IdentityType.STAFF)),
+        IdentityType.STAFF,
+        "staff-1",
+        sorted(scopes_for(IdentityType.STAFF)),
         elder_ids=[],
     )
     resp = await client.get(
@@ -59,16 +71,26 @@ async def test_staff_token_needs_elder_scope(client: AsyncClient) -> None:
 
 
 async def test_staff_token_requires_elder_ids(client: AsyncClient) -> None:
-    resp = await client.post("/api/v1/auth/staff", json={
-        "identity_type": "staff", "subject": "staff-1", "elder_ids": [],
-    })
+    resp = await client.post(
+        "/api/v1/auth/staff",
+        json={
+            "identity_type": "staff",
+            "subject": "staff-1",
+            "elder_ids": [],
+        },
+    )
     assert resp.status_code == 400
 
 
 async def test_staff_token_can_access_own_elder(client: AsyncClient) -> None:
-    resp = await client.post("/api/v1/auth/staff", json={
-        "identity_type": "staff", "subject": "staff-1", "elder_ids": ["elder-1"],
-    })
+    resp = await client.post(
+        "/api/v1/auth/staff",
+        json={
+            "identity_type": "staff",
+            "subject": "staff-1",
+            "elder_ids": ["elder-1"],
+        },
+    )
     assert resp.status_code == 200
     token = resp.json()["data"]["access_token"]
 
@@ -80,9 +102,14 @@ async def test_staff_token_can_access_own_elder(client: AsyncClient) -> None:
 
 
 async def test_staff_token_cannot_access_other_elder(client: AsyncClient) -> None:
-    resp = await client.post("/api/v1/auth/staff", json={
-        "identity_type": "staff", "subject": "staff-1", "elder_ids": ["elder-1"],
-    })
+    resp = await client.post(
+        "/api/v1/auth/staff",
+        json={
+            "identity_type": "staff",
+            "subject": "staff-1",
+            "elder_ids": ["elder-1"],
+        },
+    )
     token = resp.json()["data"]["access_token"]
 
     detail = await client.get(
@@ -96,8 +123,11 @@ async def test_expired_token_rejected(client: AsyncClient) -> None:
     from companion.config import get_settings
 
     token = TokenManager(get_settings()).issue(
-        IdentityType.DEVICE, "device-1", ["health:read"],
-        ttl_seconds=-1, elder_ids=["elder-1"],
+        IdentityType.DEVICE,
+        "device-1",
+        ["health:read"],
+        ttl_seconds=-1,
+        elder_ids=["elder-1"],
     )
     resp = await client.get(
         "/api/v1/elders/elder-1",
@@ -125,10 +155,14 @@ async def test_token_missing_claims_returns_401(client: AsyncClient) -> None:
     from companion.config import get_settings
 
     settings = get_settings()
-    now = int(datetime.now(tz=timezone.utc).timestamp())
+    now = int(datetime.now(tz=UTC).timestamp())
     forged = jwt.encode(
-        {"sub": "device-1", "scopes": ["health:read"], "elder_ids": ["elder-1"],
-         "exp": now + 600},  # 缺 typ / iat
+        {
+            "sub": "device-1",
+            "scopes": ["health:read"],
+            "elder_ids": ["elder-1"],
+            "exp": now + 600,
+        },  # 缺 typ / iat
         settings.secret_key,
         algorithm=settings.jwt_algorithm,
     )

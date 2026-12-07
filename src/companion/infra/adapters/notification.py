@@ -15,18 +15,28 @@ class MockNotificationAdapter(NotificationAdapter):
         self.sent: list[dict[str, Any]] = []
 
     def send_report(
-        self, *, elder_id: str, openid: str, template_id: str,
-        data: dict[str, Any], channel: str = "official_account",
+        self,
+        *,
+        elder_id: str,
+        openid: str,
+        template_id: str,
+        data: dict[str, Any],
+        channel: str = "official_account",
     ) -> bool:
         logger.info(
             "MOCK 微信推送 channel=%s elder_id=%s openid=%s template=%s",
-            channel, elder_id, openid, template_id,
+            channel,
+            elder_id,
+            openid,
+            template_id,
         )
-        self.sent.append({
-            "channel": channel,
-            "elder_id": elder_id,
-            "openid": openid,
-            "template_id": template_id,
-            "data": data,
-        })
+        self.sent.append(
+            {
+                "channel": channel,
+                "elder_id": elder_id,
+                "openid": openid,
+                "template_id": template_id,
+                "data": data,
+            }
+        )
         return True  # 预设成功，业务方无感知

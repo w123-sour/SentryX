@@ -7,8 +7,8 @@ Create Date: 2026-12-07
 
 from __future__ import annotations
 
-from alembic import op
 import sqlalchemy as sa
+from alembic import op
 from pgvector.sqlalchemy import Vector
 
 revision = "0001_initial"
@@ -64,13 +64,18 @@ def upgrade() -> None:
         sa.Column("elder_id", sa.String(64), sa.ForeignKey("elders.elder_id"), nullable=False),
         sa.Column("embedding", Vector(192), nullable=False),
         sa.Column("sample_url", sa.String(512)),
-        sa.Column("created_at", sa.DateTime(timezone=True), server_default=sa.func.now(), nullable=False),
+        sa.Column(
+            "created_at", sa.DateTime(timezone=True), server_default=sa.func.now(), nullable=False
+        ),
         sa.Column("expires_at", sa.DateTime(timezone=True)),
     )
     op.create_index("ix_voiceprints_elder_id", "voiceprints", ["elder_id"])
     op.create_index(
-        "ix_voiceprints_embedding", "voiceprints", ["embedding"],
-        postgresql_using="hnsw", postgresql_ops={"embedding": "vector_cosine_ops"},
+        "ix_voiceprints_embedding",
+        "voiceprints",
+        ["embedding"],
+        postgresql_using="hnsw",
+        postgresql_ops={"embedding": "vector_cosine_ops"},
     )
 
     op.create_table(
@@ -89,7 +94,9 @@ def upgrade() -> None:
         "health_records",
         sa.Column("record_id", sa.String(64), primary_key=True),
         sa.Column("elder_id", sa.String(64), sa.ForeignKey("elders.elder_id"), nullable=False),
-        sa.Column("recorded_at", sa.DateTime(timezone=True), server_default=sa.func.now(), nullable=False),
+        sa.Column(
+            "recorded_at", sa.DateTime(timezone=True), server_default=sa.func.now(), nullable=False
+        ),
         sa.Column("bp", sa.String(32)),
         sa.Column("sleep", sa.Float),
         sa.Column("mood", sa.String(32)),
@@ -102,7 +109,9 @@ def upgrade() -> None:
         sa.Column("thread_id", sa.String(128), primary_key=True),
         sa.Column("elder_id", sa.String(64), sa.ForeignKey("elders.elder_id"), nullable=False),
         sa.Column("device_id", sa.String(64), sa.ForeignKey("devices.device_id"), nullable=False),
-        sa.Column("started_at", sa.DateTime(timezone=True), server_default=sa.func.now(), nullable=False),
+        sa.Column(
+            "started_at", sa.DateTime(timezone=True), server_default=sa.func.now(), nullable=False
+        ),
         sa.Column("ended_at", sa.DateTime(timezone=True)),
         sa.Column("identity_source", sa.String(32)),
     )
@@ -115,13 +124,18 @@ def upgrade() -> None:
         sa.Column("content", sa.Text, nullable=False),
         sa.Column("embedding", Vector(1024)),
         sa.Column("category", sa.String(32)),
-        sa.Column("created_at", sa.DateTime(timezone=True), server_default=sa.func.now(), nullable=False),
+        sa.Column(
+            "created_at", sa.DateTime(timezone=True), server_default=sa.func.now(), nullable=False
+        ),
     )
     op.create_index("ix_memory_chunks_elder_id", "memory_chunks", ["elder_id"])
     op.create_index("ix_memory_chunks_category", "memory_chunks", ["category"])
     op.create_index(
-        "ix_memory_chunks_embedding", "memory_chunks", ["embedding"],
-        postgresql_using="hnsw", postgresql_ops={"embedding": "vector_cosine_ops"},
+        "ix_memory_chunks_embedding",
+        "memory_chunks",
+        ["embedding"],
+        postgresql_using="hnsw",
+        postgresql_ops={"embedding": "vector_cosine_ops"},
     )
 
     op.create_table(
@@ -131,7 +145,9 @@ def upgrade() -> None:
         sa.Column("type", sa.String(32), nullable=False),
         sa.Column("status", sa.String(32), nullable=False, server_default="open"),
         sa.Column("assignee_id", sa.String(64)),
-        sa.Column("created_at", sa.DateTime(timezone=True), server_default=sa.func.now(), nullable=False),
+        sa.Column(
+            "created_at", sa.DateTime(timezone=True), server_default=sa.func.now(), nullable=False
+        ),
     )
     op.create_index("ix_work_orders_elder_id", "work_orders", ["elder_id"])
     op.create_index("ix_work_orders_type", "work_orders", ["type"])
@@ -140,7 +156,12 @@ def upgrade() -> None:
     op.create_table(
         "decision_logs",
         sa.Column("log_id", sa.String(64), primary_key=True),
-        sa.Column("thread_id", sa.String(128), sa.ForeignKey("conversation_threads.thread_id"), nullable=False),
+        sa.Column(
+            "thread_id",
+            sa.String(128),
+            sa.ForeignKey("conversation_threads.thread_id"),
+            nullable=False,
+        ),
         sa.Column("elder_id", sa.String(64), sa.ForeignKey("elders.elder_id"), nullable=False),
         sa.Column("input_text", sa.Text, nullable=False),
         sa.Column("intent", sa.String(32)),
@@ -171,8 +192,12 @@ def upgrade() -> None:
         "media_history",
         sa.Column("history_id", sa.String(64), primary_key=True),
         sa.Column("elder_id", sa.String(64), sa.ForeignKey("elders.elder_id"), nullable=False),
-        sa.Column("media_id", sa.String(64), sa.ForeignKey("media_library.media_id"), nullable=False),
-        sa.Column("started_at", sa.DateTime(timezone=True), server_default=sa.func.now(), nullable=False),
+        sa.Column(
+            "media_id", sa.String(64), sa.ForeignKey("media_library.media_id"), nullable=False
+        ),
+        sa.Column(
+            "started_at", sa.DateTime(timezone=True), server_default=sa.func.now(), nullable=False
+        ),
         sa.Column("finished_at", sa.DateTime(timezone=True)),
         sa.Column("completion_rate", sa.Float),
     )
@@ -190,9 +215,20 @@ def upgrade() -> None:
 
 def downgrade() -> None:
     for table in (
-        "staff_tokens", "media_history", "media_library", "decision_logs", "work_orders",
-        "memory_chunks", "conversation_threads", "health_records", "medication_plans",
-        "voiceprints", "devices", "elders", "personas", "rooms",
+        "staff_tokens",
+        "media_history",
+        "media_library",
+        "decision_logs",
+        "work_orders",
+        "memory_chunks",
+        "conversation_threads",
+        "health_records",
+        "medication_plans",
+        "voiceprints",
+        "devices",
+        "elders",
+        "personas",
+        "rooms",
     ):
         op.drop_table(table)
     op.execute("DROP EXTENSION IF EXISTS vector")

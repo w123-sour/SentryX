@@ -35,7 +35,9 @@ async def _make_offer_sdp() -> str:
 def _family_token() -> str:
     settings = get_settings()
     return TokenManager(settings).issue(
-        IdentityType.FAMILY, "family-1", sorted(scopes_for(IdentityType.FAMILY)),
+        IdentityType.FAMILY,
+        "family-1",
+        sorted(scopes_for(IdentityType.FAMILY)),
         elder_ids=["elder-1"],
     )
 
@@ -58,12 +60,15 @@ async def test_ice_candidate_accepted_for_existing_session(client: AsyncClient) 
     sdp = await _make_offer_sdp()
     headers = {"Authorization": f"Bearer {device_token()}"}
     offer = await client.post(
-        "/rtc/offer", json={"session_id": "sess-ice", "sdp": sdp}, headers=headers,
+        "/rtc/offer",
+        json={"session_id": "sess-ice", "sdp": sdp},
+        headers=headers,
     )
     assert offer.status_code == 200
 
     resp = await client.post(
-        "/rtc/ice", json={"session_id": "sess-ice", "candidate": CANDIDATE},
+        "/rtc/ice",
+        json={"session_id": "sess-ice", "candidate": CANDIDATE},
     )
     assert resp.status_code == 200
     assert resp.json()["data"]["session_id"] == "sess-ice"
@@ -71,7 +76,8 @@ async def test_ice_candidate_accepted_for_existing_session(client: AsyncClient) 
 
 async def test_ice_unknown_session_returns_404(client: AsyncClient) -> None:
     resp = await client.post(
-        "/rtc/ice", json={"session_id": "nope", "candidate": CANDIDATE},
+        "/rtc/ice",
+        json={"session_id": "nope", "candidate": CANDIDATE},
     )
     assert resp.status_code == 404
 
@@ -80,7 +86,11 @@ async def test_ice_without_media_identity_returns_400(client: AsyncClient) -> No
     """sdpMid 与 sdpMLineIndex 同时缺失时无法定位媒体行，应是 400 而不是 500。"""
     sdp = await _make_offer_sdp()
     headers = {"Authorization": f"Bearer {device_token()}"}
-    await client.post("/rtc/offer", json={"session_id": "sess-bad-ice", "sdp": sdp}, headers=headers)
+    await client.post(
+        "/rtc/offer",
+        json={"session_id": "sess-bad-ice", "sdp": sdp},
+        headers=headers,
+    )
 
     resp = await client.post(
         "/rtc/ice",

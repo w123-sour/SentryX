@@ -10,7 +10,7 @@ from sqlalchemy import pool
 from sqlalchemy.ext.asyncio import async_engine_from_config
 
 from companion.config import get_settings
-from companion.domain.models import Base  # noqa: F401  确保 14 张表全部注册到 metadata
+from companion.domain.models import Base
 
 config = context.config
 if config.config_file_name is not None:

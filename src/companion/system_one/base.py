@@ -31,5 +31,4 @@ class Decision(BaseModel):
 
 
 class SystemOneClassifier(Protocol):
-    def classify(self, text: str, ctx: RuntimeContext | None = None) -> Decision:
-        ...
+    def classify(self, text: str, ctx: RuntimeContext | None = None) -> Decision: ...

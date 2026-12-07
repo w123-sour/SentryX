@@ -45,7 +45,7 @@ async def offer(
     elder_id = tool_elder_id(ctx)
     try:
         sdp_answer = await manager.create_answer(payload.session_id, payload.sdp, elder_id)
-    except Exception as exc:  # noqa: BLE001 - 信令层统一转 400
+    except Exception as exc:
         raise HTTPException(status_code=400, detail=f"SDP 协商失败: {exc}") from exc
     return ApiResponse(data={"sdp": sdp_answer, "session_id": payload.session_id})
 

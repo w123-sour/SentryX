@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from datetime import datetime, timezone
+from datetime import UTC, datetime
 
 from fastapi import APIRouter, Depends
 
@@ -24,15 +24,20 @@ async def create_health_record(
 ) -> ApiResponse[HealthRecordResponse]:
     elder_id = tool_elder_id(ctx)
     # 骨架返回落档结果；真实实现写入 health_records 表并触发异常阈值告警
-    return ApiResponse(data=HealthRecordResponse(
-        record_id="record-demo-001",
-        elder_id=elder_id,
-        recorded_at=datetime.now(tz=timezone.utc),
-        **payload.model_dump(),
-    ))
+    return ApiResponse(
+        data=HealthRecordResponse(
+            record_id="record-demo-001",
+            elder_id=elder_id,
+            recorded_at=datetime.now(tz=UTC),
+            **payload.model_dump(),
+        )
+    )
 
 
-@router.get("/elders/{elder_id}/health-records", response_model=ApiResponse[list[HealthRecordResponse]])
+@router.get(
+    "/elders/{elder_id}/health-records",
+    response_model=ApiResponse[list[HealthRecordResponse]],
+)
 async def list_health_records(
     elder_id: str,
     ctx: RuntimeContext = Depends(get_runtime_context),

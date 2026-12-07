@@ -89,9 +89,17 @@ uv run uvicorn companion.main:app --reload --port 8000
 ## 六、验证
 
 ```bash
-uv run pytest              # 鉴权 / 三道闸门 / adapter / 敏感告警用例
-uv run pytest --cov=companion --cov-report=term-missing
+uv run --extra dev pytest                      # 鉴权 / 三道闸门 / adapter / 敏感告警 / WebRTC 用例
+uv run --extra dev pytest --cov=companion --cov-report=term-missing
+
+uv run --extra dev ruff check .                # 静态检查
+uv run --extra dev ruff format --check .       # 格式
+uv run --extra dev mypy                        # 类型检查
 ```
+
+首次 `uv sync --extra dev` 后执行一次 `uv run --extra dev pre-commit install`，
+之后每次 commit 会自动跑 ruff 与 mypy。CI（`.github/workflows/ci.yml`）会重复这四项，
+结果作为合并前的必需检查，口径见 `CONTRIBUTING.md`。
 
 ## 七、目录结构
 
@@ -107,8 +115,11 @@ src/companion/
   system_one/             快决策接口 + 可替换 mock 分类器
   agents/                 LangGraph Supervisor + 5 个子 Agent 骨架
   rtc/                    WebRTC 信令 + aiortc PeerConnection
-  tests/                  鉴权、闸门、adapter 用例
+  tests/                  鉴权、闸门、adapter、WebRTC 用例
 migrations/versions/0001_initial.py   初始迁移
+.github/workflows/ci.yml               lint / typecheck / test / migrations 四个 job
+.pre-commit-config.yaml                ruff + mypy 本地钩子
+CONTRIBUTING.md                        分支策略、提交前必跑命令、PR 流程
 ```
 
 ## 八、骨架边界（后续迭代点）

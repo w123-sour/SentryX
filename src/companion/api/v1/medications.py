@@ -9,7 +9,12 @@ from companion.infra.adapters.base import HisAdapter
 from companion.schemas.common import ApiResponse
 from companion.schemas.medication import MedicationConfirmRequest, MedicationPlanResponse
 from companion.security.auth import TokenPayload
-from companion.security.guards import RuntimeContext, assert_elder_access, assert_thread_access, tool_elder_id
+from companion.security.guards import (
+    RuntimeContext,
+    assert_elder_access,
+    assert_thread_access,
+    tool_elder_id,
+)
 from companion.security.rbac import Action
 
 router = APIRouter(prefix="/elders", tags=["medications"])
@@ -23,13 +28,17 @@ async def list_medications(
 ) -> ApiResponse[list[MedicationPlanResponse]]:
     assert_elder_access(ctx, elder_id)
     # 骨架返回示例计划；真实实现从 medication_plans 表按 elder_id 查
-    return ApiResponse(data=[MedicationPlanResponse(
-        plan_id="plan-demo-001",
-        elder_id=elder_id,
-        drug_name="示例药",
-        dose="1 片",
-        schedule={"times": ["08:00", "20:00"]},
-    )])
+    return ApiResponse(
+        data=[
+            MedicationPlanResponse(
+                plan_id="plan-demo-001",
+                elder_id=elder_id,
+                drug_name="示例药",
+                dose="1 片",
+                schedule={"times": ["08:00", "20:00"]},
+            )
+        ]
+    )
 
 
 @router.post("/{elder_id}/medications/{plan_id}/confirm", response_model=ApiResponse[dict])
@@ -54,8 +63,10 @@ async def confirm_medication(
             order_type="missed_medication",
             detail=f"用药计划 {plan_id} 未确认，请前往提醒",
         )
-    return ApiResponse(data={
-        "plan_id": plan_id,
-        "confirmed": payload.confirmed,
-        "work_order_id": order_id,
-    })
+    return ApiResponse(
+        data={
+            "plan_id": plan_id,
+            "confirmed": payload.confirmed,
+            "work_order_id": order_id,
+        }
+    )

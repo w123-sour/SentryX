@@ -62,7 +62,7 @@ async def get_current_identity(
     authorization: str | None = Header(default=None),
     manager: TokenManager = Depends(get_token_manager),
 ) -> TokenPayload:
-    """ Bearer token 解析；签名/过期/claim 缺失统一 401。"""
+    """Bearer token 解析；签名/过期/claim 缺失统一 401。"""
     if not authorization or not authorization.startswith("Bearer "):
         raise HTTPException(status_code=401, detail="缺少 Bearer token")
     try:

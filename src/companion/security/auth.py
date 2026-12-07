@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from datetime import datetime, timedelta, timezone
+from datetime import UTC, datetime, timedelta
 from enum import Enum
 
 import jwt
@@ -51,7 +51,7 @@ class TokenManager:
         ttl_seconds: int | None = None,
         elder_ids: list[str] | None = None,
     ) -> str:
-        now = datetime.now(tz=timezone.utc)
+        now = datetime.now(tz=UTC)
         ttl = ttl_seconds if ttl_seconds is not None else self._ttl_for(identity_type)
         payload = {
             "sub": subject,
@@ -61,7 +61,11 @@ class TokenManager:
             "iat": int(now.timestamp()),
             "exp": int((now + timedelta(seconds=ttl)).timestamp()),
         }
-        return jwt.encode(payload, self._settings.secret_key, algorithm=self._settings.jwt_algorithm)
+        return jwt.encode(
+            payload,
+            self._settings.secret_key,
+            algorithm=self._settings.jwt_algorithm,
+        )
 
     def decode(self, token: str) -> TokenPayload:
         raw = jwt.decode(

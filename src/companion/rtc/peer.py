@@ -39,7 +39,10 @@ class PeerManager:
         await pc.setRemoteDescription(RTCSessionDescription(sdp=sdp, type="offer"))
         answer = await pc.createAnswer()
         await pc.setLocalDescription(answer)
-        return pc.localDescription.sdp  # type: ignore[union-attr]
+        local = pc.localDescription
+        if local is None:
+            raise RuntimeError("setLocalDescription 之后 localDescription 不应为空")
+        return local.sdp
 
     async def add_ice(self, session_id: str, candidate: RTCIceCandidate) -> None:
         pc = self._peers.get(session_id)

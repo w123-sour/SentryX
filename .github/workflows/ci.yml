@@ -1,0 +1,129 @@
+name: CI
+
+on:
+  pull_request:
+    branches: [main, dev]
+  push:
+    branches: [main, dev]
+
+concurrency:
+  group: ci-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+env:
+  UV_FROZEN: "1"
+
+# 说明：本仓库是 SHA-256 对象格式（提交哈希 64 位），GitHub 不会稳定提供
+# refs/pull/N/merge，actions/checkout 按 SHA 拉取会报 "couldn't find remote ref"。
+# 因此这里统一按引用名拉取（PR 用 refs/pull/N/head，push 用 refs/heads/<branch>），
+# 对 fork 来的 PR 同样有效。
+
+jobs:
+  lint:
+    name: lint
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        env:
+          REPO: ${{ github.repository }}
+          PR: ${{ github.event.pull_request.number }}
+          BRANCH: ${{ github.ref_name }}
+        run: |
+          git init -q --object-format=sha256 .
+          git remote add origin "https://github.com/${REPO}.git"
+          if [ -n "${PR}" ]; then
+            git fetch -q --no-tags --depth=1 origin "refs/pull/${PR}/head"
+          else
+            git fetch -q --no-tags --depth=1 origin "refs/heads/${BRANCH}"
+          fi
+          git checkout -q --detach FETCH_HEAD
+      - uses: astral-sh/setup-uv@v6
+        with:
+          python-version: "3.12"
+          enable-cache: true
+      - run: uv sync --extra dev
+      - name: ruff check
+        run: uv run --extra dev ruff check .
+      - name: ruff format check
+        run: uv run --extra dev ruff format --check .
+
+  typecheck:
+    name: typecheck
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        env:
+          REPO: ${{ github.repository }}
+          PR: ${{ github.event.pull_request.number }}
+          BRANCH: ${{ github.ref_name }}
+        run: |
+          git init -q --object-format=sha256 .
+          git remote add origin "https://github.com/${REPO}.git"
+          if [ -n "${PR}" ]; then
+            git fetch -q --no-tags --depth=1 origin "refs/pull/${PR}/head"
+          else
+            git fetch -q --no-tags --depth=1 origin "refs/heads/${BRANCH}"
+          fi
+          git checkout -q --detach FETCH_HEAD
+      - uses: astral-sh/setup-uv@v6
+        with:
+          python-version: "3.12"
+          enable-cache: true
+      - run: uv sync --extra dev
+      - name: mypy
+        run: uv run --extra dev mypy
+
+  test:
+    name: test
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        env:
+          REPO: ${{ github.repository }}
+          PR: ${{ github.event.pull_request.number }}
+          BRANCH: ${{ github.ref_name }}
+        run: |
+          git init -q --object-format=sha256 .
+          git remote add origin "https://github.com/${REPO}.git"
+          if [ -n "${PR}" ]; then
+            git fetch -q --no-tags --depth=1 origin "refs/pull/${PR}/head"
+          else
+            git fetch -q --no-tags --depth=1 origin "refs/heads/${BRANCH}"
+          fi
+          git checkout -q --detach FETCH_HEAD
+      - uses: astral-sh/setup-uv@v6
+        with:
+          python-version: "3.12"
+          enable-cache: true
+      - run: uv sync --extra dev
+      - name: pytest
+        run: uv run --extra dev pytest
+
+  migrations:
+    name: migrations
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        env:
+          REPO: ${{ github.repository }}
+          PR: ${{ github.event.pull_request.number }}
+          BRANCH: ${{ github.ref_name }}
+        run: |
+          git init -q --object-format=sha256 .
+          git remote add origin "https://github.com/${REPO}.git"
+          if [ -n "${PR}" ]; then
+            git fetch -q --no-tags --depth=1 origin "refs/pull/${PR}/head"
+          else
+            git fetch -q --no-tags --depth=1 origin "refs/heads/${BRANCH}"
+          fi
+          git checkout -q --detach FETCH_HEAD
+      - uses: astral-sh/setup-uv@v6
+        with:
+          python-version: "3.12"
+          enable-cache: true
+      - run: uv sync --extra dev
+      - name: alembic 离线生成 SQL（不连库，验证迁移脚本可用）
+        run: uv run --extra dev alembic upgrade head --sql > /dev/null
