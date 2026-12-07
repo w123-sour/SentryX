@@ -34,6 +34,13 @@ dev = [
     "mypy>=1.11",
     "pre-commit>=3.8",
 ]
+# 语音链路基准与后续本地 ASR/TTS；不进主依赖，避免所有人都被迫安装
+audio = [
+    "sherpa-onnx>=1.10",
+    "soundfile>=0.12",
+    "numpy>=1.26",
+    "psutil>=5.9",
+]
 
 [project.scripts]
 companion = "companion.main:run"
