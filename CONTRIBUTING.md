@@ -23,6 +23,16 @@ Windows 上启动本地环境用 `.\scripts\dev.ps1`；Linux / macOS / Git Bash 
 
 **本机已装 PostgreSQL / Redis 时**：默认端口 5432 / 6379 会被占用，给 `.env` 设 `PG_PORT=15432`、`REDIS_PORT=16379`，并同步改 `DATABASE_URL` / `REDIS_URL` 的端口。
 
+**语音相关任务**：`sherpa-onnx` 等放在 `audio` 可选依赖组，不进主依赖。做 ASR/TTS 前先跑一次性能基线：
+
+```bash
+uv sync --extra dev --extra audio
+uv run --extra audio python scripts/bench_audio.py
+```
+
+模型约 350MB，自动下载到 `.cache/audio-models/`（已 gitignore）。**任何模型权重都不许提交进仓库。**
+判定口径与已知坑见 README「语音链路性能自测」。
+
 ## 提交前必跑（CI 会重复检查，过不了不能合）
 
 ```bash

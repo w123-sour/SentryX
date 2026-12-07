@@ -126,6 +126,36 @@ uv run --extra dev mypy                        # 类型检查
 提交 PR 后还需要 **1 位协作者 Approve**，且 `lint / typecheck / test / migrations` 四项全绿、分支保持最新才能 squash 合并；
 不能自批自合。外部 fork 提的 PR，首次 CI 要在 Actions 页面点一次 **Approve and run workflows**，否则检查会一直停在 pending。
 
+### 语音链路性能自测（选型前每人跑一次）
+
+本地 ASR / TTS 能否跑动，靠实测而不是猜。脚本会打印机器信息 + 三项 RTF：
+
+```powershell
+uv sync --extra dev --extra audio
+uv run --extra audio python scripts/bench_audio.py
+```
+
+首次运行自动从 hf-mirror.com 下载约 350MB 模型到 `.cache/audio-models/`（已 gitignore，
+**不要提交模型**）；之后复用缓存，加 `--skip-download` 可离线跑。
+
+判定口径：`RTF = 处理耗时 / 音频时长`，**≤ 0.5 可用**，0.5~1.0 只能分段识别，> 1.0 本机承载不了。
+
+参考实测（i5-11260H / 32GB / RTX 3050，纯 CPU 4 线程，显卡未参与）：
+
+| 方案 | RTF | 说明 |
+|---|---|---|
+| 流式 ASR zipformer-zh-14M | 0.03~0.05 | 边说边出字 |
+| 分段 ASR SenseVoice-small int8 | 0.04~0.05 | 识别更完整，带语气词 |
+| TTS matcha-icefall-zh-baker + hifigan_v2 | 0.08~0.10 | 首块出声约 180ms |
+
+**两个坑**（已实测，别重复踩）：
+
+- **VITS 类 TTS 不要用 int8 量化版**。melo-tts int8 实测 RTF 2.88，比 fp32 慢 6 倍，加线程无效；
+  ASR 的 int8 则正常，两者不能一概而论。
+- **线程数不是越多越好**。6 核 12 线程机器上最佳点是 4 线程，开到 12 反而更慢，脚本已固定为 4。
+
+测的时候请保持 Docker 与浏览器开着，空机数据不作数。把输出连同机器信息发群，作为选型依据。
+
 ## 七、目录结构
 
 ```
@@ -143,6 +173,7 @@ src/companion/
   tests/                  鉴权、闸门、adapter、WebRTC 用例
 migrations/versions/0001_initial.py   初始迁移
 scripts/dev.sh / dev.ps1              一键启动（Linux/macOS 与 Windows）
+scripts/bench_audio.py                本地 ASR/TTS 性能基准（模型自动下载到 .cache/）
 .github/workflows/ci.yml               lint / typecheck / test / migrations 四个 job
 .pre-commit-config.yaml                ruff + mypy 本地钩子
 CONTRIBUTING.md                        分支策略、提交前必跑命令、PR 流程

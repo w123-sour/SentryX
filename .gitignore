@@ -26,3 +26,6 @@ htmlcov/
 
 # Agent / tool caches
 .workbuddy/
+
+# 语音模型缓存（约 350MB，由 scripts/bench_audio.py 自动下载，禁止提交）
+.cache/
