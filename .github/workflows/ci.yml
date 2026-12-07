@@ -32,7 +32,7 @@ jobs:
           PR: ${{ github.event.pull_request.number }}
           BRANCH: ${{ github.ref_name }}
         run: |
-          git init -q .
+          git init -q --object-format=sha256 .
           git remote add origin "https://github.com/${REPO}.git"
           if [ -n "${PR}" ]; then
             git fetch -q --no-tags --depth=1 origin "refs/pull/${PR}/head"
@@ -60,7 +60,7 @@ jobs:
           PR: ${{ github.event.pull_request.number }}
           BRANCH: ${{ github.ref_name }}
         run: |
-          git init -q .
+          git init -q --object-format=sha256 .
           git remote add origin "https://github.com/${REPO}.git"
           if [ -n "${PR}" ]; then
             git fetch -q --no-tags --depth=1 origin "refs/pull/${PR}/head"
@@ -86,7 +86,7 @@ jobs:
           PR: ${{ github.event.pull_request.number }}
           BRANCH: ${{ github.ref_name }}
         run: |
-          git init -q .
+          git init -q --object-format=sha256 .
           git remote add origin "https://github.com/${REPO}.git"
           if [ -n "${PR}" ]; then
             git fetch -q --no-tags --depth=1 origin "refs/pull/${PR}/head"
@@ -112,7 +112,7 @@ jobs:
           PR: ${{ github.event.pull_request.number }}
           BRANCH: ${{ github.ref_name }}
         run: |
-          git init -q .
+          git init -q --object-format=sha256 .
           git remote add origin "https://github.com/${REPO}.git"
           if [ -n "${PR}" ]; then
             git fetch -q --no-tags --depth=1 origin "refs/pull/${PR}/head"
