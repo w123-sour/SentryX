@@ -54,6 +54,20 @@ flowchart LR
 - **Python 3.12.8**：写在 `.python-version`，`uv sync` 会自动拉取
 - **PostgreSQL 15+ 并启用 pgvector 扩展**（迁移脚本会自动 `CREATE EXTENSION`）
 - **Redis 6+**（会话状态与限流，骨架阶段延迟连接、不阻塞启动）
+- **Git ≥ 2.29**：本仓库使用 SHA-256 对象格式（提交哈希是 64 位），低于该版本的 Git 无法正确读写
+
+### 克隆仓库的注意事项
+
+```bash
+git --version        # 必须 ≥ 2.29
+git clone https://github.com/w123-sour/SentryX.git
+```
+
+- **只能用 `git clone`**。不要在本地 `git init` + `git remote add` 再 push：本地 init 默认建的是 SHA-1 仓库，推送会报
+  `fatal: mismatched algorithms: client sha1; server sha256`。
+- 上面这个坑在 CI 里也踩过一次：`actions/checkout` 会按 SHA 拉 PR 的 merge ref，GitHub 对这个仓库返回
+  `couldn't find remote ref`，四个 job 全挂在第一步。现在工作流改成 `git init --object-format=sha256` 后显式拉
+  `refs/pull/N/head`，已经修好并进了 `dev`，个人不需要做任何额外配置。
 
 ## 五、本地启动
 
@@ -61,14 +75,22 @@ flowchart LR
 
 前置：先在 Windows 启动 **Docker Desktop**，等托盘图标变绿（脚本会检测 daemon，没起来会直接报错退出）。
 
-```bash
+```powershell
 cd "项目所在路径"
-bash scripts/dev.sh
+.\scripts\dev.ps1          # Windows（PowerShell）
 ```
 
-脚本自动完成：`docker compose up -d` 起 PostgreSQL + Redis 容器 → 等数据库就绪 →
+```bash
+cd "项目所在路径"
+bash scripts/dev.sh        # Linux / macOS / Git Bash
+```
+
+两个脚本逻辑一致：`docker compose up -d` 起 PostgreSQL + Redis 容器 → 等数据库就绪 →
 `alembic upgrade head` 建 14 张表 + 两个 HNSW 向量索引 → 启动 FastAPI。
 首次运行会拉取镜像，数据存在 Docker 卷里，重复运行不会重复建表。
+
+> 本机已装 PostgreSQL / Redis 导致 5432 / 6379 被占用时，在 `.env` 里设 `PG_PORT=15432`、`REDIS_PORT=16379`，
+> 并同步修改 `DATABASE_URL` / `REDIS_URL` 的端口，再跑脚本。
 
 打开 <http://127.0.0.1:8000/docs> 查看全部路由；健康检查 `GET /healthz`。
 不用库时执行 `docker compose down` 收掉容器（数据卷保留）。
@@ -101,6 +123,9 @@ uv run --extra dev mypy                        # 类型检查
 之后每次 commit 会自动跑 ruff 与 mypy。CI（`.github/workflows/ci.yml`）会重复这四项，
 结果作为合并前的必需检查，口径见 `CONTRIBUTING.md`。
 
+提交 PR 后还需要 **1 位协作者 Approve**，且 `lint / typecheck / test / migrations` 四项全绿、分支保持最新才能 squash 合并；
+不能自批自合。外部 fork 提的 PR，首次 CI 要在 Actions 页面点一次 **Approve and run workflows**，否则检查会一直停在 pending。
+
 ## 七、目录结构
 
 ```
@@ -117,6 +142,7 @@ src/companion/
   rtc/                    WebRTC 信令 + aiortc PeerConnection
   tests/                  鉴权、闸门、adapter、WebRTC 用例
 migrations/versions/0001_initial.py   初始迁移
+scripts/dev.sh / dev.ps1              一键启动（Linux/macOS 与 Windows）
 .github/workflows/ci.yml               lint / typecheck / test / migrations 四个 job
 .pre-commit-config.yaml                ruff + mypy 本地钩子
 CONTRIBUTING.md                        分支策略、提交前必跑命令、PR 流程
