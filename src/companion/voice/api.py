@@ -1,0 +1,136 @@
+"""Authenticated RTC registration, upload boundaries, and signaling handoff."""
+
+from typing import Annotated, Literal, Protocol
+
+from fastapi import APIRouter, File, Form, HTTPException, Request, UploadFile, WebSocket
+from pydantic import Field, model_validator
+
+from companion.contracts.models import Contract, Id, Score
+from companion.contracts.models import Response as Result
+from companion.contracts.ports import AuthContext, Authorizer, DomainPort
+from companion.platform.http import (
+    ERROR_RESPONSES,
+    Actor,
+    envelope,
+    expose,
+    require_access,
+    unavailable,
+)
+
+MAX_AUDIO_BYTES = 10 * 1024 * 1024
+
+
+class OfferIn(Contract):
+    sdp: str = Field(min_length=1, max_length=65536)
+    type: Literal["offer"]
+    session_id: Id | None = None
+    call_id: Id | None = None
+
+
+class OfferOut(Contract):
+    session_id: Id
+    sdp: str
+    type: Literal["answer"]
+
+
+class Candidate(Contract):
+    candidate: str = Field(min_length=1, max_length=4096)
+    sdpMid: str | None = None
+    sdpMLineIndex: int | None = Field(default=None, strict=True, ge=0)
+
+    @model_validator(mode="after")
+    def require_media_identity(self) -> "Candidate":
+        if not self.sdpMid and self.sdpMLineIndex is None:
+            raise ValueError("an ICE candidate requires a media identity")
+        return self
+
+
+class IceIn(Contract):
+    session_id: Id
+    candidate: Candidate
+
+
+class IceOut(Contract):
+    session_id: Id
+    accepted: bool
+
+
+class Closed(Contract):
+    session_id: Id
+    closed: bool
+
+
+class AudioOut(Contract):
+    turn_id: Id
+    kind: Literal["final"] = "final"
+    text: str = Field(max_length=1000)
+    confidence: Score | None = None
+
+
+class SignalingPort(Protocol):
+    async def serve(self, socket: WebSocket, actor: AuthContext) -> None: ...
+
+
+router = APIRouter(tags=["voice"])
+DEVICES = ("device",)
+expose(router, "voice", "POST", "/rtc/offer", "rtc_offer", OfferOut, body=OfferIn, roles=DEVICES)
+expose(router, "voice", "POST", "/rtc/ice", "rtc_ice", IceOut, body=IceIn, roles=DEVICES)
+expose(router, "voice", "DELETE", "/rtc/session/{session_id}", "rtc_close", Closed, roles=DEVICES)
+
+
+@router.post("/api/v1/audio/upload", response_model=Result[AudioOut], responses=ERROR_RESPONSES)
+async def audio_upload(
+    request: Request,
+    actor: Actor,
+    file: Annotated[UploadFile, File()],
+    turn_id: Annotated[Id, Form()],
+    request_id: Annotated[Id, Form()],
+    thread_id: Annotated[Id, Form()],
+) -> dict[str, object]:
+    if actor.role != "device":
+        raise HTTPException(403, "仅已认证设备可以上传音频。")
+    await require_access(
+        request, actor, "upload_audio", {"thread_id": thread_id, "turn_id": turn_id}
+    )
+    if file.content_type not in {"audio/wav", "audio/x-wav", "audio/pcm", "audio/l16"}:
+        raise HTTPException(422, "音频格式必须为 WAV 或 PCM。")
+    audio = await file.read(MAX_AUDIO_BYTES + 1)
+    if not audio or len(audio) > MAX_AUDIO_BYTES:
+        raise HTTPException(422, "音频为空或超过大小上限。")
+    provider: DomainPort | None = request.app.state.domain_ports.get("voice")
+    if provider is None:
+        raise unavailable()
+    data = await provider.execute(
+        "upload_audio",
+        actor,
+        {
+            "audio": audio,
+            "content_type": file.content_type,
+            "turn_id": turn_id,
+            "request_id": request_id,
+            "thread_id": thread_id,
+        },
+    )
+    return envelope(request, data)
+
+
+@router.websocket("/ws/signaling/{device_id}")
+async def signaling(socket: WebSocket, device_id: Id) -> None:
+    origin = socket.headers.get("origin")
+    if origin not in socket.app.state.signaling_origins:
+        await socket.close(1008)
+        return
+    provider: Authorizer | None = socket.app.state.authorizer
+    token = socket.cookies.get("device_session")
+    actor = await provider.authenticate(token) if provider and token else None
+    if provider is None or actor is None or actor.role != "device" or actor.device_id != device_id:
+        await socket.close(1008)
+        return
+    if not await provider.authorize(actor, "signaling", {"device_id": device_id}):
+        await socket.close(1008)
+        return
+    port: SignalingPort | None = socket.app.state.signaling_port
+    if port is None:
+        await socket.close(1013)
+        return
+    await port.serve(socket, actor)

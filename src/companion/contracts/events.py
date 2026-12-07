@@ -1,0 +1,69 @@
+"""Versioned signaling and audio events for the care and voice owners."""
+
+from typing import Generic, Literal, TypeVar
+
+from pydantic import Field
+
+from companion.contracts.models import Contract, Id, Instant, Score
+
+T = TypeVar("T")
+CallStatus = Literal["delivered", "accepted", "declined", "offline", "expired", "failed"]
+
+
+class Event(Contract, Generic[T]):
+    event_id: Id
+    version: Literal[1] = 1
+    occurred_at: Instant
+    trace_id: Id
+    payload: T
+
+
+class CallRequestedPayload(Contract):
+    call_id: Id
+    device_id: Id
+    purpose: Literal["medication", "health"]
+    reference_id: Id
+    expires_at: Instant
+
+
+class CallRequested(Event[CallRequestedPayload]):
+    event_type: Literal["call.requested.v1"] = "call.requested.v1"
+
+
+class CallResponsePayload(Contract):
+    call_id: Id
+    status: Literal["accepted", "declined"]
+
+
+class CallResponse(Event[CallResponsePayload]):
+    event_type: Literal["call.response.v1"] = "call.response.v1"
+
+
+class CallDeliveryPayload(Contract):
+    call_id: Id
+    status: CallStatus
+    reason: str | None = None
+
+
+class CallDelivery(Event[CallDeliveryPayload]):
+    event_type: Literal["call.delivery.v1"] = "call.delivery.v1"
+
+
+class SpeechTranscriptPayload(Contract):
+    turn_id: Id
+    kind: Literal["partial", "final"]
+    text: str = Field(max_length=1000)
+    confidence: Score | None = None
+
+
+class SpeechTranscript(Event[SpeechTranscriptPayload]):
+    event_type: Literal["speech.transcript.v1"] = "speech.transcript.v1"
+
+
+class SpeechCancelPayload(Contract):
+    turn_id: Id
+    reason: Literal["interrupted", "stopped", "timeout"]
+
+
+class SpeechCancel(Event[SpeechCancelPayload]):
+    event_type: Literal["speech.cancel.v1"] = "speech.cancel.v1"

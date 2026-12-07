@@ -1,0 +1,269 @@
+"""Platform-owned public endpoints and typed configuration records."""
+
+from typing import Literal
+
+from fastapi import APIRouter, HTTPException, Request, Response
+from pydantic import Field, model_validator
+
+from companion.contracts.models import Contract, Id, Label, Page, Patch, Role, Status, Version
+from companion.contracts.models import Response as Result
+from companion.contracts.ports import AuthContext, Authorizer, DeviceLoginIn, LoginIn, LoginOut
+from companion.platform.http import ERROR_RESPONSES, Actor, envelope, expose, unavailable
+
+router = APIRouter(prefix="/api/v1", tags=["platform"])
+OP = ("operator",)
+
+
+class Listing(Contract):
+    limit: int = Field(default=20, ge=1, le=100)
+    offset: int = Field(default=0, ge=0)
+
+
+class StatusList(Listing):
+    status: Status | None = None
+
+
+class RoomList(StatusList):
+    building_id: Id | None = None
+
+
+class ElderCreate(Contract):
+    display_name: Label
+    status: Status = "active"
+
+
+class ElderPatch(Patch):
+    display_name: Label | None = None
+    status: Status | None = None
+
+
+class Elder(ElderCreate):
+    elder_id: Id
+    version: Version
+
+
+class RoomCreate(Contract):
+    building_id: Id
+    room_label: Label
+    bed_count: int = Field(strict=True, gt=0)
+    status: Status = "active"
+
+
+class RoomPatch(Patch):
+    building_id: Id | None = None
+    room_label: Label | None = None
+    bed_count: int | None = Field(default=None, strict=True, gt=0)
+    status: Status | None = None
+
+
+class Room(RoomCreate):
+    room_id: Id
+    version: Version
+
+
+class DeviceCreate(Contract):
+    label: Label
+    status: Status = "active"
+
+
+class DevicePatch(Patch):
+    label: Label | None = None
+    status: Status | None = None
+
+
+class Binding(Contract):
+    device_id: Id
+    room_id: Id
+    bed_no: int = Field(strict=True, gt=0)
+    elder_id: Id | None
+    binding_version: Version
+
+
+class Device(DeviceCreate):
+    device_id: Id
+    version: Version
+    binding: Binding | None = None
+
+
+class BindingIn(Contract):
+    room_id: Id
+    bed_no: int = Field(strict=True, gt=0)
+    elder_id: Id | None
+    expected_version: Version
+
+
+class PersonaCreate(ElderCreate):
+    vrm_ref: Label
+    voice_ref: Label
+
+
+class PersonaPatch(ElderPatch):
+    vrm_ref: Label | None = None
+    voice_ref: Label | None = None
+
+
+class Persona(PersonaCreate):
+    persona_id: Id
+    version: Version
+
+
+class AccessBindingCreate(Contract):
+    actor_id: Id
+    role: Literal["staff", "doctor", "family"]
+    building_id: Id | None
+    elder_id: Id | None
+
+    @model_validator(mode="after")
+    def check_scope(self) -> "AccessBindingCreate":
+        if self.role == "staff":
+            valid = self.building_id is not None and self.elder_id is None
+        else:
+            valid = self.elder_id is not None and self.building_id is None
+        if not valid:
+            raise ValueError("binding scope does not match role")
+        return self
+
+
+class AccessBinding(AccessBindingCreate):
+    binding_id: Id
+    status: Literal["active", "revoked"]
+    version: Version
+
+
+class AccessList(Listing):
+    actor_id: Id | None = None
+    role: Role | None = None
+    status: Literal["active", "revoked"] | None = None
+
+
+def authorizer(request: Request) -> Authorizer:
+    provider: Authorizer | None = request.app.state.authorizer
+    if provider is None:
+        raise unavailable()
+    return provider
+
+
+@router.post("/auth/login", response_model=Result[LoginOut], responses=ERROR_RESPONSES)
+async def login(request: Request, body: LoginIn) -> dict[str, object]:
+    result = await authorizer(request).login(body)
+    if result is None:
+        raise HTTPException(401, "登录凭证无效。")
+    return envelope(request, result)
+
+
+@router.post("/auth/device", response_model=Result[LoginOut], responses=ERROR_RESPONSES)
+async def login_device(
+    request: Request, body: DeviceLoginIn, response: Response
+) -> dict[str, object]:
+    result = await authorizer(request).login_device(body)
+    if result is None:
+        raise HTTPException(401, "设备登记凭证无效。")
+    response.set_cookie(
+        "device_session",
+        result.access_token,
+        expires=result.expires_at,
+        secure=True,
+        httponly=True,
+        samesite="strict",
+        path="/ws",
+    )
+    return envelope(request, result)
+
+
+@router.get("/auth/me", response_model=Result[AuthContext], responses=ERROR_RESPONSES)
+async def me(request: Request, actor: Actor) -> dict[str, object]:
+    return envelope(request, actor)
+
+
+def resource(
+    collection: str,
+    singular: str,
+    result: type[Contract],
+    create: type[Contract],
+    patch: type[Contract],
+    filters: type[Contract] = StatusList,
+) -> None:
+    expose(
+        router,
+        "platform",
+        "GET",
+        f"/{collection}",
+        f"list_{collection}",
+        Page.__class_getitem__(result),
+        filters=filters,
+        roles=OP,
+    )
+    expose(
+        router,
+        "platform",
+        "POST",
+        f"/{collection}",
+        f"create_{singular}",
+        result,
+        body=create,
+        roles=OP,
+    )
+    expose(
+        router,
+        "platform",
+        "PATCH",
+        f"/{collection}/{{{singular}_id}}",
+        f"update_{singular}",
+        result,
+        body=patch,
+        roles=OP,
+    )
+
+
+resource("elders", "elder", Elder, ElderCreate, ElderPatch)
+resource("rooms", "room", Room, RoomCreate, RoomPatch, RoomList)
+resource("devices", "device", Device, DeviceCreate, DevicePatch)
+resource("personas", "persona", Persona, PersonaCreate, PersonaPatch)
+expose(
+    router,
+    "platform",
+    "GET",
+    "/elders/{elder_id}",
+    "get_elder",
+    Elder,
+    roles=("device", "staff", "doctor", "operator"),
+)
+expose(
+    router,
+    "platform",
+    "PUT",
+    "/devices/{device_id}/binding",
+    "bind_device",
+    Binding,
+    body=BindingIn,
+    roles=OP,
+)
+expose(
+    router,
+    "platform",
+    "GET",
+    "/access-bindings",
+    "list_access_bindings",
+    Page[AccessBinding],
+    filters=AccessList,
+    roles=OP,
+)
+expose(
+    router,
+    "platform",
+    "POST",
+    "/access-bindings",
+    "create_access_binding",
+    AccessBinding,
+    body=AccessBindingCreate,
+    roles=OP,
+)
+expose(
+    router,
+    "platform",
+    "DELETE",
+    "/access-bindings/{binding_id}",
+    "revoke_access_binding",
+    AccessBinding,
+    roles=OP,
+)

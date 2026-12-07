@@ -1,0 +1,14 @@
+{
+  "event_id": "evt_demo_01",
+  "event_type": "call.requested.v1",
+  "version": 1,
+  "occurred_at": "2026-12-07T08:00:00+08:00",
+  "trace_id": "trace_demo_01",
+  "payload": {
+    "call_id": "call_demo_01",
+    "device_id": "pad_demo_01",
+    "purpose": "medication",
+    "reference_id": "reminder_demo_01",
+    "expires_at": "2026-12-07T08:01:00+08:00"
+  }
+}

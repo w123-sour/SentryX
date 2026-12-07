@@ -99,8 +99,10 @@ jobs:
           python-version: "3.12"
           enable-cache: true
       - run: uv sync --extra dev
+      - name: Day01 API and event contracts
+        run: uv run --extra dev python scripts/export_contracts.py --check
       - name: pytest
-        run: uv run --extra dev pytest
+        run: uv run --extra dev pytest --cov=companion --cov-fail-under=50
 
   migrations:
     name: migrations

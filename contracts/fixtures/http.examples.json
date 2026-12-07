@@ -1,0 +1,33 @@
+{
+  "clarify_media": {
+    "request": {
+      "request_id": "req_demo_01",
+      "thread_id": "thread_demo_01",
+      "turn_id": "turn_demo_01",
+      "text": "放一个",
+      "locale": "zh-CN"
+    },
+    "response": {
+      "data": {"reply_text": "您想听什么剧种？", "route": "clarify", "needs_clarification": true},
+      "error": null,
+      "trace_id": "trace_demo_01"
+    }
+  },
+  "care_confirm_replay": {
+    "request": {"reminder_id": "reminder_demo_01", "result": "confirmed", "thread_id": "thread_demo_01"},
+    "headers": {"Idempotency-Key": "confirm_demo_01"},
+    "conflict": {
+      "data": null,
+      "error": {"code": "IDEMPOTENCY_CONFLICT", "message": "同一去重编号对应的操作内容不一致。"},
+      "trace_id": "trace_demo_02"
+    }
+  },
+  "family_report_empty": {
+    "query": {"elder_id": "elder_demo_a", "business_date": "2026-12-07"},
+    "response": {
+      "data": {"elder_id": "elder_demo_a", "business_date": "2026-12-07", "status": "empty", "summary": null, "updated_at": null, "audio_url": null, "report_version": null},
+      "error": null,
+      "trace_id": "trace_demo_03"
+    }
+  }
+}

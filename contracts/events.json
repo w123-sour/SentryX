@@ -1,0 +1,406 @@
+{
+  "events": {
+    "call.delivery.v1": {
+      "$defs": {
+        "CallDeliveryPayload": {
+          "additionalProperties": false,
+          "properties": {
+            "call_id": {
+              "pattern": "^[A-Za-z0-9_-]{1,64}$",
+              "title": "Call Id",
+              "type": "string"
+            },
+            "reason": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null,
+              "title": "Reason"
+            },
+            "status": {
+              "enum": [
+                "delivered",
+                "accepted",
+                "declined",
+                "offline",
+                "expired",
+                "failed"
+              ],
+              "title": "Status",
+              "type": "string"
+            }
+          },
+          "required": [
+            "call_id",
+            "status"
+          ],
+          "title": "CallDeliveryPayload",
+          "type": "object"
+        }
+      },
+      "additionalProperties": false,
+      "properties": {
+        "event_id": {
+          "pattern": "^[A-Za-z0-9_-]{1,64}$",
+          "title": "Event Id",
+          "type": "string"
+        },
+        "event_type": {
+          "const": "call.delivery.v1",
+          "default": "call.delivery.v1",
+          "title": "Event Type",
+          "type": "string"
+        },
+        "occurred_at": {
+          "format": "date-time",
+          "title": "Occurred At",
+          "type": "string"
+        },
+        "payload": {
+          "$ref": "#/$defs/CallDeliveryPayload"
+        },
+        "trace_id": {
+          "pattern": "^[A-Za-z0-9_-]{1,64}$",
+          "title": "Trace Id",
+          "type": "string"
+        },
+        "version": {
+          "const": 1,
+          "default": 1,
+          "title": "Version",
+          "type": "integer"
+        }
+      },
+      "required": [
+        "event_id",
+        "occurred_at",
+        "trace_id",
+        "payload"
+      ],
+      "title": "CallDelivery",
+      "type": "object"
+    },
+    "call.requested.v1": {
+      "$defs": {
+        "CallRequestedPayload": {
+          "additionalProperties": false,
+          "properties": {
+            "call_id": {
+              "pattern": "^[A-Za-z0-9_-]{1,64}$",
+              "title": "Call Id",
+              "type": "string"
+            },
+            "device_id": {
+              "pattern": "^[A-Za-z0-9_-]{1,64}$",
+              "title": "Device Id",
+              "type": "string"
+            },
+            "expires_at": {
+              "format": "date-time",
+              "title": "Expires At",
+              "type": "string"
+            },
+            "purpose": {
+              "enum": [
+                "medication",
+                "health"
+              ],
+              "title": "Purpose",
+              "type": "string"
+            },
+            "reference_id": {
+              "pattern": "^[A-Za-z0-9_-]{1,64}$",
+              "title": "Reference Id",
+              "type": "string"
+            }
+          },
+          "required": [
+            "call_id",
+            "device_id",
+            "purpose",
+            "reference_id",
+            "expires_at"
+          ],
+          "title": "CallRequestedPayload",
+          "type": "object"
+        }
+      },
+      "additionalProperties": false,
+      "properties": {
+        "event_id": {
+          "pattern": "^[A-Za-z0-9_-]{1,64}$",
+          "title": "Event Id",
+          "type": "string"
+        },
+        "event_type": {
+          "const": "call.requested.v1",
+          "default": "call.requested.v1",
+          "title": "Event Type",
+          "type": "string"
+        },
+        "occurred_at": {
+          "format": "date-time",
+          "title": "Occurred At",
+          "type": "string"
+        },
+        "payload": {
+          "$ref": "#/$defs/CallRequestedPayload"
+        },
+        "trace_id": {
+          "pattern": "^[A-Za-z0-9_-]{1,64}$",
+          "title": "Trace Id",
+          "type": "string"
+        },
+        "version": {
+          "const": 1,
+          "default": 1,
+          "title": "Version",
+          "type": "integer"
+        }
+      },
+      "required": [
+        "event_id",
+        "occurred_at",
+        "trace_id",
+        "payload"
+      ],
+      "title": "CallRequested",
+      "type": "object"
+    },
+    "call.response.v1": {
+      "$defs": {
+        "CallResponsePayload": {
+          "additionalProperties": false,
+          "properties": {
+            "call_id": {
+              "pattern": "^[A-Za-z0-9_-]{1,64}$",
+              "title": "Call Id",
+              "type": "string"
+            },
+            "status": {
+              "enum": [
+                "accepted",
+                "declined"
+              ],
+              "title": "Status",
+              "type": "string"
+            }
+          },
+          "required": [
+            "call_id",
+            "status"
+          ],
+          "title": "CallResponsePayload",
+          "type": "object"
+        }
+      },
+      "additionalProperties": false,
+      "properties": {
+        "event_id": {
+          "pattern": "^[A-Za-z0-9_-]{1,64}$",
+          "title": "Event Id",
+          "type": "string"
+        },
+        "event_type": {
+          "const": "call.response.v1",
+          "default": "call.response.v1",
+          "title": "Event Type",
+          "type": "string"
+        },
+        "occurred_at": {
+          "format": "date-time",
+          "title": "Occurred At",
+          "type": "string"
+        },
+        "payload": {
+          "$ref": "#/$defs/CallResponsePayload"
+        },
+        "trace_id": {
+          "pattern": "^[A-Za-z0-9_-]{1,64}$",
+          "title": "Trace Id",
+          "type": "string"
+        },
+        "version": {
+          "const": 1,
+          "default": 1,
+          "title": "Version",
+          "type": "integer"
+        }
+      },
+      "required": [
+        "event_id",
+        "occurred_at",
+        "trace_id",
+        "payload"
+      ],
+      "title": "CallResponse",
+      "type": "object"
+    },
+    "speech.cancel.v1": {
+      "$defs": {
+        "SpeechCancelPayload": {
+          "additionalProperties": false,
+          "properties": {
+            "reason": {
+              "enum": [
+                "interrupted",
+                "stopped",
+                "timeout"
+              ],
+              "title": "Reason",
+              "type": "string"
+            },
+            "turn_id": {
+              "pattern": "^[A-Za-z0-9_-]{1,64}$",
+              "title": "Turn Id",
+              "type": "string"
+            }
+          },
+          "required": [
+            "turn_id",
+            "reason"
+          ],
+          "title": "SpeechCancelPayload",
+          "type": "object"
+        }
+      },
+      "additionalProperties": false,
+      "properties": {
+        "event_id": {
+          "pattern": "^[A-Za-z0-9_-]{1,64}$",
+          "title": "Event Id",
+          "type": "string"
+        },
+        "event_type": {
+          "const": "speech.cancel.v1",
+          "default": "speech.cancel.v1",
+          "title": "Event Type",
+          "type": "string"
+        },
+        "occurred_at": {
+          "format": "date-time",
+          "title": "Occurred At",
+          "type": "string"
+        },
+        "payload": {
+          "$ref": "#/$defs/SpeechCancelPayload"
+        },
+        "trace_id": {
+          "pattern": "^[A-Za-z0-9_-]{1,64}$",
+          "title": "Trace Id",
+          "type": "string"
+        },
+        "version": {
+          "const": 1,
+          "default": 1,
+          "title": "Version",
+          "type": "integer"
+        }
+      },
+      "required": [
+        "event_id",
+        "occurred_at",
+        "trace_id",
+        "payload"
+      ],
+      "title": "SpeechCancel",
+      "type": "object"
+    },
+    "speech.transcript.v1": {
+      "$defs": {
+        "SpeechTranscriptPayload": {
+          "additionalProperties": false,
+          "properties": {
+            "confidence": {
+              "anyOf": [
+                {
+                  "maximum": 1,
+                  "minimum": 0,
+                  "type": "number"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null,
+              "title": "Confidence"
+            },
+            "kind": {
+              "enum": [
+                "partial",
+                "final"
+              ],
+              "title": "Kind",
+              "type": "string"
+            },
+            "text": {
+              "maxLength": 1000,
+              "title": "Text",
+              "type": "string"
+            },
+            "turn_id": {
+              "pattern": "^[A-Za-z0-9_-]{1,64}$",
+              "title": "Turn Id",
+              "type": "string"
+            }
+          },
+          "required": [
+            "turn_id",
+            "kind",
+            "text"
+          ],
+          "title": "SpeechTranscriptPayload",
+          "type": "object"
+        }
+      },
+      "additionalProperties": false,
+      "properties": {
+        "event_id": {
+          "pattern": "^[A-Za-z0-9_-]{1,64}$",
+          "title": "Event Id",
+          "type": "string"
+        },
+        "event_type": {
+          "const": "speech.transcript.v1",
+          "default": "speech.transcript.v1",
+          "title": "Event Type",
+          "type": "string"
+        },
+        "occurred_at": {
+          "format": "date-time",
+          "title": "Occurred At",
+          "type": "string"
+        },
+        "payload": {
+          "$ref": "#/$defs/SpeechTranscriptPayload"
+        },
+        "trace_id": {
+          "pattern": "^[A-Za-z0-9_-]{1,64}$",
+          "title": "Trace Id",
+          "type": "string"
+        },
+        "version": {
+          "const": 1,
+          "default": 1,
+          "title": "Version",
+          "type": "integer"
+        }
+      },
+      "required": [
+        "event_id",
+        "occurred_at",
+        "trace_id",
+        "payload"
+      ],
+      "title": "SpeechTranscript",
+      "type": "object"
+    }
+  },
+  "path": "/ws/signaling/{device_id}",
+  "version": 1
+}
