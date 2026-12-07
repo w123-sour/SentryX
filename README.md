@@ -62,7 +62,7 @@ flowchart LR
 前置：先在 Windows 启动 **Docker Desktop**，等托盘图标变绿（脚本会检测 daemon，没起来会直接报错退出）。
 
 ```bash
-cd "C:/Users/13396/学习/2.语音陪伴工单智能体"
+cd "项目所在路径"
 bash scripts/dev.sh
 ```
 

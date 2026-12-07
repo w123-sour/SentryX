@@ -23,3 +23,6 @@ htmlcov/
 # IDE
 .idea/
 .vscode/
+
+# Agent / tool caches
+.workbuddy/
