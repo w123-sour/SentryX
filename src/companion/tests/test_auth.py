@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+from datetime import datetime, timezone
+
 from httpx import AsyncClient
 
 from companion.security.auth import IdentityType, TokenManager
@@ -114,3 +116,24 @@ async def test_dialogue_requires_device_token(client: AsyncClient) -> None:
         headers={"Authorization": f"Bearer {device_token()}"},
     )
     assert resp.status_code == 200
+
+
+async def test_token_missing_claims_returns_401(client: AsyncClient) -> None:
+    """回归：签名合法但缺 typ / iat 的 token 曾抛 pydantic ValidationError 变成 500。"""
+    import jwt
+
+    from companion.config import get_settings
+
+    settings = get_settings()
+    now = int(datetime.now(tz=timezone.utc).timestamp())
+    forged = jwt.encode(
+        {"sub": "device-1", "scopes": ["health:read"], "elder_ids": ["elder-1"],
+         "exp": now + 600},  # 缺 typ / iat
+        settings.secret_key,
+        algorithm=settings.jwt_algorithm,
+    )
+    resp = await client.get(
+        "/api/v1/elders/elder-1",
+        headers={"Authorization": f"Bearer {forged}"},
+    )
+    assert resp.status_code == 401

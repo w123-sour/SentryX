@@ -6,7 +6,7 @@ from datetime import datetime, timedelta, timezone
 from enum import Enum
 
 import jwt
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, ConfigDict, Field, ValidationError
 
 from companion.config import Settings
 
@@ -69,7 +69,11 @@ class TokenManager:
             self._settings.secret_key,
             algorithms=[self._settings.jwt_algorithm],
         )
-        return TokenPayload.model_validate(raw)
+        try:
+            return TokenPayload.model_validate(raw)
+        except ValidationError as exc:
+            # 签名合法但缺 claim / claim 类型错：属于无效 token，不能让 500 漏出去
+            raise InvalidTokenError(f"token claim 不合法: {exc.error_count()} 处错误") from exc
 
     def _ttl_for(self, identity_type: IdentityType) -> int:
         return {

@@ -15,7 +15,12 @@ from companion.infra.adapters.base import (
     NotificationAdapter,
     TtsAdapter,
 )
-from companion.security.auth import IdentityType, TokenManager, TokenPayload
+from companion.security.auth import (
+    IdentityType,
+    InvalidTokenError,
+    TokenManager,
+    TokenPayload,
+)
 from companion.security.guards import GuardViolation, RuntimeContext
 from companion.security.rbac import Action, PermissionRepository, has_permission
 from companion.system_one.base import SystemOneClassifier
@@ -57,12 +62,12 @@ async def get_current_identity(
     authorization: str | None = Header(default=None),
     manager: TokenManager = Depends(get_token_manager),
 ) -> TokenPayload:
-    """ Bearer token 解析；签名/过期失败统一 401。"""
+    """ Bearer token 解析；签名/过期/claim 缺失统一 401。"""
     if not authorization or not authorization.startswith("Bearer "):
         raise HTTPException(status_code=401, detail="缺少 Bearer token")
     try:
         return manager.decode(authorization.removeprefix("Bearer ").strip())
-    except jwt.PyJWTError as exc:
+    except (jwt.PyJWTError, InvalidTokenError) as exc:
         raise HTTPException(status_code=401, detail="token 无效或已过期") from exc
 
 

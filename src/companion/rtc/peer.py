@@ -5,7 +5,7 @@ from __future__ import annotations
 import logging
 from typing import Any
 
-from aiortc import RTCPeerConnection, RTCSessionDescription
+from aiortc import RTCIceCandidate, RTCPeerConnection, RTCSessionDescription
 
 logger = logging.getLogger(__name__)
 
@@ -41,10 +41,11 @@ class PeerManager:
         await pc.setLocalDescription(answer)
         return pc.localDescription.sdp  # type: ignore[union-attr]
 
-    async def add_ice(self, session_id: str, candidate: dict[str, Any]) -> None:
+    async def add_ice(self, session_id: str, candidate: RTCIceCandidate) -> None:
         pc = self._peers.get(session_id)
         if pc is None:
             raise KeyError(f"未知 session_id: {session_id}")
+        # aiortc 只接受 RTCIceCandidate 对象，直接传 dict 会在内部取 .sdpMid 时 AttributeError
         await pc.addIceCandidate(candidate)
 
     async def close(self, session_id: str) -> None:

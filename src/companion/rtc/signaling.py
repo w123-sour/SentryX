@@ -2,8 +2,7 @@
 
 from __future__ import annotations
 
-from typing import Any
-
+from aiortc.sdp import candidate_from_sdp
 from fastapi import APIRouter, Depends, HTTPException, Request
 from pydantic import BaseModel, Field
 
@@ -24,9 +23,17 @@ class OfferPayload(BaseModel):
     sdp: str = Field(min_length=1)
 
 
+class IceCandidatePayload(BaseModel):
+    """浏览器 RTCIceCandidate.toJSON() 的原样结构。"""
+
+    candidate: str = Field(min_length=1, description="SDP candidate 行")
+    sdpMid: str | None = Field(default=None, description="媒体行标识")
+    sdpMLineIndex: int | None = Field(default=None, ge=0, description="媒体行索引")
+
+
 class IcePayload(BaseModel):
     session_id: str = Field(min_length=1)
-    candidate: dict[str, Any]
+    candidate: IceCandidatePayload
 
 
 @router.post("/offer", response_model=ApiResponse[dict])
@@ -49,9 +56,21 @@ async def add_ice(
     manager: PeerManager = Depends(get_peer_manager),
 ) -> ApiResponse[dict]:
     try:
-        await manager.add_ice(payload.session_id, payload.candidate)
+        # aiortc 只接受结构化 RTCIceCandidate（dataclass，含 component/ip/port/priority…），
+        # 必须先把浏览器给的 candidate 行解析成对象，直接传 dict 会在内部取 .sdpMid 时 500
+        candidate = candidate_from_sdp(payload.candidate.candidate)
+        candidate.sdpMid = payload.candidate.sdpMid
+        candidate.sdpMLineIndex = payload.candidate.sdpMLineIndex
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=f"ICE candidate 不合法: {exc}") from exc
+
+    try:
+        await manager.add_ice(payload.session_id, candidate)
     except KeyError as exc:
-        raise HTTPException(status_code=404, detail=str(exc)) from exc
+        detail = exc.args[0] if exc.args else "未知 session_id"
+        raise HTTPException(status_code=404, detail=detail) from exc
+    except (TypeError, ValueError) as exc:
+        raise HTTPException(status_code=400, detail=f"ICE candidate 不合法: {exc}") from exc
     return ApiResponse(data={"session_id": payload.session_id})
 
 
