@@ -4,8 +4,8 @@
 
 | 分支 | 用途 | 保护 |
 |---|---|---|
-| `main` | 发布分支，只接受来自 `dev` 的合并 | 必须 PR + 三项检查 + 1 approval |
-| `dev` | 默认分支，日常开发都往这里提 | 必须 PR + 三项检查 + 1 approval |
+| `main` | 发布分支，只接受来自 `dev` 的合并 | 必须 PR + 四项检查 + 1 approval |
+| `dev` | 默认分支，日常开发都往这里提 | 必须 PR + 四项检查 + 1 approval |
 
 功能分支命名：`feat/<简短描述>`、`fix/<简短描述>`、`chore/<简短描述>`。
 
@@ -13,8 +13,15 @@
 
 ```bash
 uv sync --extra dev
-uv run --extra dev pre-commit install   # 只需一次，之后每次 commit 自动跑 ruff + mypy
+uv run --extra dev pre-commit install              # 之后每次 commit 自动跑 ruff + mypy
+uv run --extra dev pre-commit install --hook-type pre-push   # 覆盖率门禁（配好后生效）
 ```
+
+Windows 上启动本地环境用 `.\scripts\dev.ps1`；Linux / macOS / Git Bash 用 `bash scripts/dev.sh`。两者都会起容器、等库就绪、跑迁移、起 FastAPI。
+
+**改依赖必须提交 `uv.lock`**：`uv add xxx` 之后 `uv.lock` 会一起变，一起提交；只改 `pyproject.toml` 不更新 lock，CI 的 `UV_FROZEN=1` 会直接失败。
+
+**本机已装 PostgreSQL / Redis 时**：默认端口 5432 / 6379 会被占用，给 `.env` 设 `PG_PORT=15432`、`REDIS_PORT=16379`，并同步改 `DATABASE_URL` / `REDIS_URL` 的端口。
 
 ## 提交前必跑（CI 会重复检查，过不了不能合）
 
@@ -23,6 +30,7 @@ uv run --extra dev ruff check .
 uv run --extra dev ruff format --check .
 uv run --extra dev mypy
 uv run --extra dev pytest
+uv run --extra dev alembic upgrade head --sql > /dev/null   # 迁移脚本能离线生成 SQL
 ```
 
 `ruff format` 会直接改文件，先跑一次 `uv run --extra dev ruff format .` 再提交。
@@ -38,7 +46,7 @@ uv run --extra dev pytest
 1. 从 `dev` 切功能分支；
 2. 提交信息用 `feat:` / `fix:` / `chore:` / `docs:` 前缀，一句话说清做了什么；
 3. 开 PR 到 `dev`，填完整模板（自检四项要真的跑过）；
-4. 至少 1 位协作者 Approve，且三项检查全绿，才能 squash merge；
+4. 至少 1 位协作者 Approve，且四项检查（`lint / typecheck / test / migrations`）全绿，才能 squash merge；
 5. 发布时从 `dev` 向 `main` 开 PR。
 
 ## 例外

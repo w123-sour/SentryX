@@ -75,14 +75,22 @@ git clone https://github.com/w123-sour/SentryX.git
 
 前置：先在 Windows 启动 **Docker Desktop**，等托盘图标变绿（脚本会检测 daemon，没起来会直接报错退出）。
 
-```bash
+```powershell
 cd "项目所在路径"
-bash scripts/dev.sh
+.\scripts\dev.ps1          # Windows（PowerShell）
 ```
 
-脚本自动完成：`docker compose up -d` 起 PostgreSQL + Redis 容器 → 等数据库就绪 →
+```bash
+cd "项目所在路径"
+bash scripts/dev.sh        # Linux / macOS / Git Bash
+```
+
+两个脚本逻辑一致：`docker compose up -d` 起 PostgreSQL + Redis 容器 → 等数据库就绪 →
 `alembic upgrade head` 建 14 张表 + 两个 HNSW 向量索引 → 启动 FastAPI。
 首次运行会拉取镜像，数据存在 Docker 卷里，重复运行不会重复建表。
+
+> 本机已装 PostgreSQL / Redis 导致 5432 / 6379 被占用时，在 `.env` 里设 `PG_PORT=15432`、`REDIS_PORT=16379`，
+> 并同步修改 `DATABASE_URL` / `REDIS_URL` 的端口，再跑脚本。
 
 打开 <http://127.0.0.1:8000/docs> 查看全部路由；健康检查 `GET /healthz`。
 不用库时执行 `docker compose down` 收掉容器（数据卷保留）。
@@ -134,6 +142,7 @@ src/companion/
   rtc/                    WebRTC 信令 + aiortc PeerConnection
   tests/                  鉴权、闸门、adapter、WebRTC 用例
 migrations/versions/0001_initial.py   初始迁移
+scripts/dev.sh / dev.ps1              一键启动（Linux/macOS 与 Windows）
 .github/workflows/ci.yml               lint / typecheck / test / migrations 四个 job
 .pre-commit-config.yaml                ruff + mypy 本地钩子
 CONTRIBUTING.md                        分支策略、提交前必跑命令、PR 流程
