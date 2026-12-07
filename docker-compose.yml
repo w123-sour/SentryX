@@ -1,0 +1,36 @@
+# 本地开发依赖：PostgreSQL + pgvector（业务库）与 Redis（会话/限流）
+# 用法：bash scripts/dev.sh （会自动启动 + 建表 + 起 FastAPI）
+services:
+  db:
+    image: pgvector/pgvector:pg16
+    container_name: companion-pg
+    environment:
+      POSTGRES_USER: postgres
+      POSTGRES_PASSWORD: postgres
+      POSTGRES_DB: companion
+    ports:
+      - "5432:5432"
+    volumes:
+      - companion_pgdata:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U postgres -d companion"]
+      interval: 2s
+      timeout: 3s
+      retries: 30
+
+  redis:
+    image: redis:7-alpine
+    container_name: companion-redis
+    ports:
+      - "6379:6379"
+    volumes:
+      - companion_redisdata:/data
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 2s
+      timeout: 3s
+      retries: 30
+
+volumes:
+  companion_pgdata:
+  companion_redisdata:
