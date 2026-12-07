@@ -54,6 +54,20 @@ flowchart LR
 - **Python 3.12.8**：写在 `.python-version`，`uv sync` 会自动拉取
 - **PostgreSQL 15+ 并启用 pgvector 扩展**（迁移脚本会自动 `CREATE EXTENSION`）
 - **Redis 6+**（会话状态与限流，骨架阶段延迟连接、不阻塞启动）
+- **Git ≥ 2.29**：本仓库使用 SHA-256 对象格式（提交哈希是 64 位），低于该版本的 Git 无法正确读写
+
+### 克隆仓库的注意事项
+
+```bash
+git --version        # 必须 ≥ 2.29
+git clone https://github.com/w123-sour/SentryX.git
+```
+
+- **只能用 `git clone`**。不要在本地 `git init` + `git remote add` 再 push：本地 init 默认建的是 SHA-1 仓库，推送会报
+  `fatal: mismatched algorithms: client sha1; server sha256`。
+- 上面这个坑在 CI 里也踩过一次：`actions/checkout` 会按 SHA 拉 PR 的 merge ref，GitHub 对这个仓库返回
+  `couldn't find remote ref`，四个 job 全挂在第一步。现在工作流改成 `git init --object-format=sha256` 后显式拉
+  `refs/pull/N/head`，已经修好并进了 `dev`，个人不需要做任何额外配置。
 
 ## 五、本地启动
 
@@ -100,6 +114,9 @@ uv run --extra dev mypy                        # 类型检查
 首次 `uv sync --extra dev` 后执行一次 `uv run --extra dev pre-commit install`，
 之后每次 commit 会自动跑 ruff 与 mypy。CI（`.github/workflows/ci.yml`）会重复这四项，
 结果作为合并前的必需检查，口径见 `CONTRIBUTING.md`。
+
+提交 PR 后还需要 **1 位协作者 Approve**，且 `lint / typecheck / test / migrations` 四项全绿、分支保持最新才能 squash 合并；
+不能自批自合。外部 fork 提的 PR，首次 CI 要在 Actions 页面点一次 **Approve and run workflows**，否则检查会一直停在 pending。
 
 ## 七、目录结构
 
