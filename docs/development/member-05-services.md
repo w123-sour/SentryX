@@ -81,7 +81,7 @@ Windows 启动基线：进入 `D:\Sentry颐养`，`uv sync --extra dev --locked`
 
 ### 7.2 内部接口和红线
 
-- `SupportGateway.get_preferences(auth_context)` 仅核验本人；`remember_preference(key,value,source_event_id,auth_context)` 保留来源、更新和替代关系。前端或模型不允许指定其它长者存储；同一来源的重试不重复插入。拒绝授权应有明确错误，通用场景按产品流程跳过个人工具调用。
+- `SupportGateway` 直调合同（2026-12-08 冻结，与成员 2 对齐，Day02 `services/memory.py` 按此实现）：进程内直调返回裸值，不包 `{data,error,trace_id}` 信封（信封仅限 HTTP 层）。两条方法均为 `async def`：`get_preferences(auth_context) -> list[dict]` 仅核验本人、只返回 `status=active` 偏好，空态返回 `[]` 不报错；`remember_preference(key, value, source_event_id, auth_context) -> dict` 保留来源、更新和替代关系，返回写入后的 active 记录。记录 dict 键封闭五个：`elder_id/key/value/status/source_event_id`。拒绝授权抛 `PreferenceDenied`（`code="FORBIDDEN"`）而不是返回 error 对象；触发条件为 `identity_mode="generic"` 或无 `elder_id`（读写都拒），通用场景按产品流程跳过个人工具调用。`source_event_id` 由调用方（成员 2 工具链路）传入，Gateway 不自造；同一来源重试幂等，不重复插入并返回首次记录。更正时旧项 `superseded`（`superseded_by` 指向新项）、新项 `active`，同一本人和 key 仅一条 active。前端或模型不允许指定其它长者存储。
 - `find_media(filters,auth_context)` 和 `get_playback(media_id,auth_context)` 同时执行发布及授权过滤；成员 2 的播放指令只指已核验的 `media_id`，前端再调用受控地址。运营素材授权失效后播放二进制也必须拒绝。
 - `generate_report(elder_id,business_date)` 用受信任内部任务和 `CareGateway.daily_facts()` 读取获准事实，不读 Care 的数据库表。按 `(elder_id,business_date)` 保留当前有效日报，事实未变化的重跑不升版本、不发第二次通知；事实变化才递增报告版本并收敛受控音频。家属读取时再次校验绑定。摘要不包含完整健康记录、用药明细或原始录音。
 - `notify_family(elder_id,business_date,report_version)` 先做服务端授权和业务去重，再经模拟微信适配器；没有实际模拟回执不写已送达。成员 2 只负责编排与审计。
@@ -100,7 +100,7 @@ Windows 启动基线：进入 `D:\Sentry颐养`，`uv sync --extra dev --locked`
 | --- | --- | --- |
 | `SupportGateway` 记忆 | 输入服务端授权上下文、经确认的低敏偏好及来源，返回本人有效偏好或空结果 | 成员 1 提供 `verified/generic`；成员 2 调用，前期用记忆 Fake。通用模式不读写个人偏好 |
 | 媒体接口 | `GET /api/v1/media/search`、`GET /api/v1/media/{media_id}/playback`、`PUT /api/v1/media/{media_id}/progress`；运营维护走 `POST /api/v1/media`、`PATCH /api/v1/media/{media_id}` | 共同前端消费媒体 ID、标题、授权及播放信息；成员 2 以相同合同调用点播工具。维护权限由成员 1 提供 |
-| 家属日报与事实读取 | `GET /api/v1/family/reports/daily` 按已绑定长者和业务日期返回 `status`、`summary`、`updated_at` 和可选的受控音频地址 | 成员 3 提供经授权最小事实读取；先用固定日报事实及空态夹具。成员 4 的 TTS 可用于实际摘要音频，文字交付可独立运行 |
+| 家属日报与事实读取 | `GET /api/v1/family/reports/daily` 按已绑定长者和业务日期返回 `status`、`summary`、`updated_at` 和可选的受控音频地址 | 成员 3 提供经授权最小事实读取；先用固定日报事实及空态夹具。日报语音摘要默认走 Edge-TTS 云端合成（演示为云端合成，离线合成为隐私模式备选），送入 TTS 的文本只允许脱敏摘要；文字交付可独立运行 |
 | 模拟微信 MCP | 沿成员 2 的工具合同接受已授权对象、业务日期、版本及去重键，返回真实的模拟回执或失败 | 成员 2 负责编排与调用审计；本域维护实际处理结果。模拟通知不可当成真实触达 |
 
 ## 实现要求
@@ -119,6 +119,7 @@ Windows 启动基线：进入 `D:\Sentry颐养`，`uv sync --extra dev --locked`
 ### 家属日报和模拟通知
 
 - 日报以已绑定长者与 `Asia/Shanghai` 业务日维护一个有效版本。服务端从成员 3 的最小事实生成脱敏摘要，保留来源、自报、待复核或缺项等必要状态，避免展示具体用药计划、完整健康记录、原始音频或其它长者信息。
+- 语音摘要默认走 Edge-TTS 云端合成，交付文档须标注「演示为云端合成，离线合成作隐私模式备选」；送入 TTS 的文本范围只允许已生成的脱敏摘要，禁止原话、禁止完整健康数值。
 - 无记录返回 `status=empty`、`summary=null`、音频地址为空。音频缺失时提供文字，不影响真实摘要；家属解绑后日报与旧音频地址均不得继续访问。重复生成保持版本一致并防重，模拟触达单独记录，不声称真实送达。
 - 写工具的权限由业务服务再次检查，变更对象与调用者通过服务端确认。确认、删除或模拟通知产生的日志只保留脱敏关联 ID 与实际结果。重放同一业务操作不重复发送。
 
@@ -133,7 +134,7 @@ Windows 启动基线：进入 `D:\Sentry颐养`，`uv sync --extra dev --locked`
 | **Day05 · G2** | 完成家属绑定过滤、模拟通知、媒体异常与地址检查；联调成员 1 的有效/撤销会话 | 已授权家属有最小摘要，未授权、解绑和旧地址均失败；模拟通知有独立状态 |
 | **Day06** | 让对话工具接真实记忆与片库，验证日报版本及重复生成 | 同人可召回有效偏好；内容调用有 Trace；按同一长者和日期可重放生成不重复触达 |
 | **Day07 · G3** | 接实际点播、偏好及日报事实；以验证账号对照同人与异人、重复生成和坏片源 | E16–E19 的最小链路可演示；无素材或播放失败能重试或换片。实际数据来源及运行模式明确 |
-| **Day08** | 联调家属 H5 的真实脱敏摘要和可用语音，补空态、授权撤销和素材异常；准备模拟微信工具 | E19/E20 实际接口证据完整，音频失败仍可读文字，旧链接越权被拒；共建端可处理空态 |
+| **Day08** | 联调家属 H5 的真实脱敏摘要和可用语音，补空态、授权撤销和素材异常；准备模拟微信工具 | E19/E20 实际接口证据完整，音频失败仍可读文字，旧链接越权被拒；共建端可处理空态；交付文档标注云端合成与离线隐私模式备选，并登记送入 TTS 的文本范围 |
 | **Day09 · G4** | 与成员 2 接真实 MCP 的模拟微信业务实现，回归成功、失败、无权与去重；核对素材来源 | E16–E20、E26 的本域报告包括样例、模拟回执、内容授权和访问范围，失败不冒充成功 |
 | **Day10 · G5** | 核对 H5、媒体、授权材料与演示顺序；交最终档，核对同一候选提交号 | 可用本人偏好、媒体换片、日报文字以及可用时的摘要音频逐条复看；异常和剩余限制有记录 |
 
