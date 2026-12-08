@@ -35,10 +35,12 @@ class Device(Base):
     __tablename__ = "devices"
 
     device_id: Mapped[str] = mapped_column(String(64), primary_key=True)
-    room_id: Mapped[str] = mapped_column(String(64), ForeignKey("rooms.room_id"), index=True)
-    device_jwt: Mapped[str] = mapped_column(String(512), nullable=False)
+    room_id: Mapped[str | None] = mapped_column(
+        String(64), ForeignKey("rooms.room_id"), nullable=True, index=True
+    )
+    device_jwt: Mapped[str | None] = mapped_column(String(512), nullable=True)
     status: Mapped[str] = mapped_column(String(20), default="active", index=True)
-    # ★ 0003 新增：平台 DTO 的 label + 乐观锁版本；旧字段 device_jwt/room_id 保留作历史
+    # ★ 0003 新增 label + 乐观锁版本；0004 放宽旧字段可空（契约允许未绑定设备、凭证走登记表）
     label: Mapped[str | None] = mapped_column(String(128), nullable=True)
     version: Mapped[int] = mapped_column(Integer, nullable=False, server_default="1", default=1)
 
@@ -64,14 +66,14 @@ class Elder(Base):
     __tablename__ = "elders"
 
     elder_id: Mapped[str] = mapped_column(String(64), primary_key=True)
-    name: Mapped[str] = mapped_column(String(64), nullable=False)
+    name: Mapped[str | None] = mapped_column(String(64), nullable=True)
     birth_date: Mapped[date | None] = mapped_column(Date, nullable=True)
     gender: Mapped[str | None] = mapped_column(String(10), nullable=True)
     persona_id: Mapped[str | None] = mapped_column(
         String(64), ForeignKey("personas.persona_id"), nullable=True
     )
     status: Mapped[str] = mapped_column(String(20), default="active", index=True)
-    # ★ 0003 新增：display_name 对齐 DTO，旧 name 列不动（旧业务表继续用）
+    # ★ 0003 新增 display_name 对齐 DTO；0004 放宽旧 name 可空，仓储只写新列
     display_name: Mapped[str | None] = mapped_column(String(128), nullable=True)
     version: Mapped[int] = mapped_column(Integer, nullable=False, server_default="1", default=1)
 
@@ -97,7 +99,7 @@ class Persona(Base):
     __tablename__ = "personas"
 
     persona_id: Mapped[str] = mapped_column(String(64), primary_key=True)
-    name: Mapped[str] = mapped_column(String(64), nullable=False)
+    name: Mapped[str | None] = mapped_column(String(64), nullable=True)
     avatar_url: Mapped[str | None] = mapped_column(String(512), nullable=True)
     personality: Mapped[str | None] = mapped_column(Text, nullable=True)
     greeting: Mapped[str | None] = mapped_column(Text, nullable=True)
