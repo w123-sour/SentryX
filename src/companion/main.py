@@ -15,7 +15,10 @@ from companion.dialogue.api import router as dialogue_router
 from companion.infra.db import create_engine, create_session_factory
 from companion.infra.redis import create_redis
 from companion.platform.api import router as platform_router
+from companion.platform.authorizer import PlatformAuthorizer
 from companion.platform.http import install_http, ops
+from companion.platform.port import PlatformPort
+from companion.platform.store import PlatformStore
 from companion.services.api import router as services_router
 from companion.voice.api import SignalingPort
 from companion.voice.api import router as voice_router
@@ -64,7 +67,15 @@ def create_app(
 
 
 pad_build = Path("frontend/pad/dist")
-app = create_app(pad_dist=pad_build if pad_build.is_dir() else None)
+
+# ★ 装配默认用真实平台实现；测试仍可传 Fake 覆盖，create_app() 无参保持 fail-closed
+_default_store = PlatformStore()
+_default_authorizer = PlatformAuthorizer(_default_store)
+app = create_app(
+    authorizer=_default_authorizer,
+    domain_ports={"platform": PlatformPort(_default_store)},
+    pad_dist=pad_build if pad_build.is_dir() else None,
+)
 
 
 def run() -> None:

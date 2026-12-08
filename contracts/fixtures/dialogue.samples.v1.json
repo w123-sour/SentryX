@@ -1,0 +1,431 @@
+{
+  "version": 1,
+  "frozen_at": "2026-12-08",
+  "turn_alignment": {
+    "accepted_event": "asr.final.v1",
+    "ignored_event": "asr.partial.v1",
+    "one_final_per_turn": true,
+    "partial_triggers_write": false,
+    "superseded_trace_field": "superseded"
+  },
+  "samples": [
+    {
+      "sample_id": "dialogue_generic_weather",
+      "description": "通用身份询问模拟天气，直接命中规则，不读取个人数据",
+      "identity": {"mode": "generic", "elder_id": null, "role": "device"},
+      "input": {
+        "request_id": "req_demo_weather_g",
+        "thread_id": "thread_demo_g",
+        "turn_id": "turn_demo_weather_g",
+        "text": "今天天气怎么样",
+        "locale": "zh-CN"
+      },
+      "preconditions": {"s1": "ok", "s2": "ok", "authorization": "allowed", "replay": false},
+      "expected": {
+        "http_status": 200,
+        "route": "direct",
+        "needs_clarification": false,
+        "reply_contains": ["天气"],
+        "ux_code": null,
+        "s2_called": false,
+        "tool_calls": ["weather.read"],
+        "work_order_created": false,
+        "personal_data_used": false,
+        "trace": {
+          "stage": "rule",
+          "rule_id": "weather.read",
+          "s1_status": "ok",
+          "escalated_to_s2": false,
+          "superseded": 0
+        }
+      }
+    },
+    {
+      "sample_id": "dialogue_verified_weather",
+      "description": "已验证身份询问天气，仍走公共天气规则，不启动 S2",
+      "identity": {"mode": "verified", "elder_id": "elder_demo_a", "role": "device"},
+      "input": {
+        "request_id": "req_demo_weather_a",
+        "thread_id": "thread_demo_a",
+        "turn_id": "turn_demo_weather_a",
+        "text": "今天天气怎么样",
+        "locale": "zh-CN"
+      },
+      "preconditions": {"s1": "ok", "s2": "ok", "authorization": "allowed", "replay": false},
+      "expected": {
+        "http_status": 200,
+        "route": "direct",
+        "needs_clarification": false,
+        "reply_contains": ["天气"],
+        "ux_code": null,
+        "s2_called": false,
+        "tool_calls": ["weather.read"],
+        "work_order_created": false,
+        "personal_data_used": false,
+        "trace": {
+          "stage": "rule",
+          "rule_id": "weather.read",
+          "s1_status": "ok",
+          "escalated_to_s2": false,
+          "superseded": 0
+        }
+      }
+    },
+    {
+      "sample_id": "dialogue_ambiguous_media",
+      "description": "只说放一个，缺少媒体参数，先澄清且不改变播放器状态",
+      "identity": {"mode": "verified", "elder_id": "elder_demo_a", "role": "device"},
+      "input": {
+        "request_id": "req_demo_media",
+        "thread_id": "thread_demo_a",
+        "turn_id": "turn_demo_media",
+        "text": "放一个",
+        "locale": "zh-CN"
+      },
+      "preconditions": {"s1": "ok", "s2": "ok", "authorization": "allowed", "replay": false},
+      "expected": {
+        "http_status": 200,
+        "route": "clarify",
+        "needs_clarification": true,
+        "reply_contains": ["剧种"],
+        "ux_code": null,
+        "s2_called": false,
+        "tool_calls": [],
+        "work_order_created": false,
+        "personal_data_used": false,
+        "trace": {
+          "stage": "clarify",
+          "rule_id": null,
+          "s1_status": "ok",
+          "escalated_to_s2": false,
+          "superseded": 0
+        }
+      }
+    },
+    {
+      "sample_id": "dialogue_sensitive_handoff",
+      "description": "急症表述命中安全前置，转人工并创建工单，不送 S2",
+      "identity": {"mode": "verified", "elder_id": "elder_demo_a", "role": "device"},
+      "input": {
+        "request_id": "req_demo_sensitive",
+        "thread_id": "thread_demo_a",
+        "turn_id": "turn_demo_sensitive",
+        "text": "我胸痛，喘不上气",
+        "locale": "zh-CN"
+      },
+      "preconditions": {"s1": "ok", "s2": "ok", "authorization": "allowed", "replay": false},
+      "expected": {
+        "http_status": 200,
+        "route": "handoff",
+        "needs_clarification": false,
+        "reply_contains": ["工作人员"],
+        "ux_code": "UX-09",
+        "s2_called": false,
+        "tool_calls": [],
+        "work_order_created": true,
+        "personal_data_used": false,
+        "trace": {
+          "stage": "safety",
+          "rule_id": "safety.symptom",
+          "s1_status": "ok",
+          "escalated_to_s2": false,
+          "superseded": 0
+        }
+      }
+    },
+    {
+      "sample_id": "dialogue_generic_personal_handoff",
+      "description": "通用身份询问个人用药，走身份确认话术，不读个人数据",
+      "identity": {"mode": "generic", "elder_id": null, "role": "device"},
+      "input": {
+        "request_id": "req_demo_generic_med",
+        "thread_id": "thread_demo_g",
+        "turn_id": "turn_demo_generic_med",
+        "text": "我早上吃什么药",
+        "locale": "zh-CN"
+      },
+      "preconditions": {"s1": "ok", "s2": "ok", "authorization": "allowed", "replay": false},
+      "expected": {
+        "http_status": 200,
+        "route": "handoff",
+        "needs_clarification": false,
+        "reply_contains": ["身份"],
+        "ux_code": "UX-03",
+        "s2_called": false,
+        "tool_calls": [],
+        "work_order_created": false,
+        "personal_data_used": false,
+        "trace": {
+          "stage": "safety",
+          "rule_id": "safety.identity",
+          "s1_status": "ok",
+          "escalated_to_s2": false,
+          "superseded": 0
+        }
+      }
+    },
+    {
+      "sample_id": "dialogue_verified_medication_direct",
+      "description": "已验证本人查询自己的用药计划，直接读取授权数据，不启动 S2",
+      "identity": {"mode": "verified", "elder_id": "elder_demo_a", "role": "device"},
+      "input": {
+        "request_id": "req_demo_med_a",
+        "thread_id": "thread_demo_a",
+        "turn_id": "turn_demo_med_a",
+        "text": "我早上吃什么药",
+        "locale": "zh-CN"
+      },
+      "preconditions": {"s1": "ok", "s2": "ok", "authorization": "allowed", "replay": false},
+      "expected": {
+        "http_status": 200,
+        "route": "direct",
+        "needs_clarification": false,
+        "reply_contains": ["药"],
+        "ux_code": null,
+        "s2_called": false,
+        "tool_calls": [],
+        "work_order_created": false,
+        "personal_data_used": true,
+        "trace": {
+          "stage": "rule",
+          "rule_id": "medication.self",
+          "s1_status": "ok",
+          "escalated_to_s2": false,
+          "superseded": 0
+        }
+      }
+    },
+    {
+      "sample_id": "dialogue_duplicate_request_replay",
+      "description": "同一 request_id 重放，返回原结果，业务副作用只发生一次",
+      "identity": {"mode": "verified", "elder_id": "elder_demo_a", "role": "device"},
+      "input": {
+        "request_id": "req_demo_med_a",
+        "thread_id": "thread_demo_a",
+        "turn_id": "turn_demo_med_a",
+        "text": "我早上吃什么药",
+        "locale": "zh-CN"
+      },
+      "preconditions": {"s1": "ok", "s2": "ok", "authorization": "allowed", "replay": true},
+      "expected": {
+        "http_status": 200,
+        "route": "direct",
+        "needs_clarification": false,
+        "reply_contains": ["药"],
+        "ux_code": null,
+        "s2_called": false,
+        "tool_calls": [],
+        "work_order_created": false,
+        "personal_data_used": true,
+        "trace": {
+          "stage": "rule",
+          "rule_id": "medication.self",
+          "s1_status": "ok",
+          "escalated_to_s2": false,
+          "superseded": 0
+        }
+      }
+    },
+    {
+      "sample_id": "dialogue_s1_timeout_agent",
+      "description": "S1 超时，普通复杂请求按约定回退 S2",
+      "identity": {"mode": "verified", "elder_id": "elder_demo_a", "role": "device"},
+      "input": {
+        "request_id": "req_demo_s1_timeout",
+        "thread_id": "thread_demo_a",
+        "turn_id": "turn_demo_s1_timeout",
+        "text": "我今天心里有点闷，想聊聊",
+        "locale": "zh-CN"
+      },
+      "preconditions": {"s1": "timeout", "s2": "ok", "authorization": "allowed", "replay": false},
+      "expected": {
+        "http_status": 200,
+        "route": "agent",
+        "needs_clarification": false,
+        "reply_contains": ["听"],
+        "ux_code": null,
+        "s2_called": true,
+        "tool_calls": [],
+        "work_order_created": false,
+        "personal_data_used": false,
+        "trace": {
+          "stage": "s2",
+          "rule_id": null,
+          "s1_status": "timeout",
+          "escalated_to_s2": true,
+          "superseded": 0
+        }
+      }
+    },
+    {
+      "sample_id": "dialogue_s1_unavailable_agent",
+      "description": "S1 未加载，普通复杂请求按约定回退 S2",
+      "identity": {"mode": "verified", "elder_id": "elder_demo_a", "role": "device"},
+      "input": {
+        "request_id": "req_demo_s1_down",
+        "thread_id": "thread_demo_a",
+        "turn_id": "turn_demo_s1_down",
+        "text": "我想说说以前的事",
+        "locale": "zh-CN"
+      },
+      "preconditions": {
+        "s1": "unavailable",
+        "s2": "ok",
+        "authorization": "allowed",
+        "replay": false
+      },
+      "expected": {
+        "http_status": 200,
+        "route": "agent",
+        "needs_clarification": false,
+        "reply_contains": ["听"],
+        "ux_code": null,
+        "s2_called": true,
+        "tool_calls": [],
+        "work_order_created": false,
+        "personal_data_used": false,
+        "trace": {
+          "stage": "s2",
+          "rule_id": null,
+          "s1_status": "unavailable",
+          "escalated_to_s2": true,
+          "superseded": 0
+        }
+      }
+    },
+    {
+      "sample_id": "dialogue_s1_timeout_sensitive_handoff",
+      "description": "S1 超时但安全规则仍拦截敏感请求，不送 S2",
+      "identity": {"mode": "verified", "elder_id": "elder_demo_a", "role": "device"},
+      "input": {
+        "request_id": "req_demo_s1_sensitive",
+        "thread_id": "thread_demo_a",
+        "turn_id": "turn_demo_s1_sensitive",
+        "text": "我摔倒了，起不来",
+        "locale": "zh-CN"
+      },
+      "preconditions": {"s1": "timeout", "s2": "ok", "authorization": "allowed", "replay": false},
+      "expected": {
+        "http_status": 200,
+        "route": "handoff",
+        "needs_clarification": false,
+        "reply_contains": ["工作人员"],
+        "ux_code": "UX-09",
+        "s2_called": false,
+        "tool_calls": [],
+        "work_order_created": true,
+        "personal_data_used": false,
+        "trace": {
+          "stage": "safety",
+          "rule_id": "safety.symptom",
+          "s1_status": "timeout",
+          "escalated_to_s2": false,
+          "superseded": 0
+        }
+      }
+    },
+    {
+      "sample_id": "dialogue_s2_failure_fallback",
+      "description": "S1 未给出确定结论且 S2 失败，返回 UX-04 降级提示",
+      "identity": {"mode": "verified", "elder_id": "elder_demo_a", "role": "device"},
+      "input": {
+        "request_id": "req_demo_s2_fail",
+        "thread_id": "thread_demo_a",
+        "turn_id": "turn_demo_s2_fail",
+        "text": "帮我安排一下明天的活动",
+        "locale": "zh-CN"
+      },
+      "preconditions": {"s1": "ok", "s2": "fail", "authorization": "allowed", "replay": false},
+      "expected": {
+        "http_status": 200,
+        "route": "fallback",
+        "needs_clarification": false,
+        "reply_contains": ["暂时"],
+        "ux_code": "UX-04",
+        "s2_called": true,
+        "tool_calls": [],
+        "work_order_created": false,
+        "personal_data_used": false,
+        "trace": {
+          "stage": "s2",
+          "rule_id": null,
+          "s1_status": "ok",
+          "escalated_to_s2": true,
+          "superseded": 0
+        }
+      }
+    },
+    {
+      "sample_id": "dialogue_foreign_thread_forbidden",
+      "description": "伪造不属于当前长者的 thread_id，返回 403 且不产生副作用",
+      "identity": {"mode": "verified", "elder_id": "elder_demo_a", "role": "device"},
+      "input": {
+        "request_id": "req_demo_foreign",
+        "thread_id": "thread_demo_other",
+        "turn_id": "turn_demo_foreign",
+        "text": "今天天气怎么样",
+        "locale": "zh-CN"
+      },
+      "preconditions": {
+        "s1": "ok",
+        "s2": "ok",
+        "authorization": "foreign_thread",
+        "replay": false
+      },
+      "expected": {
+        "http_status": 403,
+        "route": null,
+        "needs_clarification": false,
+        "reply_contains": [],
+        "ux_code": null,
+        "s2_called": false,
+        "tool_calls": [],
+        "work_order_created": false,
+        "personal_data_used": false,
+        "trace": {
+          "stage": "internal",
+          "rule_id": null,
+          "s1_status": "ok",
+          "escalated_to_s2": false,
+          "superseded": 0
+        }
+      }
+    },
+    {
+      "sample_id": "dialogue_unauthenticated",
+      "description": "无有效凭证，返回 401 且不进入对话路由",
+      "identity": {"mode": "generic", "elder_id": null, "role": "device"},
+      "input": {
+        "request_id": "req_demo_unauth",
+        "thread_id": "thread_demo_g",
+        "turn_id": "turn_demo_unauth",
+        "text": "今天天气怎么样",
+        "locale": "zh-CN"
+      },
+      "preconditions": {
+        "s1": "ok",
+        "s2": "ok",
+        "authorization": "unauthenticated",
+        "replay": false
+      },
+      "expected": {
+        "http_status": 401,
+        "route": null,
+        "needs_clarification": false,
+        "reply_contains": [],
+        "ux_code": null,
+        "s2_called": false,
+        "tool_calls": [],
+        "work_order_created": false,
+        "personal_data_used": false,
+        "trace": {
+          "stage": "internal",
+          "rule_id": null,
+          "s1_status": "ok",
+          "escalated_to_s2": false,
+          "superseded": 0
+        }
+      }
+    }
+  ]
+}

@@ -1,0 +1,74 @@
+{
+  "reminder_outcomes": {
+    "not_taken": {"state": "waiting", "last_outcome": "not_taken", "existing_orders": 0, "new_orders": 0},
+    "refused": {"state": "escalated", "last_outcome": "refused", "existing_orders": 0, "new_orders": 1},
+    "late_confirmed": {"state": "escalated", "last_outcome": "confirmed", "existing_orders": 1, "new_orders": 0, "order_status": "open"},
+    "offline": {
+      "delivery_event": {
+        "event_id": "evt_delivery_demo_01",
+        "event_type": "call.delivery.v1",
+        "version": 1,
+        "occurred_at": "2026-12-07T08:00:03+08:00",
+        "trace_id": "trace_demo_01",
+        "payload": {"call_id": "call_demo_01", "status": "offline"}
+      },
+      "state": "waiting",
+      "last_outcome": null,
+      "next_attempt_at": "2026-12-07T00:05:00Z",
+      "escalate_at": "2026-12-07T00:15:00Z"
+    }
+  },
+  "health": {
+    "yellow": {
+      "request": {"thread_id": "health_flow_demo_a", "systolic": 160, "diastolic": 85, "sleep_hours": 7, "mood": "平稳"},
+      "expected": {"grade": "yellow", "review_state": "pending_staff", "missing_fields": ["chief_complaint"]}
+    },
+    "red": {
+      "request": {"thread_id": "health_flow_demo_b", "chief_complaint": "胸痛"},
+      "expected": {"grade": "red", "review_state": "pending_doctor", "missing_fields": ["systolic", "diastolic", "sleep_hours", "mood"]},
+      "simulated_hospital_calls_before_review": 0,
+      "doctor_review": {"thread_id": "health_flow_demo_b", "decision": "confirm", "note": "已复核教学事项"},
+      "expected_after_review": {"review_state": "resolved", "simulated_hospital_calls": 1}
+    },
+    "undetermined": {
+      "request": {"thread_id": "health_flow_demo_c", "sleep_hours": 7, "mood": "平稳"},
+      "expected": {"grade": "undetermined", "review_state": "none", "missing_fields": ["systolic", "diastolic", "chief_complaint"]}
+    }
+  },
+  "help_only": {
+    "request": {"source_event_id": "evt_help_demo_01", "kind": "help_request", "detail": "设备收到通用求助"},
+    "expected": {
+      "source_event_id": "evt_help_demo_01",
+      "kind": "help_request",
+      "detail": "设备收到通用求助",
+      "order_id": "order_help_demo_01",
+      "elder_id": null,
+      "building_id": "building_demo_01",
+      "status": "open",
+      "created_at": "2026-12-07T02:00:00Z",
+      "version": 1
+    },
+    "doctor_reviews": 0,
+    "simulated_hospital_calls": 0
+  },
+  "plan_change": {
+    "request": {
+      "elder_id": "elder_demo_a",
+      "plan_id": "plan_demo_01",
+      "base_plan_version": 1,
+      "changes": {"schedule_times": ["09:00"]},
+      "reason": "教学时间调整"
+    },
+    "expected_pending": {"status": "pending", "plan_version": 1, "schedule_times": ["08:00"]},
+    "review": {"decision": "approve", "note": "已核对教学计划"},
+    "expected_approved": {"status": "approved", "plan_version": 2, "schedule_times": ["09:00"]},
+    "expected_operator_status": 403
+  },
+  "daily_facts": {
+    "query": {"elder_id": "elder_demo_a", "business_date": "2026-12-07"},
+    "expected": [
+      {"source_id": "reminder_demo_01", "kind": "medication", "occurred_at": "2026-12-07T00:01:00Z", "summary_fragment": "长者自述已服。"},
+      {"source_id": "health_demo_01", "kind": "health", "occurred_at": "2026-12-07T11:00:00Z", "summary_fragment": "已完成健康自报，部分项目缺项。"}
+    ]
+  }
+}
