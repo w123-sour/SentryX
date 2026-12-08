@@ -139,23 +139,35 @@ class PlatformStore:
 
         # ★ 密码只放教学配置，不进日志、Trace 或任何响应 DTO
         self.accounts["staff_demo_a"] = {
-            "actor_id": "staff_demo_a", "password": "teach-staff-a", "role": "staff"
+            "actor_id": "staff_demo_a",
+            "password": "teach-staff-a",
+            "role": "staff",
         }
         self.accounts["staff_demo_b"] = {
-            "actor_id": "staff_demo_b", "password": "teach-staff-b", "role": "staff"
+            "actor_id": "staff_demo_b",
+            "password": "teach-staff-b",
+            "role": "staff",
         }
         self.accounts["doctor_demo_a"] = {
-            "actor_id": "doctor_demo_a", "password": "teach-doctor", "role": "doctor"
+            "actor_id": "doctor_demo_a",
+            "password": "teach-doctor",
+            "role": "doctor",
         }
         self.accounts["family_demo_a"] = {
-            "actor_id": "family_demo_a", "password": "teach-family", "role": "family"
+            "actor_id": "family_demo_a",
+            "password": "teach-family",
+            "role": "family",
         }
         self.accounts["operator_demo_a"] = {
-            "actor_id": "operator_demo_a", "password": "teach-operator", "role": "operator"
+            "actor_id": "operator_demo_a",
+            "password": "teach-operator",
+            "role": "operator",
         }
         # ★ 对照身份：绑定别家长者，用来验证跨人、跨楼栋一定被拒
         self.accounts["family_demo_b"] = {
-            "actor_id": "family_demo_b", "password": "teach-family-b", "role": "family"
+            "actor_id": "family_demo_b",
+            "password": "teach-family-b",
+            "role": "family",
         }
 
         self.registration["pad_demo_01"] = "reg-pad-01"
@@ -164,24 +176,49 @@ class PlatformStore:
 
         # ★ 护工用 building_id；医生/家属用 elder_id。两者不能混填
         self.access_bindings["access_staff_a"] = {
-            "binding_id": "access_staff_a", "actor_id": "staff_demo_a", "role": "staff",
-            "building_id": "building_a", "elder_id": None, "status": "active", "version": 1,
+            "binding_id": "access_staff_a",
+            "actor_id": "staff_demo_a",
+            "role": "staff",
+            "building_id": "building_a",
+            "elder_id": None,
+            "status": "active",
+            "version": 1,
         }
         self.access_bindings["access_staff_b"] = {
-            "binding_id": "access_staff_b", "actor_id": "staff_demo_b", "role": "staff",
-            "building_id": "building_b", "elder_id": None, "status": "active", "version": 1,
+            "binding_id": "access_staff_b",
+            "actor_id": "staff_demo_b",
+            "role": "staff",
+            "building_id": "building_b",
+            "elder_id": None,
+            "status": "active",
+            "version": 1,
         }
         self.access_bindings["access_doctor_a"] = {
-            "binding_id": "access_doctor_a", "actor_id": "doctor_demo_a", "role": "doctor",
-            "building_id": None, "elder_id": "elder_demo_a", "status": "active", "version": 1,
+            "binding_id": "access_doctor_a",
+            "actor_id": "doctor_demo_a",
+            "role": "doctor",
+            "building_id": None,
+            "elder_id": "elder_demo_a",
+            "status": "active",
+            "version": 1,
         }
         self.access_bindings["access_family_a"] = {
-            "binding_id": "access_family_a", "actor_id": "family_demo_a", "role": "family",
-            "building_id": None, "elder_id": "elder_demo_a", "status": "active", "version": 1,
+            "binding_id": "access_family_a",
+            "actor_id": "family_demo_a",
+            "role": "family",
+            "building_id": None,
+            "elder_id": "elder_demo_a",
+            "status": "active",
+            "version": 1,
         }
         self.access_bindings["access_family_b"] = {
-            "binding_id": "access_family_b", "actor_id": "family_demo_b", "role": "family",
-            "building_id": None, "elder_id": "elder_demo_b", "status": "active", "version": 1,
+            "binding_id": "access_family_b",
+            "actor_id": "family_demo_b",
+            "role": "family",
+            "building_id": None,
+            "elder_id": "elder_demo_b",
+            "status": "active",
+            "version": 1,
         }
 
     def create_session(self, context: AuthContext) -> tuple[str, datetime]:

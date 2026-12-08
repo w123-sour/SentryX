@@ -22,40 +22,26 @@ depends_on = None
 
 def upgrade() -> None:
     # ---- 旧表加列（server_default 让已有行自动补 1，不用回头 UPDATE）----
-    op.add_column(
-        "elders", sa.Column("display_name", sa.String(128), nullable=True)
-    )
+    op.add_column("elders", sa.Column("display_name", sa.String(128), nullable=True))
     op.add_column(
         "elders",
         sa.Column("version", sa.Integer, nullable=False, server_default="1"),
     )
     # ★ 0002 已加 room_no，这里只补契约 DTO 需要的 3 列，不重复加
-    op.add_column(
-        "rooms", sa.Column("building_id", sa.String(64), nullable=True)
-    )
-    op.add_column(
-        "rooms", sa.Column("room_label", sa.String(128), nullable=True)
-    )
+    op.add_column("rooms", sa.Column("building_id", sa.String(64), nullable=True))
+    op.add_column("rooms", sa.Column("room_label", sa.String(128), nullable=True))
     op.add_column(
         "rooms",
         sa.Column("version", sa.Integer, nullable=False, server_default="1"),
     )
-    op.add_column(
-        "devices", sa.Column("label", sa.String(128), nullable=True)
-    )
+    op.add_column("devices", sa.Column("label", sa.String(128), nullable=True))
     op.add_column(
         "devices",
         sa.Column("version", sa.Integer, nullable=False, server_default="1"),
     )
-    op.add_column(
-        "personas", sa.Column("display_name", sa.String(128), nullable=True)
-    )
-    op.add_column(
-        "personas", sa.Column("vrm_ref", sa.String(128), nullable=True)
-    )
-    op.add_column(
-        "personas", sa.Column("voice_ref", sa.String(128), nullable=True)
-    )
+    op.add_column("personas", sa.Column("display_name", sa.String(128), nullable=True))
+    op.add_column("personas", sa.Column("vrm_ref", sa.String(128), nullable=True))
+    op.add_column("personas", sa.Column("voice_ref", sa.String(128), nullable=True))
     op.add_column(
         "personas", sa.Column("status", sa.String(20), nullable=False, server_default="active")
     )
@@ -71,9 +57,7 @@ def upgrade() -> None:
         sa.Column("room_id", sa.String(64), sa.ForeignKey("rooms.room_id"), nullable=False),
         sa.Column("bed_no", sa.Integer, nullable=False),
         sa.Column("elder_id", sa.String(64), sa.ForeignKey("elders.elder_id"), nullable=True),
-        sa.Column(
-            "binding_version", sa.Integer, nullable=False, server_default="1"
-        ),
+        sa.Column("binding_version", sa.Integer, nullable=False, server_default="1"),
         sa.UniqueConstraint("room_id", "bed_no", name="uq_device_bindings_room_bed"),
     )
     op.create_index("ix_device_bindings_elder_id", "device_bindings", ["elder_id"])
@@ -88,9 +72,7 @@ def upgrade() -> None:
         sa.Column("elder_id", sa.String(64), nullable=True),
         sa.Column("status", sa.String(20), nullable=False, server_default="active"),
         sa.Column("version", sa.Integer, nullable=False, server_default="1"),
-        sa.CheckConstraint(
-            "role IN ('staff', 'doctor', 'family')", name="ck_access_bindings_role"
-        ),
+        sa.CheckConstraint("role IN ('staff', 'doctor', 'family')", name="ck_access_bindings_role"),
         sa.CheckConstraint(
             "(role = 'staff' AND building_id IS NOT NULL AND elder_id IS NULL) OR "
             "(role IN ('doctor', 'family') AND elder_id IS NOT NULL AND building_id IS NULL)",
@@ -122,9 +104,7 @@ def upgrade() -> None:
     # ---- 新表 4：设备登记凭证 ----
     op.create_table(
         "device_registrations",
-        sa.Column(
-            "device_id", sa.String(64), sa.ForeignKey("devices.device_id"), primary_key=True
-        ),
+        sa.Column("device_id", sa.String(64), sa.ForeignKey("devices.device_id"), primary_key=True),
         sa.Column("registration_token", sa.String(256), nullable=False),
     )
 

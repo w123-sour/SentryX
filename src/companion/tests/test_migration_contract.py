@@ -79,11 +79,9 @@ async def test_database_has_platform_tables(db_engine: AsyncEngine) -> None:
     """真连库：upgrade 之后 5 张平台表与旧表新增列必须都在。"""
     async with db_engine.connect() as conn:
         tables = set(
-            (
-                await conn.execute(
-                    text("select tablename from pg_tables where schemaname='public'")
-                )
-            ).scalars().all()
+            (await conn.execute(text("select tablename from pg_tables where schemaname='public'")))
+            .scalars()
+            .all()
         )
         assert {
             "device_bindings",
@@ -100,7 +98,9 @@ async def test_database_has_platform_tables(db_engine: AsyncEngine) -> None:
                         "where table_name='elders'"
                     )
                 )
-            ).scalars().all()
+            )
+            .scalars()
+            .all()
         )
         assert {"display_name", "version"} <= cols
 
@@ -116,15 +116,14 @@ async def test_database_unique_constraints(db_engine: AsyncEngine) -> None:
                         "('uq_device_bindings_room_bed', 'ck_access_bindings_scope')"
                     )
                 )
-            ).scalars().all()
+            )
+            .scalars()
+            .all()
         )
         assert names == {"uq_device_bindings_room_bed", "ck_access_bindings_scope"}
         idx = (
             await conn.execute(
-                text(
-                    "select indexdef from pg_indexes "
-                    "where indexname='uq_access_bindings_active'"
-                )
+                text("select indexdef from pg_indexes where indexname='uq_access_bindings_active'")
             )
         ).scalar_one()
         assert "WHERE" in idx and "active" in idx

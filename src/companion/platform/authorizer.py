@@ -20,11 +20,22 @@ from companion.platform.store import PlatformStore
 # ★ 除 get_elder / metrics 外，platform 域的 16 个 operation 全是运营配置类
 _OPERATOR_OPS = frozenset(
     {
-        "list_elders", "create_elder", "update_elder",
-        "list_rooms", "create_room", "update_room",
-        "list_devices", "create_device", "update_device", "bind_device",
-        "list_personas", "create_persona", "update_persona",
-        "list_access_bindings", "create_access_binding", "revoke_access_binding",
+        "list_elders",
+        "create_elder",
+        "update_elder",
+        "list_rooms",
+        "create_room",
+        "update_room",
+        "list_devices",
+        "create_device",
+        "update_device",
+        "bind_device",
+        "list_personas",
+        "create_persona",
+        "update_persona",
+        "list_access_bindings",
+        "create_access_binding",
+        "revoke_access_binding",
     }
 )
 

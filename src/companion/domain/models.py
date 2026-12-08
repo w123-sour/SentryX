@@ -261,9 +261,7 @@ class DeviceBinding(Base):
     device_id: Mapped[str] = mapped_column(
         String(64), ForeignKey("devices.device_id"), primary_key=True
     )
-    room_id: Mapped[str] = mapped_column(
-        String(64), ForeignKey("rooms.room_id"), nullable=False
-    )
+    room_id: Mapped[str] = mapped_column(String(64), ForeignKey("rooms.room_id"), nullable=False)
     bed_no: Mapped[int] = mapped_column(Integer, nullable=False)
     elder_id: Mapped[str | None] = mapped_column(
         String(64), ForeignKey("elders.elder_id"), nullable=True, index=True
@@ -290,9 +288,7 @@ class AccessBinding(Base):
     )
     version: Mapped[int] = mapped_column(Integer, nullable=False, server_default="1", default=1)
     __table_args__ = (
-        CheckConstraint(
-            "role IN ('staff', 'doctor', 'family')", name="ck_access_bindings_role"
-        ),
+        CheckConstraint("role IN ('staff', 'doctor', 'family')", name="ck_access_bindings_role"),
         CheckConstraint(
             "(role = 'staff' AND building_id IS NOT NULL AND elder_id IS NULL) OR "
             "(role IN ('doctor', 'family') AND elder_id IS NOT NULL AND building_id IS NULL)",
