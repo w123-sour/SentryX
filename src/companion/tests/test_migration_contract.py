@@ -13,16 +13,17 @@ import subprocess
 import sys
 from collections.abc import AsyncGenerator
 from pathlib import Path
+from typing import cast
 
 import pytest
 import pytest_asyncio
 from alembic.config import Config
 from alembic.script import ScriptDirectory
-from sqlalchemy import text
+from sqlalchemy import Table, text
 from sqlalchemy.ext.asyncio import AsyncEngine
 
 from companion.config import get_settings
-from companion.domain.models import Voiceprint
+from companion.domain.models import DailyReport, Preference, SimulatedNotification, Voiceprint
 from companion.infra.db import create_engine
 
 ROOT = Path(__file__).resolve().parents[3]
@@ -34,19 +35,44 @@ def script() -> ScriptDirectory:
 
 
 def test_revision_chain_is_single_head(script: ScriptDirectory) -> None:
-    """版本链必须是 0001 → 0002 → 0003 → 0004 → 0005 单 head。"""
-    assert script.get_heads() == ["0005_voiceprint_embedding_optional"]
+    """版本链必须是 0001 → 0002 → 0003 → 0004 → 0005 → 0006 单 head。"""
+    assert script.get_heads() == ["0006_services_ledger_tables"]
     assert script.get_revision("0002_add_room_no").down_revision == "0001_initial"
     assert script.get_revision("0003_platform_contract").down_revision == "0002_add_room_no"
     rev4 = script.get_revision("0004_platform_legacy_relax")
     assert rev4.down_revision == "0003_platform_contract"
     rev5 = script.get_revision("0005_voiceprint_embedding_optional")
     assert rev5.down_revision == "0004_platform_legacy_relax"
+    rev6 = script.get_revision("0006_services_ledger_tables")
+    assert rev6.down_revision == "0005_voiceprint_embedding_optional"
 
 
 def test_voiceprint_embedding_is_nullable_in_orm() -> None:
     """0005 之后 ORM 与迁移同口径：真实声纹向量不写业务库，该列必须可空。"""
     assert Voiceprint.__table__.c.embedding.nullable is True
+
+
+def test_services_ledger_models_match_frozen_constraints() -> None:
+    """0006 三表的键与 CHECK 按成员 5 回签定稿冻结，ORM 侧不能漂移。"""
+    prefs = cast(Table, Preference.__table__)
+    assert prefs.c.key.nullable is False
+    assert any(idx.name == "uq_preferences_active" and idx.unique for idx in prefs.indexes)
+    deferred = next(
+        fk for fk in prefs.foreign_key_constraints if fk.name == "fk_preferences_superseded_by"
+    )
+    # ★ 前向引用靠延迟外键放行；RESTRICT 不可延迟，故用 NO ACTION
+    assert deferred.deferrable is True
+    assert deferred.initially == "DEFERRED"
+    assert deferred.ondelete == "NO ACTION"
+
+    reports = cast(Table, DailyReport.__table__)
+    assert reports.c.report_version.nullable is True
+    assert any(c.name == "uq_daily_reports_elder_date" for c in reports.constraints)
+
+    notifications = cast(Table, SimulatedNotification.__table__)
+    assert notifications.c.report_version.nullable is False
+    assert any(c.name == "uq_simulated_notifications_target" for c in notifications.constraints)
+    assert any(c.name == "ck_simulated_notifications_receipt" for c in notifications.constraints)
 
 
 def test_offline_ddl_has_platform_tables_and_constraints() -> None:
@@ -76,6 +102,17 @@ def test_offline_ddl_has_platform_tables_and_constraints() -> None:
     # ★ 0004 只放宽约束：恰好 4 处 DROP NOT NULL，不删任何列；0005 再放宽声纹列，共 5 处
     assert sql.count("DROP NOT NULL") == 5
     assert "ALTER TABLE voiceprints ALTER COLUMN embedding DROP NOT NULL" in sql
+    # ★ 0006 建三张服务域台账表，键约束与延迟外键必须落进 DDL
+    for table in ("preferences", "daily_reports", "simulated_notifications"):
+        assert f"CREATE TABLE {table}" in sql
+    assert "uq_preferences_active" in sql
+    assert "WHERE status = 'active'" in sql
+    assert "fk_preferences_superseded_by" in sql
+    assert "DEFERRABLE INITIALLY DEFERRED" in sql
+    assert "uq_daily_reports_elder_date" in sql
+    assert "ck_daily_reports_content" in sql
+    assert "uq_simulated_notifications_target" in sql
+    assert "ck_simulated_notifications_receipt" in sql
 
 
 @pytest_asyncio.fixture
@@ -170,3 +207,20 @@ async def test_database_voiceprint_embedding_nullable(db_engine: AsyncEngine) ->
             )
         ).scalar_one()
         assert nullable == "YES"
+
+
+async def test_database_services_ledger_tables(db_engine: AsyncEngine) -> None:
+    """真连库：0006 三表与 active 偏好 partial unique 索引必须存在。"""
+    async with db_engine.connect() as conn:
+        tables = set(
+            (await conn.execute(text("select tablename from pg_tables where schemaname='public'")))
+            .scalars()
+            .all()
+        )
+        assert {"preferences", "daily_reports", "simulated_notifications"} <= tables
+        idx = (
+            await conn.execute(
+                text("select indexdef from pg_indexes where indexname='uq_preferences_active'")
+            )
+        ).scalar_one()
+        assert "WHERE" in idx and "active" in idx

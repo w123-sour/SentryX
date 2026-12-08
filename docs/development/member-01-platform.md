@@ -262,7 +262,7 @@
 
 该表 CHECK 与 `src/companion/services/api.py::DailyReport.check_status` 一一对应：空态不许带内容或版本，`ready` 必须有摘要且版本 `>= 1`，测试直接引用同一规则。列名与 `created_at` 已由成员 5 确认，`0006` 按此定稿，不再改动。
 
-`companion/domain/models.py` 目前没有这三张表的 ORM 类，`0006` 需同时补 `Preference`、`DailyReport`、`SimulatedNotification` 三个模型（字段由成员 5 给，映射由本域写），否则 `Base.metadata` 与迁移文件会漂移。
+`companion/domain/models.py` 原先没有这三张表的 ORM 类，`0006` 已同时补 `Preference`、`DailyReport`、`SimulatedNotification` 三个模型（字段由成员 5 给，映射由本域写）；离线 DDL 与 ORM 约束两条断言互相对照，避免 `Base.metadata` 与迁移文件漂移。
 
 ### 5.5 `0004` 兼容迁移：放宽旧表约束（**已落地**，`#10` / `420f945`）
 

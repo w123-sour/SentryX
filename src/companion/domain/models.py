@@ -14,6 +14,7 @@ from sqlalchemy import (
     DateTime,
     Float,
     ForeignKey,
+    ForeignKeyConstraint,
     Index,
     Integer,
     String,
@@ -354,6 +355,161 @@ class PlatformSession(Base):
     identity_mode: Mapped[str] = mapped_column(String(20), nullable=False)
     expires_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), nullable=False, index=True
+    )
+
+
+class Preference(Base):
+    """低敏偏好：更正时旧项置 superseded 并回填 superseded_by，新项 active。
+
+    写入顺序只能是"先改旧 → 插新"：partial unique 索引没有延迟语义，
+    `superseded_by` 用延迟外键放行前向引用（见 0006 迁移）。
+    """
+
+    __tablename__ = "preferences"
+
+    preference_id: Mapped[str] = mapped_column(String(64), primary_key=True)
+    elder_id: Mapped[str] = mapped_column(String(64), nullable=False)
+    key: Mapped[str] = mapped_column(String(64), nullable=False)
+    value: Mapped[str] = mapped_column(Text, nullable=False)
+    status: Mapped[str] = mapped_column(
+        String(16), nullable=False, server_default="active", default="active"
+    )
+    source_event_id: Mapped[str | None] = mapped_column(String(64), nullable=True)
+    superseded_by: Mapped[str | None] = mapped_column(String(64), nullable=True)
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), server_default=func.now(), nullable=False
+    )
+    updated_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), server_default=func.now(), nullable=False
+    )
+
+    __table_args__ = (
+        ForeignKeyConstraint(
+            ["elder_id"], ["elders.elder_id"], name="fk_preferences_elder_id", ondelete="RESTRICT"
+        ),
+        # ★ 自引用用 NO ACTION：RESTRICT 不可延迟，与 INITIALLY DEFERRED 组合会误判"删除也能延迟"
+        ForeignKeyConstraint(
+            ["superseded_by"],
+            ["preferences.preference_id"],
+            name="fk_preferences_superseded_by",
+            deferrable=True,
+            initially="DEFERRED",
+            ondelete="NO ACTION",
+        ),
+        CheckConstraint("status IN ('active', 'superseded')", name="ck_preferences_status"),
+        CheckConstraint(
+            "status <> 'superseded' OR superseded_by IS NOT NULL",
+            name="ck_preferences_superseded_link",
+        ),
+        Index("ix_preferences_elder_id", "elder_id"),
+        # ★ 同一长者同一 key 只能有一条 active；部分索引，不带延迟语义
+        Index(
+            "uq_preferences_active",
+            "elder_id",
+            "key",
+            unique=True,
+            postgresql_where=text("status = 'active'"),
+        ),
+    )
+
+
+class DailyReport(Base):
+    """家属日报内容表：按 (elder_id, business_date) 唯一，版本在行内递增。"""
+
+    __tablename__ = "daily_reports"
+
+    report_id: Mapped[str] = mapped_column(String(64), primary_key=True)
+    elder_id: Mapped[str] = mapped_column(String(64), nullable=False)
+    business_date: Mapped[date] = mapped_column(Date, nullable=False)
+    status: Mapped[str] = mapped_column(String(16), nullable=False)
+    summary: Mapped[str | None] = mapped_column(Text, nullable=True)
+    audio_url: Mapped[str | None] = mapped_column(String(512), nullable=True)
+    report_version: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), server_default=func.now(), nullable=False
+    )
+    updated_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), server_default=func.now(), nullable=False
+    )
+
+    __table_args__ = (
+        ForeignKeyConstraint(
+            ["elder_id"],
+            ["elders.elder_id"],
+            name="fk_daily_reports_elder_id",
+            ondelete="RESTRICT",
+        ),
+        UniqueConstraint("elder_id", "business_date", name="uq_daily_reports_elder_date"),
+        CheckConstraint("status IN ('ready', 'empty')", name="ck_daily_reports_status"),
+        # ★ 与 services/api.py::DailyReport.check_status 同一条规则：空态不许带内容或版本
+        CheckConstraint(
+            "(status = 'empty' AND summary IS NULL AND audio_url IS NULL "
+            "AND report_version IS NULL) OR (status = 'ready' AND summary IS NOT NULL "
+            "AND report_version >= 1)",
+            name="ck_daily_reports_content",
+        ),
+    )
+
+
+class SimulatedNotification(Base):
+    """模拟推送事实表：每行是"某版本日报 → 某渠道"的一次推送。"""
+
+    __tablename__ = "simulated_notifications"
+
+    notification_id: Mapped[str] = mapped_column(String(64), primary_key=True)
+    elder_id: Mapped[str] = mapped_column(String(64), nullable=False)
+    business_date: Mapped[date] = mapped_column(Date, nullable=False)
+    report_version: Mapped[int] = mapped_column(Integer, nullable=False)
+    channel: Mapped[str] = mapped_column(String(32), nullable=False)
+    status: Mapped[str] = mapped_column(
+        String(16), nullable=False, server_default="queued", default="queued"
+    )
+    error_code: Mapped[str | None] = mapped_column(String(32), nullable=True)
+    receipt_ref: Mapped[str | None] = mapped_column(String(128), nullable=True)
+    sent_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), server_default=func.now(), nullable=False
+    )
+    updated_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), server_default=func.now(), nullable=False
+    )
+
+    __table_args__ = (
+        ForeignKeyConstraint(
+            ["elder_id"],
+            ["elders.elder_id"],
+            name="fk_simulated_notifications_elder_id",
+            ondelete="RESTRICT",
+        ),
+        UniqueConstraint(
+            "elder_id",
+            "business_date",
+            "report_version",
+            "channel",
+            name="uq_simulated_notifications_target",
+        ),
+        CheckConstraint("report_version >= 1", name="ck_simulated_notifications_version"),
+        CheckConstraint(
+            "channel IN ('official_account', 'sms', 'app')",
+            name="ck_simulated_notifications_channel",
+        ),
+        CheckConstraint(
+            "status IN ('queued', 'simulated_sent', 'failed')",
+            name="ck_simulated_notifications_status",
+        ),
+        CheckConstraint(
+            "error_code IS NULL OR error_code IN ('channel_unavailable', "
+            "'recipient_unreachable', 'rate_limited', 'template_mismatch', 'unknown')",
+            name="ck_simulated_notifications_error_code",
+        ),
+        # ★ 三态与回执、错误码成对锁死：无真实回执不得 simulated_sent
+        CheckConstraint(
+            "(status = 'queued' AND receipt_ref IS NULL AND sent_at IS NULL "
+            "AND error_code IS NULL) OR (status = 'simulated_sent' AND receipt_ref IS NOT NULL "
+            "AND sent_at IS NOT NULL AND error_code IS NULL) OR (status = 'failed' "
+            "AND error_code IS NOT NULL AND sent_at IS NULL AND receipt_ref IS NULL)",
+            name="ck_simulated_notifications_receipt",
+        ),
     )
 
 
