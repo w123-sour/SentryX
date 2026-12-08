@@ -1,0 +1,48 @@
+"""Decision trace for dialogue routing and Day02 evidence."""
+
+from __future__ import annotations
+
+from typing import Literal, Protocol
+
+from pydantic import Field
+
+from companion.contracts.models import Contract, Id, Score
+from companion.dialogue.api import Route
+
+TraceStage = Literal["safety", "rule", "s1", "clarify", "s2", "internal"]
+S1Status = Literal["ok", "timeout", "unavailable"]
+
+
+class TraceRecord(Contract):
+    trace_id: Id
+    request_id: Id
+    thread_id: Id
+    turn_id: Id
+    elder_id: Id | None = None
+    route: Route | None = None
+    stage: TraceStage = "internal"
+    rule_id: str | None = None
+    s1_status: S1Status = "ok"
+    s1_intent: str | None = None
+    s1_confidence: Score | None = None
+    escalated_to_s2: bool = False
+    s2_called: bool = False
+    tool_calls: list[str] = Field(default_factory=list)
+    work_order_created: bool = False
+    ux_code: str | None = None
+    personal_data_used: bool = False
+    replay: bool = False
+    latency_ms: float = 0.0
+    model_version: str = "mock-v0"
+
+
+class TraceSink(Protocol):
+    def record(self, trace: TraceRecord) -> None: ...
+
+
+class InMemoryTraceSink:
+    def __init__(self) -> None:
+        self.records: list[TraceRecord] = []
+
+    def record(self, trace: TraceRecord) -> None:
+        self.records.append(trace)
