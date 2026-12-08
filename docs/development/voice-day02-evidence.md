@@ -90,3 +90,23 @@
 | 课堂工程工作区不干净 | commit 与实际运行不一致 | 记录警告；实际运行版本以本机副本为准 |
 | 唤醒词口径变化 | E01 验收争议 | 同步组长与成员 2/3 |
 | `confidence=0.0` | 成员 2 低置信逻辑失效 | 书面同步，禁止用于判据 |
+
+## 10. 静态检查覆盖范围
+
+- `ruff check` / `ruff format --check` 覆盖全仓库，包含 `scripts/voice_l3_probe.py`。
+- `pyproject.toml` 的 `[tool.mypy] files = ["src/companion"]`，**不覆盖 `scripts/`**；不得表述为“探针通过 mypy”。
+- 探针的质量证据是 ruff + 8 场景实跑 + 帧断言；mypy 结论只适用于 `src/companion`（109 files）。
+
+## 11. Day03 继续项（2026-12-09）
+
+| # | 任务 | 命令 / 判据 | 完成标志 |
+| --- | --- | --- | --- |
+| 1 | 拉取 FunASR 镜像 | `docker pull registry.cn-hangzhou.aliyuncs.com/funasr_repo/funasr:funasr-runtime-sdk-online-cpu-0.1.13` | `docker images` 可见 |
+| 2 | 起三个进程 | FunASR 容器（宿主 10096）、信令 8765、网页 18765；Redis 冲突时 `REDIS_PORT=6380` | 三端口可连 |
+| 3 | D1 双向呼叫 | 浏览器开 `http://127.0.0.1:18765`，完成一轮双向语音 | 截图 + 记录耗时 |
+| 4 | 真实 L3 | `uv run --frozen --extra dev python scripts/voice_l3_probe.py --url wss://127.0.0.1:10096 --insecure --expect-text 欢迎大家` | `PASS` 且文本含预期 |
+| 5 | 回填清单 | 镜像 digest、Python 补丁号、CAMPPlus/ten-vad 哈希 | 清单状态改“已实测” |
+| 6 | 口径同步 | E01 改为“直接说话触发”；`confidence=0.0` 告知成员 2 | 书面确认 |
+| 7 | 门禁 1 取证 | D1 + 真实 L3 + 版本清单 | 本文件第 2、8.2 节补实测值 |
+
+**纪律**：以上任一项未完成时保持“待测”，不得用假端口、假 digest 或假 PASS 关闭门禁。
