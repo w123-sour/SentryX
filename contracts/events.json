@@ -311,6 +311,97 @@
       "title": "SpeechCancel",
       "type": "object"
     },
+    "speech.playback.v1": {
+      "$defs": {
+        "SpeechPlaybackPayload": {
+          "additionalProperties": false,
+          "description": "Actual speaker output for one turn; playback start is not first-chunk time.",
+          "properties": {
+            "audio_ref": {
+              "maxLength": 512,
+              "minLength": 1,
+              "title": "Audio Ref",
+              "type": "string"
+            },
+            "completed": {
+              "title": "Completed",
+              "type": "boolean"
+            },
+            "played_ms": {
+              "minimum": 0,
+              "title": "Played Ms",
+              "type": "integer"
+            },
+            "session_id": {
+              "pattern": "^[A-Za-z0-9_-]{1,64}$",
+              "title": "Session Id",
+              "type": "string"
+            },
+            "started_at": {
+              "format": "date-time",
+              "title": "Started At",
+              "type": "string"
+            },
+            "turn_id": {
+              "pattern": "^[A-Za-z0-9_-]{1,64}$",
+              "title": "Turn Id",
+              "type": "string"
+            }
+          },
+          "required": [
+            "turn_id",
+            "session_id",
+            "audio_ref",
+            "started_at",
+            "played_ms",
+            "completed"
+          ],
+          "title": "SpeechPlaybackPayload",
+          "type": "object"
+        }
+      },
+      "additionalProperties": false,
+      "properties": {
+        "event_id": {
+          "pattern": "^[A-Za-z0-9_-]{1,64}$",
+          "title": "Event Id",
+          "type": "string"
+        },
+        "event_type": {
+          "const": "speech.playback.v1",
+          "default": "speech.playback.v1",
+          "title": "Event Type",
+          "type": "string"
+        },
+        "occurred_at": {
+          "format": "date-time",
+          "title": "Occurred At",
+          "type": "string"
+        },
+        "payload": {
+          "$ref": "#/$defs/SpeechPlaybackPayload"
+        },
+        "trace_id": {
+          "pattern": "^[A-Za-z0-9_-]{1,64}$",
+          "title": "Trace Id",
+          "type": "string"
+        },
+        "version": {
+          "const": 1,
+          "default": 1,
+          "title": "Version",
+          "type": "integer"
+        }
+      },
+      "required": [
+        "event_id",
+        "occurred_at",
+        "trace_id",
+        "payload"
+      ],
+      "title": "SpeechPlayback",
+      "type": "object"
+    },
     "speech.transcript.v1": {
       "$defs": {
         "SpeechTranscriptPayload": {
