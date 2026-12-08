@@ -14,8 +14,25 @@
     }
   },
   "care_confirm_replay": {
+    "path": "/api/v1/elders/elder_demo_a/medications/plan_demo_01/confirm",
     "request": {"reminder_id": "reminder_demo_01", "result": "confirmed", "thread_id": "thread_demo_01"},
     "headers": {"Idempotency-Key": "confirm_demo_01"},
+    "response": {
+      "data": {
+        "reminder_id": "reminder_demo_01",
+        "plan_id": "plan_demo_01",
+        "elder_id": "elder_demo_a",
+        "scheduled_at": "2026-12-07T00:00:00Z",
+        "plan_version": 1,
+        "state": "confirmed",
+        "last_outcome": "confirmed",
+        "updated_at": "2026-12-07T00:01:00Z"
+      },
+      "error": null,
+      "trace_id": "trace_demo_01"
+    },
+    "conflict_request": {"reminder_id": "reminder_demo_01", "result": "refused", "thread_id": "thread_demo_01"},
+    "conflict_status": 409,
     "conflict": {
       "data": null,
       "error": {"code": "IDEMPOTENCY_CONFLICT", "message": "同一去重编号对应的操作内容不一致。"},
