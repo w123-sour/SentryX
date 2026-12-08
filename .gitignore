@@ -29,3 +29,8 @@ htmlcov/
 
 # 语音模型缓存（约 350MB，由 scripts/bench_audio.py 自动下载，禁止提交）
 .cache/
+
+# 成员4 Day02：只忽略原始录音与临时输出；转码后的探针 WAV 与关键截图入库
+scripts/fixtures/*.tmp
+docs/acceptance/voice-day02/raw/
+docs/acceptance/voice-day02/*.log
