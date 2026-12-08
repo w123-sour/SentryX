@@ -88,17 +88,15 @@ SUPPORT_GATEWAY_SAMPLES: dict[str, dict[str, object]] = {
                 "identity_mode": "verified",
             },
         },
-        "response": {
-            "items": [
-                {
-                    "elder_id": "elder_demo_a",
-                    "key": "preferred_name",
-                    "value": "王阿姨",
-                    "status": "active",
-                    "source_event_id": "evt_demo_01",
-                }
-            ]
-        },
+        "response": [
+            {
+                "elder_id": "elder_demo_a",
+                "key": "preferred_name",
+                "value": "王阿姨",
+                "status": "active",
+                "source_event_id": "evt_demo_01",
+            }
+        ],
     },
     "preference_empty": {
         "call": {
@@ -111,7 +109,7 @@ SUPPORT_GATEWAY_SAMPLES: dict[str, dict[str, object]] = {
                 "identity_mode": "verified",
             },
         },
-        "response": {"items": []},
+        "response": [],
     },
     "preference_denied_generic": {
         "call": {
@@ -128,23 +126,24 @@ SUPPORT_GATEWAY_SAMPLES: dict[str, dict[str, object]] = {
 
 
 def test_support_gateway_samples_shapes() -> None:
-    """三类样例自洽：普通恰一条 active、空态是空列表不是报错、generic 明确拒绝。"""
+    """三类样例自洽：普通恰一条 active、空态是空列表不是报错、generic 明确拒绝。
+
+    响应为裸 list（直调合同：不包 items/Result 信封），与 SupportGateway 实现返回形状一致。
+    """
     normal = SUPPORT_GATEWAY_SAMPLES["preference_normal"]
     normal_call = normal["call"]
     assert isinstance(normal_call, dict)
     context = AuthContext.model_validate(normal_call["auth_context"])
     assert context.identity_mode == "verified" and context.elder_id == "elder_demo_a"
     normal_response = normal["response"]
-    assert isinstance(normal_response, dict)
-    items = normal_response["items"]
-    assert isinstance(items, list) and len(items) == 1
-    first = items[0]
+    assert isinstance(normal_response, list) and len(normal_response) == 1
+    first = normal_response[0]
     assert isinstance(first, dict)
+    assert set(first) == {"elder_id", "key", "value", "status", "source_event_id"}
     assert first["key"] == "preferred_name" and first["status"] == "active"
 
     empty_response = SUPPORT_GATEWAY_SAMPLES["preference_empty"]["response"]
-    assert isinstance(empty_response, dict)
-    assert empty_response["items"] == []
+    assert empty_response == []
 
     denied = SUPPORT_GATEWAY_SAMPLES["preference_denied_generic"]
     denied_call = denied["call"]
