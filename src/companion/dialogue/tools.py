@@ -1,0 +1,202 @@
+"""Day02 MCP tool contracts and in-memory teaching adapters.
+
+The dialogue domain only sees these protocols. Real MCP servers can replace the
+fakes without changing routing, safety, or trace code.
+"""
+
+from __future__ import annotations
+
+from typing import Literal, Protocol
+
+from pydantic import Field
+
+from companion.contracts.models import BusinessDate, Contract, Id, Text, Version
+from companion.contracts.ports import AuthContext
+
+WorkOrderKind = Literal[
+    "missed_dose",
+    "sensitive_event",
+    "health_alert",
+    "help_request",
+    "identity_verify",
+]
+
+
+class ToolError(Exception):
+    """Structured tool failure; the orchestrator turns it into a UX response."""
+
+    def __init__(self, code: str, message: str) -> None:
+        super().__init__(message)
+        self.code = code
+        self.message = message
+
+
+class WeatherQuery(Contract):
+    """Weather is public: it must never carry an elder identifier."""
+
+    location: str = Field(min_length=1, max_length=128)
+
+
+class WeatherReading(Contract):
+    location: str
+    summary: Text
+    source: str
+
+
+class WorkOrderRequest(Contract):
+    kind: WorkOrderKind
+    source_event_id: Id
+    detail: Text
+
+
+class WorkOrderReceipt(Contract):
+    order_id: Id
+    status: Literal["open", "in_progress", "closed"]
+
+
+class FamilyReportRequest(Contract):
+    elder_id: Id
+    business_date: BusinessDate
+    report_version: Version
+
+
+class FamilyReportReceipt(Contract):
+    notification_id: Id
+    status: Literal["sent", "failed"]
+
+
+class MediaChoice(Contract):
+    media_id: Id
+    title: Text
+    media_type: Literal["opera", "movie"]
+
+
+class WeatherTool(Protocol):
+    async def read(self, query: WeatherQuery, auth_context: AuthContext) -> WeatherReading: ...
+
+
+class WorkOrderTool(Protocol):
+    async def create(
+        self, request: WorkOrderRequest, auth_context: AuthContext
+    ) -> WorkOrderReceipt: ...
+
+
+class FamilyReportTool(Protocol):
+    async def notify(
+        self, request: FamilyReportRequest, auth_context: AuthContext
+    ) -> FamilyReportReceipt: ...
+
+
+class MedicationReader(Protocol):
+    async def list_active(self, elder_id: Id) -> list[str]: ...
+
+
+class MediaCatalog(Protocol):
+    async def resolve(self, text: str) -> MediaChoice | None: ...
+
+
+class StaticWeatherTool:
+    """Teaching fixture; Day06 replaces this with the real weather MCP."""
+
+    async def read(self, query: WeatherQuery, auth_context: AuthContext) -> WeatherReading:
+        return WeatherReading(
+            location=query.location,
+            summary="今天晴，气温 18 到 24 度，适合在院子里走走。",
+            source="teaching-fixture",
+        )
+
+
+class InMemoryMedicationReader:
+    def __init__(self, plans: dict[str, list[str]] | None = None) -> None:
+        self._plans = plans or {"elder_demo_a": ["降压药 1 片，早饭后服用"]}
+
+    async def list_active(self, elder_id: Id) -> list[str]:
+        return list(self._plans.get(elder_id, []))
+
+
+class StaticMediaCatalog:
+    """Only explicit, licensed teaching entries resolve; vague requests clarify."""
+
+    _ENTRIES: tuple[tuple[str, MediaChoice], ...] = (
+        (
+            "越剧",
+            MediaChoice(media_id="media_opera_yue", title="越剧《红楼梦》选段", media_type="opera"),
+        ),
+        (
+            "京剧",
+            MediaChoice(media_id="media_opera_jing", title="京剧选段", media_type="opera"),
+        ),
+        (
+            "黄梅戏",
+            MediaChoice(
+                media_id="media_opera_huang", title="黄梅戏《天仙配》选段", media_type="opera"
+            ),
+        ),
+        (
+            "昆曲",
+            MediaChoice(media_id="media_opera_kun", title="昆曲选段", media_type="opera"),
+        ),
+        (
+            "电影",
+            MediaChoice(media_id="media_movie_old", title="老电影", media_type="movie"),
+        ),
+    )
+
+    async def resolve(self, text: str) -> MediaChoice | None:
+        for keyword, choice in self._ENTRIES:
+            if keyword in text:
+                return choice
+        return None
+
+
+class InMemoryWorkOrderTool:
+    """Idempotent teaching adapter: same elder + source event returns one order."""
+
+    def __init__(self) -> None:
+        self.requests: list[tuple[AuthContext, WorkOrderRequest]] = []
+        self._receipts: dict[tuple[str | None, str], WorkOrderReceipt] = {}
+
+    async def create(
+        self, request: WorkOrderRequest, auth_context: AuthContext
+    ) -> WorkOrderReceipt:
+        if auth_context.role not in {"device", "staff"}:
+            raise ToolError("FORBIDDEN", "当前身份无权创建工单。")
+        key = (auth_context.elder_id, request.source_event_id)
+        existing = self._receipts.get(key)
+        if existing is not None:
+            return existing
+        receipt = WorkOrderReceipt(order_id=f"wo_{len(self._receipts) + 1}", status="open")
+        self._receipts[key] = receipt
+        self.requests.append((auth_context, request))
+        return receipt
+
+
+class FailingWorkOrderTool:
+    async def create(
+        self, request: WorkOrderRequest, auth_context: AuthContext
+    ) -> WorkOrderReceipt:
+        raise ToolError("DEPENDENCY_UNAVAILABLE", "工单服务暂时不可用。")
+
+
+class InMemoryFamilyReportTool:
+    """Day02 contract fake; real simulated WeChat MCP arrives on Day09."""
+
+    def __init__(self) -> None:
+        self.requests: list[tuple[AuthContext, FamilyReportRequest]] = []
+        self._receipts: dict[tuple[str, BusinessDate, int], FamilyReportReceipt] = {}
+
+    async def notify(
+        self, request: FamilyReportRequest, auth_context: AuthContext
+    ) -> FamilyReportReceipt:
+        if auth_context.identity_mode != "verified" or auth_context.elder_id != request.elder_id:
+            raise ToolError("FORBIDDEN", "当前身份无权发送该长者的日报。")
+        key = (request.elder_id, request.business_date, request.report_version)
+        existing = self._receipts.get(key)
+        if existing is not None:
+            return existing
+        receipt = FamilyReportReceipt(
+            notification_id=f"notify_{len(self._receipts) + 1}", status="sent"
+        )
+        self._receipts[key] = receipt
+        self.requests.append((auth_context, request))
+        return receipt

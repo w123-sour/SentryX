@@ -33,10 +33,12 @@ def script() -> ScriptDirectory:
 
 
 def test_revision_chain_is_single_head(script: ScriptDirectory) -> None:
-    """0002 源文件已恢复，版本链必须是 0001 → 0002 → 0003 单 head。"""
-    assert script.get_heads() == ["0003_platform_contract"]
+    """版本链必须是 0001 → 0002 → 0003 → 0004 单 head。"""
+    assert script.get_heads() == ["0004_platform_legacy_relax"]
     assert script.get_revision("0002_add_room_no").down_revision == "0001_initial"
     assert script.get_revision("0003_platform_contract").down_revision == "0002_add_room_no"
+    rev4 = script.get_revision("0004_platform_legacy_relax")
+    assert rev4.down_revision == "0003_platform_contract"
 
 
 def test_offline_ddl_has_platform_tables_and_constraints() -> None:
@@ -63,6 +65,8 @@ def test_offline_ddl_has_platform_tables_and_constraints() -> None:
     # ★ 旧表只加列：SQL 里应出现 ADD COLUMN，不应出现 DROP COLUMN
     assert "ADD COLUMN version" in sql
     assert "DROP COLUMN" not in sql
+    # ★ 0004 只放宽约束：恰好 4 处 DROP NOT NULL，不删任何列
+    assert sql.count("DROP NOT NULL") == 4
 
 
 @pytest_asyncio.fixture
@@ -127,3 +131,19 @@ async def test_database_unique_constraints(db_engine: AsyncEngine) -> None:
             )
         ).scalar_one()
         assert "WHERE" in idx and "active" in idx
+
+
+async def test_database_legacy_columns_relaxed(db_engine: AsyncEngine) -> None:
+    """真连库：0004 之后四个阻挡契约写入的旧列必须可空。"""
+    async with db_engine.connect() as conn:
+        rows = (
+            await conn.execute(
+                text(
+                    "select table_name, column_name from information_schema.columns "
+                    "where is_nullable = 'YES' and (table_name, column_name) in "
+                    "(('devices','room_id'), ('devices','device_jwt'), "
+                    "('elders','name'), ('personas','name'))"
+                )
+            )
+        ).all()
+        assert len(rows) == 4

@@ -67,3 +67,18 @@ class SpeechCancelPayload(Contract):
 
 class SpeechCancel(Event[SpeechCancelPayload]):
     event_type: Literal["speech.cancel.v1"] = "speech.cancel.v1"
+
+
+class SpeechPlaybackPayload(Contract):
+    """Actual speaker output for one turn; playback start is not first-chunk time."""
+
+    turn_id: Id
+    session_id: Id
+    audio_ref: str = Field(min_length=1, max_length=512)
+    started_at: Instant
+    played_ms: int = Field(strict=True, ge=0)
+    completed: bool
+
+
+class SpeechPlayback(Event[SpeechPlaybackPayload]):
+    event_type: Literal["speech.playback.v1"] = "speech.playback.v1"
