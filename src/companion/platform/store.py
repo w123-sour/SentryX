@@ -201,6 +201,13 @@ class PlatformStore:
             return None
         return device["binding"]["binding_version"]
 
+    async def get_active_binding_for(self, actor_id: str) -> dict[str, Any] | None:
+        """actor 当前有效的授权关系（登录时注入 elder_id / building_id 用）。"""
+        for binding in self.access_bindings.values():
+            if binding["actor_id"] == actor_id and binding["status"] == "active":
+                return dict(binding)
+        return None
+
     async def bound_elder(self, device_id: str) -> str | None:
         device = self.devices.get(device_id)
         if device is None or device.get("binding") is None:

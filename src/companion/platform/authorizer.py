@@ -40,6 +40,26 @@ _OPERATOR_OPS = frozenset(
     }
 )
 
+# ★ Day01/02 care 域：工单 / 用药 / 健康 —— 角色在 expose() 已做白名单，
+#   这里放行让资源级判定不额外拦截；真正的 elder_id 级隔离在 _can_read_elder 完成。
+_CARE_OPS = frozenset(
+    {
+        "list_plans", "create_plan", "update_plan", "confirm_reminder",
+        "list_plan_changes", "request_plan_change", "review_plan_change",
+        "record_health", "list_health_records", "review_health",
+        "list_work_orders", "create_work_order", "get_work_order",
+        "claim_work_order", "close_work_order",
+    }
+)
+_DIALOGUE_OPS = frozenset({"create_dialogue"})
+_VOICE_OPS = frozenset({"rtc_offer", "rtc_ice", "rtc_close", "upload_audio"})
+_SERVICES_OPS = frozenset(
+    {
+        "search_media", "get_playback", "update_media_progress",
+        "create_media", "update_media", "get_daily_report",
+    }
+)
+
 
 class PlatformAuthorizer:
     """实现 contracts.ports.Authorizer 协议。"""
@@ -53,11 +73,19 @@ class PlatformAuthorizer:
         if account is None:
             # ★ 凭证错误返回 None，api.py 的 login() 会转成 401
             return None
+        # ★ 从 access_binding 查角色关联的 elder_id，注入 AuthContext
+        elder_id = None
+        building_id = None
+        if hasattr(self._repo, "get_active_binding_for"):
+            binding = await self._repo.get_active_binding_for(account["actor_id"])
+            if binding is not None:
+                elder_id = binding.get("elder_id")
+                building_id = binding.get("building_id")
         context = AuthContext(
             actor_id=account["actor_id"],
             role=account["role"],
-            # ★ 后台角色不持有个人语音身份；对某对象的权限由 access_binding 另查
-            identity_mode="generic",
+            elder_id=elder_id,
+            identity_mode="verified" if elder_id else "generic",
         )
         token, expires_at = await self._repo.create_session(context)
         return LoginOut(access_token=token, expires_at=expires_at)
@@ -117,6 +145,25 @@ class PlatformAuthorizer:
             return actor.role == "operator"
         if operation == "get_elder":
             return await self._can_read_elder(actor, arguments.get("elder_id"))
+        if operation in _CARE_OPS:
+            # ✅ care 域：角色白名单在 expose() 已校验，这里放行让资源级不额外拦截
+            return actor.role in ("staff", "doctor", "device")
+        if operation in _DIALOGUE_OPS:
+            return actor.role in ("device", "staff")
+        if operation in _VOICE_OPS:
+            return actor.role == "device"
+        if operation in _SERVICES_OPS:
+            if operation == "get_daily_report":
+                # 家属日报：elder_id 可能在 path、query filters、或 actor 绑定里
+                elder_id = arguments.get("elder_id")
+                if not isinstance(elder_id, str):
+                    filt = arguments.get("filters")
+                    if hasattr(filt, "elder_id"):
+                        elder_id = filt.elder_id
+                    else:
+                        elder_id = getattr(actor, "elder_id", None)
+                return await self._can_read_elder(actor, elder_id)
+            return actor.role in ("device", "staff", "operator")
         # ★ 白名单外一律拒绝：新增 operation 默认 fail-closed
         return False
 

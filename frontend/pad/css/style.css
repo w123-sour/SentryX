@@ -1,0 +1,237 @@
+/* ========================================
+   颐养小伴 · 长者平板端 · 莫兰迪暖色调
+   设计约束：75-95岁长者、10寸平板、大字号、零学习成本
+   ======================================== */
+
+:root {
+    --warm-bg: #fdf6f0;          /* 暖底 */
+    --warm-card: #ffffff;         /* 卡片 */
+    --warm-pink: #e8c4b8;         /* 莫兰迪暖粉 */
+    --warm-salmon: #d9a890;       /* 鲑鱼橙 */
+    --warm-text: #3d2e2a;         /* 暖棕文字 */
+    --warm-muted: #8b7a74;        /* 次要文字 */
+    --warm-green: #8fbc9a;        /* 柔和绿 */
+    --warm-red: #d08a8a;          /* 柔和红 */
+    --warm-yellow: #e8c27a;       /* 柔和黄 */
+    --radius-lg: 24px;
+    --radius-xl: 32px;
+    --shadow-soft: 0 4px 24px rgba(180, 140, 120, 0.12);
+}
+
+* { box-sizing: border-box; margin: 0; padding: 0; }
+
+html, body {
+    font-family: "PingFang SC", "Microsoft YaHei", sans-serif;
+    font-size: 20px;
+    background: var(--warm-bg);
+    color: var(--warm-text);
+    height: 100%;
+    overflow: hidden;
+    user-select: none;
+    -webkit-tap-highlight-color: transparent;
+}
+
+.view { display: none; height: 100vh; width: 100vw; }
+.view.active { display: flex; flex-direction: column; }
+
+/* ========== 启动页 ========== */
+#view-boot {
+    align-items: center; justify-content: center;
+    background: radial-gradient(circle at 50% 40%, #f5e6db, var(--warm-bg));
+}
+.boot-center { text-align: center; }
+.logo-big { font-size: 120px; margin-bottom: 24px; }
+.title-warm { font-size: 48px; color: var(--warm-text); font-weight: 600; letter-spacing: 4px; }
+.sub-warm { font-size: 22px; color: var(--warm-muted); margin-top: 12px; }
+.boot-ring {
+    width: 80px; height: 80px; border-radius: 50%;
+    border: 4px solid var(--warm-pink);
+    border-top-color: transparent;
+    margin: 32px auto 0;
+    animation: spin 1.2s linear infinite;
+}
+@keyframes spin { to { transform: rotate(360deg); } }
+
+/* ========== 对话主页 ========== */
+.chat-header {
+    display: flex; justify-content: space-between; align-items: center;
+    padding: 20px 28px; flex-shrink: 0;
+}
+.elder-info { display: flex; align-items: center; gap: 12px; }
+.elder-name { font-size: 28px; font-weight: 600; }
+.persona-tag {
+    font-size: 18px; padding: 4px 14px;
+    background: var(--warm-pink); color: var(--warm-text);
+    border-radius: 999px;
+}
+.icon-btn {
+    width: 52px; height: 52px; border: none; border-radius: 50%;
+    background: var(--warm-card); font-size: 26px;
+    box-shadow: var(--shadow-soft); cursor: pointer;
+}
+
+.stage { flex: 1; display: flex; flex-direction: column; align-items: center; padding: 0 24px; gap: 16px; overflow: hidden; }
+
+/* 3D 形象占位 —— 🔧开发中：替换为 VRM/Live2D */
+.avatar-stage { text-align: center; margin-top: 20px; }
+.avatar-placeholder { position: relative; width: 240px; height: 240px; margin: 0 auto; }
+.avatar-shape {
+    width: 240px; height: 240px; border-radius: 50%;
+    background: linear-gradient(135deg, var(--warm-pink), var(--warm-salmon));
+    display: flex; align-items: center; justify-content: center;
+    font-size: 120px; box-shadow: var(--shadow-soft);
+    animation: breathe 3.5s ease-in-out infinite;
+}
+.avatar-glow {
+    position: absolute; inset: -12px; border-radius: 50%;
+    background: radial-gradient(circle, rgba(232,196,184,0.4), transparent 70%);
+    animation: breathe 3.5s ease-in-out infinite;
+}
+@keyframes breathe {
+    0%, 100% { transform: scale(1); }
+    50% { transform: scale(1.04); }
+}
+.avatar-status {
+    font-size: 20px; color: var(--warm-muted); margin-top: 12px;
+}
+
+/* 对话气泡 */
+.bubble-area {
+    flex: 1; width: 100%; overflow-y: auto; padding: 0 8px 12px;
+    display: flex; flex-direction: column; gap: 12px;
+}
+.bubble {
+    max-width: 80%; padding: 14px 20px; border-radius: var(--radius-lg);
+    font-size: 22px; line-height: 1.5; animation: slideIn 0.3s ease;
+}
+.bubble.companion-bubble {
+    background: var(--warm-card);
+    align-self: flex-start;
+    border-bottom-left-radius: 8px;
+    box-shadow: var(--shadow-soft);
+}
+.bubble.elder-bubble {
+    background: var(--warm-salmon);
+    color: white;
+    align-self: flex-end;
+    border-bottom-right-radius: 8px;
+}
+@keyframes slideIn {
+    from { opacity: 0; transform: translateY(10px); }
+    to { opacity: 1; transform: translateY(0); }
+}
+
+/* 底部控制栏 */
+.chat-footer {
+    display: flex; align-items: center; justify-content: center;
+    gap: 20px; padding: 24px 28px 32px; flex-shrink: 0;
+}
+.talk-btn {
+    display: flex; flex-direction: column; align-items: center; justify-content: center;
+    width: 220px; height: 120px;
+    background: linear-gradient(135deg, var(--warm-pink), var(--warm-salmon));
+    color: white; border: none; border-radius: var(--radius-xl);
+    font-size: 28px; box-shadow: var(--shadow-soft);
+    cursor: pointer; transition: transform 0.1s;
+}
+.talk-btn:active { transform: scale(0.96); }
+.talk-btn .mic-icon { font-size: 40px; margin-bottom: 4px; }
+.sos-btn {
+    width: 90px; height: 90px; border: none; border-radius: 50%;
+    background: var(--warm-red); color: white; font-size: 40px;
+    box-shadow: var(--shadow-soft); cursor: pointer;
+}
+
+/* ========== 通用弹窗 ========== */
+.view.modal {
+    position: fixed; inset: 0;
+    background: rgba(253, 246, 240, 0.96);
+    align-items: center; justify-content: center;
+    z-index: 100;
+}
+.modal-card {
+    background: var(--warm-card);
+    border-radius: var(--radius-xl);
+    padding: 40px 48px; min-width: 520px; max-width: 680px;
+    box-shadow: 0 12px 48px rgba(180, 140, 120, 0.2);
+    text-align: center;
+    animation: popIn 0.3s ease;
+}
+@keyframes popIn {
+    from { opacity: 0; transform: scale(0.92); }
+    to { opacity: 1; transform: scale(1); }
+}
+.modal-emoji { font-size: 72px; }
+.modal-title { font-size: 36px; margin: 12px 0 20px; color: var(--warm-text); }
+.modal-hint { font-size: 22px; color: var(--warm-muted); margin-top: 16px; }
+
+/* 用药弹窗 */
+.med-info { margin: 20px 0; }
+.med-drug { font-size: 30px; color: var(--warm-salmon); font-weight: 600; }
+.med-time { font-size: 22px; color: var(--warm-muted); margin-top: 8px; }
+.med-actions { display: flex; gap: 16px; justify-content: center; margin-top: 24px; }
+.pill-btn {
+    padding: 18px 32px; border: none; border-radius: var(--radius-lg);
+    font-size: 24px; cursor: pointer; font-weight: 500;
+    transition: transform 0.1s;
+}
+.pill-btn:active { transform: scale(0.96); }
+.pill-btn.confirm { background: var(--warm-green); color: white; }
+.pill-btn.forgot { background: var(--warm-yellow); color: var(--warm-text); }
+.pill-btn.refuse { background: var(--warm-red); color: white; }
+
+/* 健康采集 */
+.health-card { min-width: 560px; }
+.health-progress {
+    width: 100%; height: 8px; background: var(--warm-bg); border-radius: 99px; overflow: hidden;
+    margin-bottom: 24px;
+}
+.progress-bar { height: 100%; background: var(--warm-salmon); border-radius: 99px; transition: width 0.3s; width: 0%; }
+.health-q { font-size: 26px; line-height: 1.6; color: var(--warm-text); }
+.health-input {
+    width: 100%; padding: 16px 20px; font-size: 22px;
+    border: 2px solid var(--warm-pink); border-radius: var(--radius-lg);
+    background: var(--warm-bg); color: var(--warm-text);
+    margin-top: 20px; text-align: center;
+}
+.health-options { display: flex; gap: 12px; justify-content: center; margin-top: 16px; flex-wrap: wrap; }
+.health-option {
+    padding: 12px 28px; border: 2px solid var(--warm-pink);
+    background: var(--warm-card); border-radius: 999px;
+    font-size: 22px; cursor: pointer; color: var(--warm-text);
+}
+.health-option.selected { background: var(--warm-pink); color: white; }
+.health-submit-btn {
+    margin-top: 24px; padding: 18px 48px;
+    background: var(--warm-salmon); color: white; border: none;
+    border-radius: var(--radius-lg); font-size: 26px;
+    cursor: pointer; font-weight: 500;
+}
+
+/* 娱乐播放 */
+.ent-card { padding: 32px; }
+.ent-media {
+    width: 100%; height: 260px;
+    background: var(--warm-bg); border-radius: var(--radius-lg);
+    display: flex; align-items: center; justify-content: center;
+    overflow: hidden; margin-bottom: 20px;
+}
+.ent-placeholder { font-size: 96px; color: var(--warm-muted); }
+.ent-video { width: 100%; height: 100%; object-fit: contain; }
+.ent-info { margin-bottom: 20px; }
+.ent-title { font-size: 26px; font-weight: 600; }
+.ent-meta { font-size: 20px; color: var(--warm-muted); margin-top: 4px; }
+.ent-actions { display: flex; gap: 16px; justify-content: center; }
+.ent-btn {
+    padding: 14px 28px; border: none; border-radius: var(--radius-lg);
+    font-size: 22px; cursor: pointer; background: var(--warm-bg); color: var(--warm-text);
+}
+.ent-btn.primary { background: var(--warm-salmon); color: white; }
+
+/* 🔧开发中 标记 */
+.dev-badge {
+    position: fixed; top: 12px; right: 12px; z-index: 999;
+    background: var(--warm-yellow); color: var(--warm-text);
+    padding: 6px 14px; border-radius: 999px; font-size: 14px;
+    box-shadow: var(--shadow-soft);
+}

@@ -1,0 +1,115 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0, user-scalable=no">
+<title>颐养小伴</title>
+<link rel="stylesheet" href="css/style.css">
+</head>
+<body>
+
+<!-- ========== 启动页 ========== -->
+<section id="view-boot" class="view active">
+    <div class="boot-center">
+        <div class="logo-big">🌸</div>
+        <h1 class="title-warm">颐养小伴</h1>
+        <p class="sub-warm" id="boot-status">正在认出您...</p>
+        <div class="boot-ring"></div>
+    </div>
+</section>
+
+<!-- ========== 对话主页 ========== -->
+<section id="view-chat" class="view">
+    <header class="chat-header">
+        <div class="elder-info">
+            <span id="elder-name" class="elder-name">—</span>
+            <span class="persona-tag" id="persona-tag">—</span>
+        </div>
+        <button id="btn-settings" class="icon-btn" title="设置">⚙️</button>
+    </header>
+
+    <div class="stage">
+        <!-- 3D 形象占位 🔧开发中：后续接入 VRM Live2D -->
+        <div class="avatar-stage">
+            <div class="avatar-placeholder">
+                <div class="avatar-shape">👵</div>
+                <div class="avatar-glow"></div>
+            </div>
+            <div class="avatar-status" id="avatar-status">静静陪伴中</div>
+        </div>
+
+        <!-- 对话气泡 -->
+        <div class="bubble-area" id="bubble-area">
+            <div class="bubble companion-bubble">奶奶，我在呢～</div>
+        </div>
+    </div>
+
+    <footer class="chat-footer">
+        <button id="btn-talk" class="talk-btn">
+            <span class="mic-icon">🎤</span>
+            <span class="talk-label">按住说话</span>
+        </button>
+        <button id="btn-sos" class="sos-btn" title="紧急呼叫">🆘</button>
+    </footer>
+</section>
+
+<!-- ========== 用药提醒弹窗 ========== -->
+<section id="view-medication" class="view modal">
+    <div class="modal-card">
+        <div class="modal-emoji">💊</div>
+        <h2 class="modal-title">该吃药啦</h2>
+        <div class="med-info">
+            <div class="med-drug" id="med-drug">—</div>
+            <div class="med-time" id="med-time">—</div>
+        </div>
+        <p class="modal-hint">奶奶，您吃了吗？</p>
+        <div class="med-actions">
+            <button class="pill-btn confirm" data-result="confirmed">✅ 吃了</button>
+            <button class="pill-btn forgot" data-result="not_taken">😮 忘了</button>
+            <button class="pill-btn refuse" data-result="refused">🙅 不吃</button>
+        </div>
+    </div>
+</section>
+
+<!-- ========== 健康采集 ========== -->
+<section id="view-health" class="view modal">
+    <div class="modal-card health-card">
+        <div class="modal-emoji">❤️</div>
+        <h2 class="modal-title">和小伴说说今天</h2>
+        <div class="health-progress">
+            <div class="progress-bar" id="health-progress-bar"></div>
+        </div>
+        <p class="health-q" id="health-q">—</p>
+        <div class="health-a" id="health-a">
+            <input class="health-input" id="health-input" type="text" placeholder="请说话或输入...">
+            <div class="health-options" id="health-options"></div>
+        </div>
+        <button id="health-submit" class="health-submit-btn">提交</button>
+    </div>
+</section>
+
+<!-- ========== 娱乐播放 ========== -->
+<section id="view-entertainment" class="view modal">
+    <div class="modal-card ent-card">
+        <div class="ent-media">
+            <!-- 🔧开发中：真正的 video/audio 元素等后端媒体服务就绪 -->
+            <div class="ent-placeholder">🎬</div>
+            <video id="ent-video" class="ent-video" controls hidden></video>
+        </div>
+        <div class="ent-info">
+            <div class="ent-title" id="ent-title">—</div>
+            <div class="ent-meta" id="ent-meta">—</div>
+        </div>
+        <div class="ent-actions">
+            <button class="ent-btn" id="ent-close">关掉</button>
+            <button class="ent-btn primary" id="ent-next">换一个 ▶</button>
+        </div>
+    </div>
+</section>
+
+<!-- ========== 开发中标记 ========== -->
+<div class="dev-badge" id="dev-badge" hidden>🔧开发中</div>
+
+<script type="module" src="js/main.js"></script>
+</body>
+</html>
