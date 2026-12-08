@@ -1,0 +1,13 @@
+{
+  "event_id": "evt_sp_0001",
+  "event_type": "speech.transcript.v1",
+  "version": 1,
+  "occurred_at": "2026-12-08T09:30:11.900+08:00",
+  "trace_id": "trace_sp_0001",
+  "payload": {
+    "turn_id": "sess_0001-3",
+    "kind": "partial",
+    "text": "我还没",
+    "confidence": null
+  }
+}
