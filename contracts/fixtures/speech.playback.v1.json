@@ -1,0 +1,15 @@
+{
+  "event_id": "evt_play_0001",
+  "event_type": "speech.playback.v1",
+  "version": 1,
+  "occurred_at": "2026-12-08T09:30:14.000+08:00",
+  "trace_id": "trace_sp_0001",
+  "payload": {
+    "turn_id": "sess_0001-3",
+    "session_id": "sess_0001",
+    "audio_ref": "tts:seg_0003",
+    "started_at": "2026-12-08T09:30:14.100+08:00",
+    "played_ms": 1800,
+    "completed": true
+  }
+}

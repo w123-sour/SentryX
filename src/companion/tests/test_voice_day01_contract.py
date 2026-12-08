@@ -13,7 +13,12 @@ from typing import Any
 import pytest
 from pydantic import ValidationError
 
-from companion.contracts.events import CallRequested, SpeechCancel, SpeechTranscript
+from companion.contracts.events import (
+    CallRequested,
+    SpeechCancel,
+    SpeechPlayback,
+    SpeechTranscript,
+)
 
 # src/companion/tests/ 向上四级即仓库根，fixtures 固定放在 contracts/fixtures。
 FIXTURES = Path(__file__).resolve().parents[3] / "contracts" / "fixtures"
@@ -31,6 +36,7 @@ def load_event(name: str) -> dict[str, Any]:
         ("speech.transcript.partial.v1.json", SpeechTranscript),
         ("speech.transcript.final.v1.json", SpeechTranscript),
         ("speech.cancel.v1.json", SpeechCancel),
+        ("speech.playback.v1.json", SpeechPlayback),
     ],
 )
 def test_voice_event_fixture_matches_frozen_schema(fixture: str, model: Any) -> None:
