@@ -81,6 +81,9 @@ ignore = [
 "src/companion/infra/adapters/media.py" = ["E501"]
 # Alembic 自动生成的迁移脚本
 "migrations/versions/*.py" = ["E501"]
+# 边界回归从 test_platform_real 导入双夹具：导入名只作夹具参数出现，
+# 会被误判 unused(F401) 与参数遮蔽(F811)，集中豁免而非逐行 noqa
+"src/companion/tests/test_platform_boundaries.py" = ["F401", "F811"]
 
 [tool.mypy]
 python_version = "3.12"

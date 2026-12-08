@@ -24,6 +24,7 @@
 | R14 | 二次自查 + 成员 4 v3.3 | 1、2、3、5.3、5.4.2、5.4.5、5.5、11 | 清掉残留的 `420f945` 基线；`0001_initial` 说法改为"迁移链 head `0004`"；`candidate_id` 按 v3.3 改为 `candidate_token` 并注明映射不落库；补登 `voiceprints.embedding` 待裁决项及其对迁移编号的影响；修正 `reason` 集合符号、"三个迁移文件"、长度溢出报错措辞、`D:\Sentry颐养` 陈旧路径 |
 | R15 | 项目负责人裁决 | 5.3、5.4.2、11 | `voiceprints.embedding` 定案选 A（向量留语音侧）：写入 `0005_voiceprint_embedding_optional` 一条 `alter_column(nullable=True)`，队列改为 `0005` 声纹列 / `0006` 三表 / `0007` 工单 |
 | R16 | 仓库推进与文档同步 | 全文 | 基线更到 `04369fd`（`#13`–`#16` 已合）；5.4 标题、5.4.3、5.4.4、5.4.5、§11 里的 `0005` 全部改为 `0006`，`0005` 专指声纹列放宽；`AGENTS.md` 一项改"已完成 `#16`"；本次起同步进仓库 `docs/development/member-01-platform.md` |
+| R17 | Day03 收尾（#21 / PR-2） | 5.6、9 | 登记 `0007` 补 `rooms.status` 与编号顺延（成员 3 改 `0008`/`0009`）、`env.py` 版本列扩宽 64、真库仓储接口化、种子脚本与 `platform_store` 默认 db、边界回归与共享替身、两库 0007 取证与回退守卫计数；Day03 通过标准达成 |
 
 ## 1. 本地基线与共同红线
 
@@ -289,6 +290,17 @@
 **副作用与规避。** `devices.room_id` 可空后，"按房间查设备"的旧查询会多出 NULL 分支。口径定死：**房间归属以 `device_bindings` 为准**（那里 `room_id` 仍非空），`devices.room_id` 只作历史参考，新代码不据此判权限。测试补一条"未绑定的新设备"用例。
 
 **`device_jwt` 变死列后禁止回读。** 鉴权走 `platform_sessions` 与 `device_registrations`，`SECURITY.md` 记一条"旧列已废弃"。
+
+### 5.6 Day03 收尾台账（PR #21 已合 / PR-2 本分支）
+
+- **`0007_platform_room_status`。** 补 `rooms.status`（契约 Room DTO 要求、0003 漏加，已应用不可回改故向前补列），NOT NULL、默认 active。**编号记账**：5.4 第 8 条原预留 `0007` 给成员 3，现被本域用掉；成员 3 的提醒/工单迁移顺延 `0008`（拆表 `0009`），需团队同步。
+- **`env.py` 版本列扩宽。** alembic 默认 `version_num` 为 VARCHAR(32)，`0005` 的 34 字符 ID 盖不进去（CI 只跑离线 SQL 故从未暴露）。在线跑迁移前幂等 `CREATE TABLE IF NOT EXISTS` + `ALTER … TYPE VARCHAR(64)`，只碰 alembic 记账表、不碰业务 schema、不回改任何已应用迁移。回归断言：所有 revision ID 长度 ≤ 64。
+- **真库仓储与接口化（#21）。** `PlatformRepository` Protocol + 内存/真库双实现；port/authorizer 只依赖合同、全 await。真库：会话 token 落 SHA-256、密码 PBKDF2、CAS 与换绑单事务 + `FOR UPDATE`、撞唯一约束转 409、库不可达转 503。
+- **种子与开关（PR-2）。** `scripts/seed_teaching.py` 幂等灌真库、只打印行数；`Settings.platform_store` 默认 `db`；`main.py` lifespan 仅当用的是导入期内存默认装配（身份判定）才换 `SqlPlatformRepository`，保护测试注入的 Fake；`.env.example` 加 `PLATFORM_STORE`。运行顺序：compose 起 db → 种子脚本 → companion。
+- **边界回归与共享替身（PR-2）。** `test_platform_boundaries.py` 双夹具：设备停用 401、缩容影响占用 409、撤销护工楼栋 403、过期会话 401、重复 active 授权 409/撤销后可重建、bind 版本不符 409。`tests/platform_fakes.py` 提供 `FakeAuth` + `memory_platform()` 供后续跨域测试复用，不改写各域现有测试。
+- **取证（两库均 0007）。** `companion` 0003→0007、`companion_mig_test` 0004→0007；两库 `alembic check` 无漂移；0007→0006→0007 回退再升级成功。`scripts/check_downgrade_guards.py` 只读留证：0004 四列 NULL 计数 = 3/3/3/2（非零 → 0004 不可真降，须先人工清理）；0007 inactive 房间 companion=0、mig_test=1（边界用例残留，回退会丢停用状态，记证不降）。
+- **Day03 通过标准对照。** 种子真库落库 ✔（rooms2/elders3/devices3/bindings2/personas2/accounts6/registrations3/access5）；`alembic check` 无漂移 ✔；回退前 NULL 检查有记录 ✔；停用/换房/解绑/过期回归 ✔。冒烟：默认 db 形态下人员登录、设备 verified、本人读 200、跨人 403。
+- **不做（Day04/05）。** 四域 authorize 资源规则扩展、`SpeechPort` 装配、三段启动、`rtc_close` 撤销联动。
 
 ## 6. 交付目标和负责范围
 
