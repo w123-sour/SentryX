@@ -22,6 +22,7 @@ from sqlalchemy import text
 from sqlalchemy.ext.asyncio import AsyncEngine
 
 from companion.config import get_settings
+from companion.domain.models import Voiceprint
 from companion.infra.db import create_engine
 
 ROOT = Path(__file__).resolve().parents[3]
@@ -33,12 +34,19 @@ def script() -> ScriptDirectory:
 
 
 def test_revision_chain_is_single_head(script: ScriptDirectory) -> None:
-    """版本链必须是 0001 → 0002 → 0003 → 0004 单 head。"""
-    assert script.get_heads() == ["0004_platform_legacy_relax"]
+    """版本链必须是 0001 → 0002 → 0003 → 0004 → 0005 单 head。"""
+    assert script.get_heads() == ["0005_voiceprint_embedding_optional"]
     assert script.get_revision("0002_add_room_no").down_revision == "0001_initial"
     assert script.get_revision("0003_platform_contract").down_revision == "0002_add_room_no"
     rev4 = script.get_revision("0004_platform_legacy_relax")
     assert rev4.down_revision == "0003_platform_contract"
+    rev5 = script.get_revision("0005_voiceprint_embedding_optional")
+    assert rev5.down_revision == "0004_platform_legacy_relax"
+
+
+def test_voiceprint_embedding_is_nullable_in_orm() -> None:
+    """0005 之后 ORM 与迁移同口径：真实声纹向量不写业务库，该列必须可空。"""
+    assert Voiceprint.__table__.c.embedding.nullable is True
 
 
 def test_offline_ddl_has_platform_tables_and_constraints() -> None:
@@ -65,8 +73,9 @@ def test_offline_ddl_has_platform_tables_and_constraints() -> None:
     # ★ 旧表只加列：SQL 里应出现 ADD COLUMN，不应出现 DROP COLUMN
     assert "ADD COLUMN version" in sql
     assert "DROP COLUMN" not in sql
-    # ★ 0004 只放宽约束：恰好 4 处 DROP NOT NULL，不删任何列
-    assert sql.count("DROP NOT NULL") == 4
+    # ★ 0004 只放宽约束：恰好 4 处 DROP NOT NULL，不删任何列；0005 再放宽声纹列，共 5 处
+    assert sql.count("DROP NOT NULL") == 5
+    assert "ALTER TABLE voiceprints ALTER COLUMN embedding DROP NOT NULL" in sql
 
 
 @pytest_asyncio.fixture
@@ -147,3 +156,17 @@ async def test_database_legacy_columns_relaxed(db_engine: AsyncEngine) -> None:
             )
         ).all()
         assert len(rows) == 4
+
+
+async def test_database_voiceprint_embedding_nullable(db_engine: AsyncEngine) -> None:
+    """真连库：0005 之后 voiceprints.embedding 可空，真实向量不再落业务库。"""
+    async with db_engine.connect() as conn:
+        nullable = (
+            await conn.execute(
+                text(
+                    "select is_nullable from information_schema.columns "
+                    "where table_name='voiceprints' and column_name='embedding'"
+                )
+            )
+        ).scalar_one()
+        assert nullable == "YES"

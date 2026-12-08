@@ -79,13 +79,17 @@ class Elder(Base):
 
 
 class Voiceprint(Base):
-    """声纹注册库，embedding 为 CAM++ 192 维向量。"""
+    """声纹注册库，只存元数据。
+
+    `embedding` 为 CAM++ 192 维向量，自 `0005` 起可空：真实向量由语音服务存在自己
+    本地并按 72 小时清理（PRD §13），业务库不落真实向量；该列只供 CI 固定向量取证。
+    """
 
     __tablename__ = "voiceprints"
 
     id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
     elder_id: Mapped[str] = mapped_column(String(64), ForeignKey("elders.elder_id"), index=True)
-    embedding: Mapped[Any] = mapped_column(Vector(192), nullable=False)
+    embedding: Mapped[Any | None] = mapped_column(Vector(192), nullable=True)
     sample_url: Mapped[str | None] = mapped_column(String(512), nullable=True)
     created_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), server_default=func.now(), nullable=False
