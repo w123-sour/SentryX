@@ -23,7 +23,13 @@ from sqlalchemy import Table, text
 from sqlalchemy.ext.asyncio import AsyncEngine
 
 from companion.config import get_settings
-from companion.domain.models import DailyReport, Preference, SimulatedNotification, Voiceprint
+from companion.domain.models import (
+    DailyReport,
+    Preference,
+    Room,
+    SimulatedNotification,
+    Voiceprint,
+)
 from companion.infra.db import create_engine
 
 ROOT = Path(__file__).resolve().parents[3]
@@ -35,8 +41,8 @@ def script() -> ScriptDirectory:
 
 
 def test_revision_chain_is_single_head(script: ScriptDirectory) -> None:
-    """版本链必须是 0001 → 0002 → 0003 → 0004 → 0005 → 0006 单 head。"""
-    assert script.get_heads() == ["0006_services_ledger_tables"]
+    """版本链必须是 0001 → … → 0006 → 0007 单 head。"""
+    assert script.get_heads() == ["0007_platform_room_status"]
     assert script.get_revision("0002_add_room_no").down_revision == "0001_initial"
     assert script.get_revision("0003_platform_contract").down_revision == "0002_add_room_no"
     rev4 = script.get_revision("0004_platform_legacy_relax")
@@ -45,6 +51,17 @@ def test_revision_chain_is_single_head(script: ScriptDirectory) -> None:
     assert rev5.down_revision == "0004_platform_legacy_relax"
     rev6 = script.get_revision("0006_services_ledger_tables")
     assert rev6.down_revision == "0005_voiceprint_embedding_optional"
+    rev7 = script.get_revision("0007_platform_room_status")
+    assert rev7.down_revision == "0006_services_ledger_tables"
+    # ★ alembic 版本列已扩到 64；任何 revision ID 不得超过它，否则真库盖章失败
+    assert max(len(rev.revision) for rev in script.walk_revisions()) <= 64
+
+
+def test_room_status_column_in_orm() -> None:
+    """0007 之后 ORM 与迁移同口径：rooms.status 非空、默认 active。"""
+    rooms = cast(Table, Room.__table__)
+    assert rooms.c.status.nullable is False
+    assert rooms.c.status.server_default is not None
 
 
 def test_voiceprint_embedding_is_nullable_in_orm() -> None:
@@ -113,6 +130,8 @@ def test_offline_ddl_has_platform_tables_and_constraints() -> None:
     assert "ck_daily_reports_content" in sql
     assert "uq_simulated_notifications_target" in sql
     assert "ck_simulated_notifications_receipt" in sql
+    # ★ 0007 只补 rooms.status 一列，非空带默认，不删任何列
+    assert "ADD COLUMN status" in sql
 
 
 @pytest_asyncio.fixture
@@ -224,3 +243,32 @@ async def test_database_services_ledger_tables(db_engine: AsyncEngine) -> None:
             )
         ).scalar_one()
         assert "WHERE" in idx and "active" in idx
+
+
+async def test_database_room_status_column(db_engine: AsyncEngine) -> None:
+    """真连库：0007 之后 rooms.status 非空且默认 active，存量房间视为在用。"""
+    async with db_engine.connect() as conn:
+        row = (
+            await conn.execute(
+                text(
+                    "select is_nullable, column_default from information_schema.columns "
+                    "where table_name='rooms' and column_name='status'"
+                )
+            )
+        ).one()
+        assert row[0] == "NO"
+        assert "active" in row[1]
+
+
+async def test_database_version_table_wide(db_engine: AsyncEngine) -> None:
+    """真连库：alembic_version.version_num 必须 ≥64，装得下最长的 revision ID。"""
+    async with db_engine.connect() as conn:
+        width = (
+            await conn.execute(
+                text(
+                    "select character_maximum_length from information_schema.columns "
+                    "where table_name='alembic_version' and column_name='version_num'"
+                )
+            )
+        ).scalar_one()
+        assert width >= 64

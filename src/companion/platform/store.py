@@ -1,30 +1,25 @@
-"""平台域内存仓储与 Day02 教学种子。
+"""平台域内存仓储：PlatformRepository 的进程内实现。
 
-只用 dict，不连数据库；真实仓储在迁移补齐后替换，对外接口保持不变。
+只用 dict，不连数据库；供 CI、快速调试与双夹具回归的 memory 侧使用。
+业务规则（CAS、床位容量、重复授权）与 SqlPlatformRepository 同合同落地。
 """
 
 # ★ 以 # ★ 开头的行是小呆加的讲解注释，照敲时可删，不影响运行。
 
 from __future__ import annotations
 
-from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 from secrets import token_urlsafe
 from typing import Any
 
 from companion.contracts.ports import AuthContext
-
-
-@dataclass
-class Session:
-    """一条已签发的会话：上下文 + 服务端有效期。"""
-
-    context: AuthContext
-    expires_at: datetime
+from companion.platform import seed
+from companion.platform.http import ContractError
+from companion.platform.repository import ID_FIELD, Session
 
 
 class PlatformStore:
-    """平台数据的唯一写入点。
+    """平台数据的唯一写入点（内存实现）。
 
     成员 1 独占。其它域只能通过 Authorizer / DomainPort 间接使用，不直接 import 本类。
     """
@@ -39,7 +34,7 @@ class PlatformStore:
         self.registration: dict[str, str] = {}
         self.sessions: dict[str, Session] = {}
         self._counters: dict[str, int] = {}
-        self._seed()
+        seed.fill_memory(self)
 
     def _next_id(self, prefix: str) -> str:
         # ★ dict.get(key, 0) 在键不存在时返回默认值，省掉一次 if 判断
@@ -47,181 +42,19 @@ class PlatformStore:
         self._counters[prefix] = count
         return f"{prefix}_{count:03d}"
 
-    def _seed(self) -> None:
-        """按契约手册第 8 节固定 ID，测试可稳定引用。"""
-        self.rooms["room_a"] = {
-            "room_id": "room_a",
-            "building_id": "building_a",
-            "room_label": "1号楼101",
-            "bed_count": 1,
-            "status": "active",
-            "version": 1,
-        }
-        self.rooms["room_b"] = {
-            "room_id": "room_b",
-            "building_id": "building_b",
-            "room_label": "2号楼201",
-            "bed_count": 2,
-            "status": "active",
-            "version": 1,
-        }
+    def _collection(self, kind: str) -> dict[str, dict[str, Any]]:
+        return getattr(self, kind)
 
-        self.elders["elder_demo_a"] = {
-            "elder_id": "elder_demo_a",
-            "display_name": "王奶奶（教学）",
-            "status": "active",
-            "version": 1,
-        }
-        self.elders["elder_demo_b"] = {
-            "elder_id": "elder_demo_b",
-            "display_name": "李爷爷（教学）",
-            "status": "active",
-            "version": 1,
-        }
-        self.elders["elder_demo_c"] = {
-            "elder_id": "elder_demo_c",
-            "display_name": "张奶奶（教学）",
-            "status": "active",
-            "version": 1,
-        }
+    async def verify_password(self, username: str, password: str) -> dict[str, Any] | None:
+        account = self.accounts.get(username)
+        if account is None or account["password"] != password:
+            return None
+        return {"actor_id": account["actor_id"], "role": account["role"]}
 
-        self.devices["pad_demo_01"] = {
-            "device_id": "pad_demo_01",
-            "label": "单人间平板",
-            "status": "active",
-            "version": 1,
-            "binding": {
-                "device_id": "pad_demo_01",
-                "room_id": "room_a",
-                "bed_no": 1,
-                "elder_id": "elder_demo_a",
-                "binding_version": 1,
-            },
-        }
-        # ★ 双人间允许 elder_id=null：没锁定个人时只能拿 generic 上下文
-        self.devices["pad_demo_02"] = {
-            "device_id": "pad_demo_02",
-            "label": "双人间平板A",
-            "status": "active",
-            "version": 1,
-            "binding": {
-                "device_id": "pad_demo_02",
-                "room_id": "room_b",
-                "bed_no": 1,
-                "elder_id": None,
-                "binding_version": 1,
-            },
-        }
-        self.devices["pad_demo_03"] = {
-            "device_id": "pad_demo_03",
-            "label": "双人间平板B",
-            "status": "active",
-            "version": 1,
-            "binding": None,
-        }
+    async def get_registration(self, device_id: str) -> str | None:
+        return self.registration.get(device_id)
 
-        self.personas["persona_demo_01"] = {
-            "persona_id": "persona_demo_01",
-            "display_name": "孙女",
-            "vrm_ref": "vrm/granddaughter.vrm",
-            "voice_ref": "voice/female_young.wav",
-            "status": "active",
-            "version": 1,
-        }
-        self.personas["persona_demo_02"] = {
-            "persona_id": "persona_demo_02",
-            "display_name": "老同事",
-            "vrm_ref": "vrm/colleague.vrm",
-            "voice_ref": "voice/male_old.wav",
-            "status": "active",
-            "version": 1,
-        }
-
-        # ★ 密码只放教学配置，不进日志、Trace 或任何响应 DTO
-        self.accounts["staff_demo_a"] = {
-            "actor_id": "staff_demo_a",
-            "password": "teach-staff-a",
-            "role": "staff",
-        }
-        self.accounts["staff_demo_b"] = {
-            "actor_id": "staff_demo_b",
-            "password": "teach-staff-b",
-            "role": "staff",
-        }
-        self.accounts["doctor_demo_a"] = {
-            "actor_id": "doctor_demo_a",
-            "password": "teach-doctor",
-            "role": "doctor",
-        }
-        self.accounts["family_demo_a"] = {
-            "actor_id": "family_demo_a",
-            "password": "teach-family",
-            "role": "family",
-        }
-        self.accounts["operator_demo_a"] = {
-            "actor_id": "operator_demo_a",
-            "password": "teach-operator",
-            "role": "operator",
-        }
-        # ★ 对照身份：绑定别家长者，用来验证跨人、跨楼栋一定被拒
-        self.accounts["family_demo_b"] = {
-            "actor_id": "family_demo_b",
-            "password": "teach-family-b",
-            "role": "family",
-        }
-
-        self.registration["pad_demo_01"] = "reg-pad-01"
-        self.registration["pad_demo_02"] = "reg-pad-02"
-        self.registration["pad_demo_03"] = "reg-pad-03"
-
-        # ★ 护工用 building_id；医生/家属用 elder_id。两者不能混填
-        self.access_bindings["access_staff_a"] = {
-            "binding_id": "access_staff_a",
-            "actor_id": "staff_demo_a",
-            "role": "staff",
-            "building_id": "building_a",
-            "elder_id": None,
-            "status": "active",
-            "version": 1,
-        }
-        self.access_bindings["access_staff_b"] = {
-            "binding_id": "access_staff_b",
-            "actor_id": "staff_demo_b",
-            "role": "staff",
-            "building_id": "building_b",
-            "elder_id": None,
-            "status": "active",
-            "version": 1,
-        }
-        self.access_bindings["access_doctor_a"] = {
-            "binding_id": "access_doctor_a",
-            "actor_id": "doctor_demo_a",
-            "role": "doctor",
-            "building_id": None,
-            "elder_id": "elder_demo_a",
-            "status": "active",
-            "version": 1,
-        }
-        self.access_bindings["access_family_a"] = {
-            "binding_id": "access_family_a",
-            "actor_id": "family_demo_a",
-            "role": "family",
-            "building_id": None,
-            "elder_id": "elder_demo_a",
-            "status": "active",
-            "version": 1,
-        }
-        self.access_bindings["access_family_b"] = {
-            "binding_id": "access_family_b",
-            "actor_id": "family_demo_b",
-            "role": "family",
-            "building_id": None,
-            "elder_id": "elder_demo_b",
-            "status": "active",
-            "version": 1,
-        }
-
-    def create_session(self, context: AuthContext) -> tuple[str, datetime]:
+    async def create_session(self, context: AuthContext) -> tuple[str, datetime]:
         """签发会话，返回 (token, expires_at)。"""
         token = token_urlsafe(32)
         # ★ UTC 是瞬时时间的统一口径；业务日期才用 Asia/Shanghai
@@ -229,7 +62,7 @@ class PlatformStore:
         self.sessions[token] = Session(context=context, expires_at=expires_at)
         return token, expires_at
 
-    def get_session(self, token: str) -> Session | None:
+    async def get_session(self, token: str) -> Session | None:
         """查会话；过期即删除并返回 None，调用方据此回 401。"""
         session = self.sessions.get(token)
         if session is None:
@@ -240,19 +73,141 @@ class PlatformStore:
             return None
         return session
 
-    def current_binding_version(self, device_id: str) -> int | None:
+    async def delete_session(self, token: str) -> None:
+        self.sessions.pop(token, None)
+
+    async def replace_session_context(self, token: str, context: AuthContext) -> bool:
+        session = self.sessions.get(token)
+        if session is None:
+            return False
+        session.context = context
+        return True
+
+    async def get_device(self, device_id: str) -> dict[str, Any] | None:
+        device = self.devices.get(device_id)
+        return dict(device) if device is not None else None
+
+    async def get_room(self, room_id: str) -> dict[str, Any] | None:
+        room = self.rooms.get(room_id)
+        return dict(room) if room is not None else None
+
+    async def list_entities(self, kind: str) -> list[dict[str, Any]]:
+        return [dict(item) for item in self._collection(kind).values()]
+
+    async def get_entity(self, kind: str, entity_id: str) -> dict[str, Any] | None:
+        entity = self._collection(kind).get(entity_id)
+        return dict(entity) if entity is not None else None
+
+    async def create_entity(self, kind: str, prefix: str, entity: dict[str, Any]) -> dict[str, Any]:
+        new_id = self._next_id(prefix)
+        stored = dict(entity)
+        stored[ID_FIELD[kind]] = new_id
+        stored["version"] = 1
+        self._collection(kind)[new_id] = stored
+        return dict(stored)
+
+    async def update_entity(
+        self, kind: str, entity_id: str, changes: dict[str, Any], expected_version: int
+    ) -> dict[str, Any]:
+        collection = self._collection(kind)
+        entity = collection.get(entity_id)
+        if entity is None:
+            raise ContractError(404, "NOT_FOUND", "资源不存在。")
+        if expected_version != entity["version"]:
+            raise ContractError(409, "VERSION_CONFLICT", "资源已被他人修改，请刷新后重试。")
+        if kind == "rooms":
+            new_bed_count = changes.get("bed_count", entity["bed_count"])
+            for device in self.devices.values():
+                binding = device.get("binding")
+                if binding is None or binding["room_id"] != entity_id:
+                    continue
+                if binding["bed_no"] > new_bed_count:
+                    raise ContractError(409, "STATE_CONFLICT", "减小容量会影响现有床位占用。")
+        entity.update(changes)
+        entity["version"] += 1
+        return dict(entity)
+
+    async def bind_device(
+        self,
+        device_id: str,
+        room_id: str,
+        bed_no: int,
+        elder_id: str | None,
+        expected_version: int,
+    ) -> dict[str, Any]:
+        device = self.devices.get(device_id)
+        if device is None:
+            raise ContractError(404, "NOT_FOUND", "设备不存在。")
+        if expected_version != device["version"]:
+            raise ContractError(409, "VERSION_CONFLICT", "设备信息已变更，请刷新后重试。")
+        room = self.rooms.get(room_id)
+        if room is None or room["status"] != "active":
+            raise ContractError(404, "NOT_FOUND", "房间不存在或已停用。")
+        if bed_no > room["bed_count"]:
+            raise ContractError(409, "STATE_CONFLICT", "床位号超出房间容量。")
+        if elder_id is not None and elder_id not in self.elders:
+            raise ContractError(404, "NOT_FOUND", "长者档案不存在。")
+        # ★ 同一房间同一床位只能被一台设备占用；换绑时排除设备自己
+        for other in self.devices.values():
+            binding = other.get("binding")
+            if other["device_id"] == device_id or binding is None:
+                continue
+            if binding["room_id"] == room_id and binding["bed_no"] == bed_no:
+                raise ContractError(409, "STATE_CONFLICT", "该床位已被其它设备占用。")
+        previous = device.get("binding")
+        # ★ 换绑递增 binding_version；旧会话的 authenticate 会据此拒绝
+        version = (previous["binding_version"] + 1) if previous is not None else 1
+        binding = {
+            "device_id": device_id,
+            "room_id": room_id,
+            "bed_no": bed_no,
+            "elder_id": elder_id,
+            "binding_version": version,
+        }
+        device["binding"] = binding
+        device["version"] += 1
+        return dict(binding)
+
+    async def create_access_binding(self, entity: dict[str, Any]) -> dict[str, Any]:
+        for binding in self.access_bindings.values():
+            if (
+                binding["status"] == "active"
+                and binding["actor_id"] == entity["actor_id"]
+                and binding["role"] == entity["role"]
+                and binding["building_id"] == entity["building_id"]
+                and binding["elder_id"] == entity["elder_id"]
+            ):
+                raise ContractError(409, "STATE_CONFLICT", "重复的有效授权关系。")
+        new_id = self._next_id("access")
+        stored = dict(entity)
+        stored["binding_id"] = new_id
+        stored["status"] = "active"
+        stored["version"] = 1
+        self.access_bindings[new_id] = stored
+        return dict(stored)
+
+    async def revoke_access_binding(self, binding_id: str) -> dict[str, Any]:
+        binding = self.access_bindings.get(binding_id)
+        if binding is None:
+            raise ContractError(404, "NOT_FOUND", "授权关系不存在。")
+        binding["status"] = "revoked"
+        binding["version"] += 1
+        # ★ 撤销即时生效：has_access / has_building_access 每次都读这个状态
+        return dict(binding)
+
+    async def current_binding_version(self, device_id: str) -> int | None:
         device = self.devices.get(device_id)
         if device is None or device.get("binding") is None:
             return None
         return device["binding"]["binding_version"]
 
-    def bound_elder(self, device_id: str) -> str | None:
+    async def bound_elder(self, device_id: str) -> str | None:
         device = self.devices.get(device_id)
         if device is None or device.get("binding") is None:
             return None
         return device["binding"]["elder_id"]
 
-    def room_candidates(self, device_id: str) -> list[str]:
+    async def room_candidates(self, device_id: str) -> list[str]:
         """给声纹适配器的房间候选：只列本房间已绑定个人的长者。"""
         candidates: list[str] = []
         device = self.devices.get(device_id)
@@ -268,7 +223,7 @@ class PlatformStore:
                     candidates.append(elder_id)
         return candidates
 
-    def building_of_elder(self, elder_id: str) -> str | None:
+    async def building_of_elder(self, elder_id: str) -> str | None:
         """长者所属楼栋从设备绑定反查，不在 Elder DTO 上冗余存。"""
         for device in self.devices.values():
             binding = device.get("binding")
@@ -278,7 +233,7 @@ class PlatformStore:
                     return room["building_id"]
         return None
 
-    def has_access(self, actor_id: str, elder_id: str) -> bool:
+    async def has_access(self, actor_id: str, elder_id: str) -> bool:
         """医生/家属的当前长者绑定；撤销后立即返回 False。"""
         for binding in self.access_bindings.values():
             if (
@@ -289,7 +244,7 @@ class PlatformStore:
                 return True
         return False
 
-    def has_building_access(self, actor_id: str, building_id: str) -> bool:
+    async def has_building_access(self, actor_id: str, building_id: str) -> bool:
         """护工的当前楼栋绑定。"""
         for binding in self.access_bindings.values():
             if (

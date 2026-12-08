@@ -1,31 +1,82 @@
-"""真实平台实现的权限回归（E12–E14、E20、E25）。"""
+"""真实平台实现的权限回归（E12–E14、E20、E25）+ 双夹具同合同回归。
+
+repo 夹具参数化 memory / sql：memory 恒跑（CI 默认），sql 需 TEST_DATABASE_URL，
+未配置即跳过。两侧跑同一批用例，保证内存与真库实现不漂移。
+"""
 
 # ★ 以 # ★ 开头的行是小呆加的讲解注释，照敲时可删，不影响运行。
 
 from __future__ import annotations
 
-import pytest
-from httpx import ASGITransport, AsyncClient, Response
+import asyncio
+import os
+from collections.abc import AsyncGenerator
 
+import pytest
+import pytest_asyncio
+from httpx import ASGITransport, AsyncClient, Response
+from sqlalchemy import delete
+from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
+
+from companion.domain.models import (
+    AccessBinding,
+    Device,
+    DeviceBinding,
+    DeviceRegistration,
+    Elder,
+    Persona,
+    PlatformAccount,
+    PlatformSession,
+    Room,
+)
 from companion.main import create_app
 from companion.platform.authorizer import PlatformAuthorizer
+from companion.platform.db_store import SqlPlatformRepository
+from companion.platform.http import ContractError
 from companion.platform.port import PlatformPort
+from companion.platform.repository import PlatformRepository
+from companion.platform.seed import seed_sql
 from companion.platform.store import PlatformStore
 
 
-@pytest.fixture
-def store() -> PlatformStore:
-    return PlatformStore()
+@pytest_asyncio.fixture(params=["memory", "sql"])
+async def repo(request: pytest.FixtureRequest) -> AsyncGenerator[PlatformRepository, None]:
+    if request.param == "memory":
+        yield PlatformStore()
+        return
+    url = os.getenv("TEST_DATABASE_URL")
+    if not url:
+        pytest.skip("TEST_DATABASE_URL 未配置，跳过真库回归")
+    # ★ 测试库直连 TEST_DATABASE_URL，不碰开发库；每用例先清空再灌种子
+    engine = create_async_engine(url)
+    factory = async_sessionmaker(engine, expire_on_commit=False)
+    async with factory() as session, session.begin():
+        for model in (
+            PlatformSession,
+            DeviceBinding,
+            AccessBinding,
+            DeviceRegistration,
+            PlatformAccount,
+            Device,
+            Room,
+            Elder,
+            Persona,
+        ):
+            await session.execute(delete(model))
+    await seed_sql(factory)
+    yield SqlPlatformRepository(factory)
+    await engine.dispose()
 
 
-@pytest.fixture
-def client(store: PlatformStore) -> AsyncClient:
+@pytest_asyncio.fixture
+async def client(repo: PlatformRepository) -> AsyncGenerator[AsyncClient, None]:
     app = create_app(
-        authorizer=PlatformAuthorizer(store),
-        domain_ports={"platform": PlatformPort(store)},
+        authorizer=PlatformAuthorizer(repo),
+        domain_ports={"platform": PlatformPort(repo)},
     )
-    # ★ ASGITransport 不触发 lifespan，测试不必连数据库或 Redis
-    return AsyncClient(transport=ASGITransport(app=app), base_url="http://test")
+    # ★ ASGITransport 不触发 lifespan，测试不必连 Redis
+    async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as ac:
+        yield ac
 
 
 async def login(client: AsyncClient, username: str, password: str) -> str:
@@ -123,7 +174,7 @@ async def test_e14_cross_building_denied(client: AsyncClient) -> None:
 
 
 async def test_e20_rebind_invalidates_old_session(
-    client: AsyncClient, store: PlatformStore
+    client: AsyncClient, repo: PlatformRepository
 ) -> None:
     """换绑后 binding_version 递增，旧设备会话立即失效。"""
     result = await client.post(
@@ -145,7 +196,8 @@ async def test_e20_rebind_invalidates_old_session(
     )
     assert changed.status_code == 200
     assert changed.json()["data"]["binding_version"] == 2
-    assert store.devices["pad_demo_01"]["binding"]["room_id"] == "room_b"
+    device = await repo.get_device("pad_demo_01")
+    assert device is not None and device["binding"]["room_id"] == "room_b"
 
     stale = await client.get("/api/v1/elders/elder_demo_b", headers=bearer(old_token))
     assert stale.status_code == 401
@@ -211,3 +263,59 @@ async def test_operator_only_writes(client: AsyncClient) -> None:
         json={"display_name": "不该创建"},
     )
     assert denied.status_code == 403
+
+
+async def test_concurrent_cas_single_winner(repo: PlatformRepository) -> None:
+    """两个并发写同一版本：恰好一个成功，另一个 409，最终 version=2。"""
+
+    async def attempt(label: str) -> str:
+        try:
+            await repo.update_entity("elders", "elder_demo_a", {"display_name": label}, 1)
+        except ContractError as error:
+            assert error.status_code == 409
+            return "conflict"
+        return "ok"
+
+    results = await asyncio.gather(attempt("并发改名甲"), attempt("并发改名乙"))
+    assert sorted(results) == ["conflict", "ok"]
+    final = await repo.get_entity("elders", "elder_demo_a")
+    assert final is not None and final["version"] == 2
+
+
+async def test_concurrent_bind_same_bed_single_winner(repo: PlatformRepository) -> None:
+    """两台设备并发抢同一床位：唯一约束兜底，恰好一个成功。"""
+
+    async def attempt(device_id: str) -> str:
+        try:
+            await repo.bind_device(device_id, "room_b", 2, None, 1)
+        except ContractError as error:
+            assert error.status_code == 409
+            return "conflict"
+        return "ok"
+
+    results = await asyncio.gather(attempt("pad_demo_02"), attempt("pad_demo_03"))
+    assert sorted(results) == ["conflict", "ok"]
+
+
+async def test_room_disabled_blocks_bind(client: AsyncClient) -> None:
+    """房间停用后绑定拒绝 404，且停用状态可被列表过滤看到（0007 补列的双夹具回归）。"""
+    operator = await login(client, "operator_demo_a", "teach-operator")
+    patched = await client.patch(
+        "/api/v1/rooms/room_a",
+        headers=bearer(operator),
+        json={"status": "inactive", "expected_version": 1},
+    )
+    assert patched.status_code == 200
+    assert patched.json()["data"]["status"] == "inactive"
+
+    denied = await client.put(
+        "/api/v1/devices/pad_demo_03/binding",
+        headers=bearer(operator),
+        json={"room_id": "room_a", "bed_no": 1, "elder_id": None, "expected_version": 1},
+    )
+    assert denied.status_code == 404
+
+    listed = await client.get(
+        "/api/v1/rooms", headers=bearer(operator), params={"status": "inactive"}
+    )
+    assert listed.json()["data"]["total"] == 1
