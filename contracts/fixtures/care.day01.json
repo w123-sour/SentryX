@@ -68,7 +68,12 @@
     "query": {"elder_id": "elder_demo_a", "business_date": "2026-12-07"},
     "expected": [
       {"source_id": "reminder_demo_01", "kind": "medication", "occurred_at": "2026-12-07T00:01:00Z", "summary_fragment": "长者自述已服。"},
-      {"source_id": "health_demo_01", "kind": "health", "occurred_at": "2026-12-07T11:00:00Z", "summary_fragment": "已完成健康自报，部分项目缺项。"}
+      {"source_id": "health_demo_01", "kind": "health", "occurred_at": "2026-12-07T11:00:00Z", "summary_fragment": "已完成健康自报，部分项目缺项。"},
+      {"source_id": "follow_up_demo_01", "kind": "follow_up", "occurred_at": "2026-12-07T12:00:00Z", "summary_fragment": "护工已完成人工跟进。"}
     ]
+  },
+  "daily_facts_empty": {
+    "query": {"elder_id": "elder_demo_a", "business_date": "2026-12-01"},
+    "expected": []
   }
 }
