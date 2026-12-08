@@ -9,6 +9,7 @@ from pgvector.sqlalchemy import Vector
 from sqlalchemy import (
     JSON,
     Boolean,
+    CheckConstraint,
     Date,
     DateTime,
     Float,
@@ -17,7 +18,9 @@ from sqlalchemy import (
     Integer,
     String,
     Text,
+    UniqueConstraint,
     func,
+    text,
 )
 from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column
 
@@ -35,6 +38,9 @@ class Device(Base):
     room_id: Mapped[str] = mapped_column(String(64), ForeignKey("rooms.room_id"), index=True)
     device_jwt: Mapped[str] = mapped_column(String(512), nullable=False)
     status: Mapped[str] = mapped_column(String(20), default="active", index=True)
+    # ★ 0003 新增：平台 DTO 的 label + 乐观锁版本；旧字段 device_jwt/room_id 保留作历史
+    label: Mapped[str | None] = mapped_column(String(128), nullable=True)
+    version: Mapped[int] = mapped_column(Integer, nullable=False, server_default="1", default=1)
 
 
 class Room(Base):
@@ -45,6 +51,11 @@ class Room(Base):
     room_id: Mapped[str] = mapped_column(String(64), primary_key=True)
     bed_count: Mapped[int] = mapped_column(Integer, default=1)
     occupant_ids: Mapped[list[str]] = mapped_column(JSON, default=list)
+    # ★ room_no 是 0002 已加列，之前 ORM 漏了；本次补齐，否则 alembic check 报漂移
+    room_no: Mapped[str | None] = mapped_column(String(32), nullable=True, index=True)
+    building_id: Mapped[str | None] = mapped_column(String(64), nullable=True)
+    room_label: Mapped[str | None] = mapped_column(String(128), nullable=True)
+    version: Mapped[int] = mapped_column(Integer, nullable=False, server_default="1", default=1)
 
 
 class Elder(Base):
@@ -60,6 +71,9 @@ class Elder(Base):
         String(64), ForeignKey("personas.persona_id"), nullable=True
     )
     status: Mapped[str] = mapped_column(String(20), default="active", index=True)
+    # ★ 0003 新增：display_name 对齐 DTO，旧 name 列不动（旧业务表继续用）
+    display_name: Mapped[str | None] = mapped_column(String(128), nullable=True)
+    version: Mapped[int] = mapped_column(Integer, nullable=False, server_default="1", default=1)
 
 
 class Voiceprint(Base):
@@ -88,6 +102,14 @@ class Persona(Base):
     personality: Mapped[str | None] = mapped_column(Text, nullable=True)
     greeting: Mapped[str | None] = mapped_column(Text, nullable=True)
     voice_id: Mapped[str | None] = mapped_column(String(64), nullable=True)
+    # ★ 0003 新增：平台 DTO 的 display_name/vrm_ref/voice_ref/status/version
+    display_name: Mapped[str | None] = mapped_column(String(128), nullable=True)
+    vrm_ref: Mapped[str | None] = mapped_column(String(128), nullable=True)
+    voice_ref: Mapped[str | None] = mapped_column(String(128), nullable=True)
+    status: Mapped[str] = mapped_column(
+        String(20), nullable=False, server_default="active", default="active"
+    )
+    version: Mapped[int] = mapped_column(Integer, nullable=False, server_default="1", default=1)
 
 
 class MedicationPlan(Base):
@@ -226,6 +248,107 @@ class StaffToken(Base):
         String(64), ForeignKey("devices.device_id"), nullable=True
     )
     expires_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
+
+
+# ---- 平台域新增表（0003_platform_contract），与 platform/api.py 的 DTO 一一对齐 ----
+
+
+class DeviceBinding(Base):
+    """设备当前绑定；binding_version 递增后旧会话必须失效。"""
+
+    __tablename__ = "device_bindings"
+
+    device_id: Mapped[str] = mapped_column(
+        String(64), ForeignKey("devices.device_id"), primary_key=True
+    )
+    room_id: Mapped[str] = mapped_column(String(64), ForeignKey("rooms.room_id"), nullable=False)
+    bed_no: Mapped[int] = mapped_column(Integer, nullable=False)
+    elder_id: Mapped[str | None] = mapped_column(
+        String(64), ForeignKey("elders.elder_id"), nullable=True, index=True
+    )
+    binding_version: Mapped[int] = mapped_column(
+        Integer, nullable=False, server_default="1", default=1
+    )
+    # ★ 同一房间同一床位只能被一台设备占用，并发下由数据库兜底
+    __table_args__ = (UniqueConstraint("room_id", "bed_no", name="uq_device_bindings_room_bed"),)
+
+
+class AccessBinding(Base):
+    """授权关系：护工按楼栋，医生/家属按长者，不能混填。"""
+
+    __tablename__ = "access_bindings"
+
+    binding_id: Mapped[str] = mapped_column(String(64), primary_key=True)
+    actor_id: Mapped[str] = mapped_column(String(64), nullable=False, index=True)
+    role: Mapped[str] = mapped_column(String(20), nullable=False)
+    building_id: Mapped[str | None] = mapped_column(String(64), nullable=True)
+    elder_id: Mapped[str | None] = mapped_column(String(64), nullable=True)
+    status: Mapped[str] = mapped_column(
+        String(20), nullable=False, server_default="active", default="active"
+    )
+    version: Mapped[int] = mapped_column(Integer, nullable=False, server_default="1", default=1)
+    __table_args__ = (
+        CheckConstraint("role IN ('staff', 'doctor', 'family')", name="ck_access_bindings_role"),
+        CheckConstraint(
+            "(role = 'staff' AND building_id IS NOT NULL AND elder_id IS NULL) OR "
+            "(role IN ('doctor', 'family') AND elder_id IS NOT NULL AND building_id IS NULL)",
+            name="ck_access_bindings_scope",
+        ),
+        Index(
+            "uq_access_bindings_active",
+            "actor_id",
+            "role",
+            "building_id",
+            "elder_id",
+            unique=True,
+            postgresql_where=text("status = 'active'"),
+        ),
+    )
+
+
+class PlatformAccount(Base):
+    """人员账号：5 角色，密码只作教学种子。"""
+
+    __tablename__ = "platform_accounts"
+
+    actor_id: Mapped[str] = mapped_column(String(64), primary_key=True)
+    password: Mapped[str] = mapped_column(String(256), nullable=False)
+    role: Mapped[str] = mapped_column(String(20), nullable=False)
+    __table_args__ = (
+        CheckConstraint(
+            "role IN ('device', 'staff', 'doctor', 'family', 'operator')",
+            name="ck_platform_accounts_role",
+        ),
+    )
+
+
+class DeviceRegistration(Base):
+    """设备登记凭证：device_id + registration_token 换取会话。"""
+
+    __tablename__ = "device_registrations"
+
+    device_id: Mapped[str] = mapped_column(
+        String(64), ForeignKey("devices.device_id"), primary_key=True
+    )
+    registration_token: Mapped[str] = mapped_column(String(256), nullable=False)
+
+
+class PlatformSession(Base):
+    """平台会话：binding_version 与设备绑定版本比对，换绑即失效。"""
+
+    __tablename__ = "platform_sessions"
+
+    token: Mapped[str] = mapped_column(String(256), primary_key=True)
+    actor_id: Mapped[str] = mapped_column(String(64), nullable=False)
+    role: Mapped[str] = mapped_column(String(20), nullable=False)
+    device_id: Mapped[str | None] = mapped_column(String(64), nullable=True)
+    room_id: Mapped[str | None] = mapped_column(String(64), nullable=True)
+    elder_id: Mapped[str | None] = mapped_column(String(64), nullable=True)
+    binding_version: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    identity_mode: Mapped[str] = mapped_column(String(20), nullable=False)
+    expires_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), nullable=False, index=True
+    )
 
 
 # 向量索引：pgvector HNSW + cosine 距离，声纹与长期记忆检索都走它

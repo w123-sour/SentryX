@@ -1,0 +1,155 @@
+"""真实授权器：认证、资源级授权、人员/设备登录。
+
+AuthContext 只在本模块由服务端构造；绝不采信客户端 header、路径 ID 或声纹分数。
+"""
+
+# ★ 以 # ★ 开头的行是小呆加的讲解注释，照敲时可删，不影响运行。
+
+from __future__ import annotations
+
+from typing import cast
+
+from companion.contracts.ports import (
+    AuthContext,
+    DeviceLoginIn,
+    LoginIn,
+    LoginOut,
+)
+from companion.platform.store import PlatformStore
+
+# ★ 除 get_elder / metrics 外，platform 域的 16 个 operation 全是运营配置类
+_OPERATOR_OPS = frozenset(
+    {
+        "list_elders",
+        "create_elder",
+        "update_elder",
+        "list_rooms",
+        "create_room",
+        "update_room",
+        "list_devices",
+        "create_device",
+        "update_device",
+        "bind_device",
+        "list_personas",
+        "create_persona",
+        "update_persona",
+        "list_access_bindings",
+        "create_access_binding",
+        "revoke_access_binding",
+    }
+)
+
+
+class PlatformAuthorizer:
+    """实现 contracts.ports.Authorizer 协议。"""
+
+    def __init__(self, store: PlatformStore) -> None:
+        self._store = store
+
+    async def login(self, payload: LoginIn) -> LoginOut | None:
+        """人员登录：账号 + 密码通过教学配置校验，返回短期凭证。"""
+        account = self._store.accounts.get(payload.username)
+        if account is None or account["password"] != payload.password:
+            # ★ 凭证错误返回 None，api.py 的 login() 会转成 401
+            return None
+        context = AuthContext(
+            actor_id=account["actor_id"],
+            role=account["role"],
+            # ★ 后台角色不持有个人语音身份；对某对象的权限由 access_binding 另查
+            identity_mode="generic",
+        )
+        token, expires_at = self._store.create_session(context)
+        return LoginOut(access_token=token, expires_at=expires_at)
+
+    async def login_device(self, payload: DeviceLoginIn) -> LoginOut | None:
+        """设备登录：只核验 device_id + registration_token，房间与身份一律服务端推导。"""
+        expected = self._store.registration.get(payload.device_id)
+        if expected is None or expected != payload.registration_token:
+            return None
+        device = self._store.devices.get(payload.device_id)
+        if device is None or device["status"] != "active":
+            return None
+
+        binding = device.get("binding")
+        room_id = binding["room_id"] if binding is not None else None
+        elder_id = binding["elder_id"] if binding is not None else None
+        binding_version = binding["binding_version"] if binding is not None else None
+
+        # ★ 单人间直接锁定本人；双人间即使绑定了某个人也要等声纹候选核验才给 verified
+        verified = False
+        if binding is not None and elder_id is not None:
+            room = self._store.rooms.get(cast(str, room_id))
+            if room is not None and room["bed_count"] == 1:
+                verified = True
+
+        context = AuthContext(
+            actor_id=payload.device_id,
+            role="device",
+            device_id=payload.device_id,
+            room_id=room_id,
+            elder_id=elder_id if verified else None,
+            binding_version=binding_version,
+            identity_mode="verified" if verified else "generic",
+        )
+        token, expires_at = self._store.create_session(context)
+        return LoginOut(access_token=token, expires_at=expires_at)
+
+    async def authenticate(self, token: str) -> AuthContext | None:
+        """Bearer 凭证 → 已核验上下文；过期或换绑失效应返回 None（401）。"""
+        session = self._store.get_session(token)
+        if session is None:
+            return None
+        actor = session.context
+        if actor.role == "device" and actor.device_id is not None:
+            # ★ 换绑后 bind_version 递增；旧会话即使还在线也必须立即失效
+            current = self._store.current_binding_version(actor.device_id)
+            if current != actor.binding_version:
+                self._store.sessions.pop(token, None)
+                return None
+        return actor
+
+    async def authorize(
+        self, actor: AuthContext, operation: str, arguments: dict[str, object]
+    ) -> bool:
+        """资源级判定：每次按服务端当前关系重算，不复用登录时的结论。"""
+        if operation in _OPERATOR_OPS or operation == "metrics":
+            return actor.role == "operator"
+        if operation == "get_elder":
+            return self._can_read_elder(actor, arguments.get("elder_id"))
+        # ★ 白名单外一律拒绝：新增 operation 默认 fail-closed
+        return False
+
+    def _can_read_elder(self, actor: AuthContext, elder_id: object) -> bool:
+        """谁能看某个长者档案；路径 ID 只作为被检查对象，不作为授权依据。"""
+        if not isinstance(elder_id, str):
+            return False
+        if actor.role == "operator":
+            return True
+        if actor.role == "device":
+            # ★ 关键是 actor.elder_id（服务端上下文），不是 arguments["elder_id"]
+            return actor.identity_mode == "verified" and actor.elder_id == elder_id
+        if actor.role == "staff":
+            building = self._store.building_of_elder(elder_id)
+            return building is not None and self._store.has_building_access(
+                actor.actor_id, building
+            )
+        if actor.role in ("doctor", "family"):
+            return self._store.has_access(actor.actor_id, elder_id)
+        return False
+
+    def promote_device_identity(self, token: str, elder_id: str) -> bool:
+        """给成员 4：声纹核验通过后把设备会话提升为本人上下文。
+
+        声纹相似度本身不授权；只接受服务端已确认属于本房间候选的 elder_id。
+        """
+        session = self._store.get_session(token)
+        if session is None or session.context.role != "device":
+            return False
+        device_id = session.context.device_id
+        if device_id is None or elder_id not in self._store.room_candidates(device_id):
+            return False
+        # ★ model_copy(update=...) 生成新模型，直接用 session.context.elder_id = ... 也能跑
+        session.context = session.context.model_copy(
+            update={"elder_id": elder_id, "identity_mode": "verified"}
+        )
+        return True
