@@ -6,7 +6,7 @@
 | --- | --- |
 | 成员二 | [确认请求、成功响应和冲突](http.examples.json)中的 `care_confirm_replay`。重复请求返回相同 `data`，每个请求使用自己的 `trace_id`。[Care 场景](care.day01.json)包含拒服、迟到确认、求助、健康和计划审批的预期状态。 |
 | 成员四 | [来电请求](call.requested.v1.json)和 [Care 场景](care.day01.json)中的 `reminder_outcomes.offline.delivery_event` 使用同一 `call_id`。离线仍按原定 T+5 重试和 T+15 转单。 |
-| 成员五 | [Care 场景](care.day01.json)中的 `daily_facts` 给出按长者和业务日查询的样例。授权后返回 `source_id`、`kind`、`occurred_at`、`summary_fragment`，摘要标明自报或缺项。 |
+| 成员五 | [Care 场景](care.day01.json)中的 `daily_facts` 给出按长者和业务日查询的样例。授权后返回 `source_id`、`kind`、`occurred_at`、`summary_fragment`，固定查询：`elder_demo_a` 在 `2026-12-07` 有 `medication`、`health`、`follow_up` 三条事实，同一长者在 `2026-12-01` 的 `daily_facts_empty` 返回 `[]`。 |
 
 `FakeCare` 用于验证正式 HTTP 入口如何传递服务端身份、路径参数、请求模型和去重键。确认用例验证重放、冲突、跨长者访问和授权撤回。其他场景提供固定的预期状态，供消费方联调及后续业务测试使用。
 

@@ -167,8 +167,16 @@ def test_help_and_plan_change_examples_use_care_request_models() -> None:
 
 
 def test_daily_fact_examples_only_expose_summary_fields() -> None:
-    facts = load_example("care.day01.json")["daily_facts"]["expected"]
+    examples = load_example("care.day01.json")
+    ready = examples["daily_facts"]
+    empty = examples["daily_facts_empty"]
+    assert ready["query"] == {"elder_id": "elder_demo_a", "business_date": "2026-12-07"}
+    assert empty == {
+        "query": {"elder_id": "elder_demo_a", "business_date": "2026-12-01"},
+        "expected": [],
+    }
+    facts = ready["expected"]
+    assert [fact["kind"] for fact in facts] == ["medication", "health", "follow_up"]
     for fact in facts:
         assert set(fact) == {"source_id", "kind", "occurred_at", "summary_fragment"}
-        assert fact["kind"] in {"medication", "health", "follow_up"}
         TypeAdapter(Instant).validate_python(fact["occurred_at"])
