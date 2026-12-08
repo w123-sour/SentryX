@@ -45,7 +45,7 @@ DAILY_FACTS: dict[date, list[dict[str, str]]] = {
 
 
 def test_daily_fact_fixture_shape() -> None:
-    """两组夹具字段与成员 3 合同一致；kind 落在冻结枚举且三类齐全，occurred_at 带时区并按 UTC 序列化。"""
+    """夹具字段与成员 3 合同一致；kind 三类齐全，occurred_at 带时区且按 UTC 序列化。"""
     assert DAILY_FACTS[DATE_EMPTY] == []
     facts = DAILY_FACTS[DATE_WITH_FACTS]
     assert len(facts) == 3  # 成员 3 已拍板：固定三条，medication/health/follow_up 各一
