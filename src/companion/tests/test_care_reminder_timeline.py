@@ -1,10 +1,12 @@
 """Verify the Day02 reminder timeline with a controlled clock."""
 
+from collections.abc import Callable
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 
 import pytest
 
+from companion.care.call_dispatch import dispatch_reminder
 from companion.care.reminders import (
     CallDue,
     EscalationDue,
@@ -13,6 +15,7 @@ from companion.care.reminders import (
     next_reminder_action,
     record_adherence_outcome,
 )
+from companion.contracts.events import CallRequested
 
 T = datetime(2026, 12, 7, tzinfo=UTC)
 CALL_VALIDITY = timedelta(minutes=1)
@@ -158,3 +161,160 @@ def test_long_call_validity_cannot_overlap_the_next_slot(reminder: ReminderInsta
 def test_replayed_not_taken_keeps_first_timestamp(reminder: ReminderInstance) -> None:
     waiting = record_adherence_outcome(reminder, "not_taken", now=T)
     assert record_adherence_outcome(waiting, "not_taken", now=T + timedelta(seconds=1)) == waiting
+
+
+class FakeCallOutbox:
+    def __init__(self) -> None:
+        self.events: dict[tuple[str, int], CallRequested] = {}
+        self.published: set[str] = set()
+
+    async def reserve_pending(
+        self, due: CallDue, create_event: Callable[[], CallRequested | None]
+    ) -> CallRequested | None:
+        key = (due.reference_id, due.attempt_no)
+        event = self.events.get(key)
+        if event is None:
+            event = create_event()
+            if event is not None:
+                self.events[key] = event
+        if event is None or event.event_id in self.published:
+            return None
+        return event
+
+    async def mark_published(self, event_id: str) -> None:
+        self.published.add(event_id)
+
+
+class FakeCallPublisher:
+    def __init__(self, *, lose_first_ack: bool = False) -> None:
+        self.lose_first_ack = lose_first_ack
+        self.sends: list[CallRequested] = []
+
+    async def publish(self, event: CallRequested) -> None:
+        self.sends.append(event.model_copy(deep=True))
+        if self.lose_first_ack:
+            self.lose_first_ack = False
+            raise TimeoutError("signaling acknowledgement lost")
+
+
+@dataclass
+class CallSimulation:
+    clock: FakeClock
+    outbox: FakeCallOutbox
+    publisher: FakeCallPublisher
+
+    async def dispatch(
+        self,
+        reminder: ReminderInstance,
+        *,
+        device_id: str = "pad_demo_01",
+        trace_id: str = "trace_demo_01",
+        call_validity: timedelta = CALL_VALIDITY,
+    ) -> EscalationDue | None:
+        return await dispatch_reminder(
+            reminder,
+            device_id=device_id,
+            trace_id=trace_id,
+            clock=lambda: self.clock.now,
+            call_validity=call_validity,
+            outbox=self.outbox,
+            publisher=self.publisher,
+        )
+
+
+def start_call_simulation() -> CallSimulation:
+    return CallSimulation(FakeClock(), FakeCallOutbox(), FakeCallPublisher(lose_first_ack=True))
+
+
+async def test_lost_ack_replays_exact_event_then_next_slot_creates_new_call(
+    reminder: ReminderInstance,
+) -> None:
+    simulation = start_call_simulation()
+    with pytest.raises(TimeoutError, match="acknowledgement"):
+        await simulation.dispatch(reminder)
+    first = simulation.publisher.sends[0]
+    assert simulation.outbox.events == {(reminder.reminder_id, 1): first}
+    assert not simulation.outbox.published
+    assert first.event_type == "call.requested.v1"
+    assert first.occurred_at == T
+    assert first.payload.device_id == "pad_demo_01"
+    assert first.payload.purpose == "medication"
+    assert first.payload.reference_id == reminder.reminder_id
+    assert first.payload.expires_at == T + CALL_VALIDITY
+
+    simulation.clock.advance(timedelta(seconds=30))
+    await simulation.dispatch(reminder, trace_id="trace_retry", call_validity=timedelta(seconds=10))
+    await simulation.dispatch(reminder)
+    assert simulation.publisher.sends == [first, first]
+    assert simulation.outbox.published == {first.event_id}
+
+    simulation.clock.advance(timedelta(minutes=4, seconds=30))
+    await simulation.dispatch(reminder)
+    simulation.clock.advance(timedelta(minutes=5))
+    await simulation.dispatch(reminder)
+
+    attempts = list(simulation.outbox.events.values())
+    assert len(attempts) == 3
+    assert len({event.payload.call_id for event in attempts}) == 3
+    assert len({event.event_id for event in attempts}) == 3
+    assert {event.payload.reference_id for event in attempts} == {reminder.reminder_id}
+    assert [event.occurred_at for event in attempts] == [
+        T,
+        T + timedelta(minutes=5),
+        T + timedelta(minutes=10),
+    ]
+    assert len(simulation.publisher.sends) == 4
+
+    simulation.clock.advance(timedelta(minutes=5))
+    assert await simulation.dispatch(reminder) == EscalationDue(
+        reminder.reminder_id, T + timedelta(minutes=15)
+    )
+    assert len(simulation.publisher.sends) == 4
+
+
+async def test_expired_original_event_is_not_replayed_or_replaced(
+    reminder: ReminderInstance,
+) -> None:
+    simulation = start_call_simulation()
+    with pytest.raises(TimeoutError):
+        await simulation.dispatch(reminder)
+    original = simulation.publisher.sends[0]
+
+    simulation.clock.advance(CALL_VALIDITY)
+    await simulation.dispatch(reminder, call_validity=timedelta(minutes=2))
+    assert simulation.publisher.sends == [original]
+    assert simulation.outbox.events == {(reminder.reminder_id, 1): original}
+
+    simulation.clock.advance(timedelta(minutes=4))
+    await simulation.dispatch(reminder)
+    assert len(simulation.publisher.sends) == 2
+
+
+async def test_late_tick_does_not_reserve_an_already_expired_call(
+    reminder: ReminderInstance,
+) -> None:
+    simulation = start_call_simulation()
+    simulation.clock.advance(CALL_VALIDITY)
+    await simulation.dispatch(reminder)
+    assert not simulation.outbox.events
+    assert not simulation.publisher.sends
+
+
+async def test_binding_change_blocks_replay_and_confirmation_stops_calls(
+    reminder: ReminderInstance,
+) -> None:
+    simulation = start_call_simulation()
+    with pytest.raises(TimeoutError):
+        await simulation.dispatch(reminder)
+
+    simulation.clock.advance(timedelta(seconds=10))
+    await simulation.dispatch(reminder, device_id="pad_demo_02")
+    confirmed = record_adherence_outcome(reminder, "confirmed", now=simulation.clock.now)
+    await simulation.dispatch(confirmed)
+
+    simulation.clock.advance(timedelta(minutes=4, seconds=50))
+    await simulation.dispatch(confirmed)
+    simulation.clock.advance(timedelta(minutes=10))
+    assert await simulation.dispatch(confirmed) is None
+    assert len(simulation.publisher.sends) == 1
+    assert len(simulation.outbox.events) == 1
