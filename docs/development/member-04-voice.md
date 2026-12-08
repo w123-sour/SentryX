@@ -215,7 +215,7 @@ Authorization: Bearer <SPEECH_INTERNAL_TOKEN>
 | `SPEECH_RETRY_MAX` | 重试次数 | `2` | 退避 200 ms / 800 ms，仅幂等接口可重试 |
 | `SPEECH_HEALTH_PATH` | 健康检查路径 | `/<待 Day02 确认>` | 若上游无健康端点，留空走探针 |
 | `SPEECH_SESSION_TTL_SEC` | 会话空闲回收 | `600` | 必须小于业务会话最长时长 |
-| `SPEECH_READY_PROBE_AUDIO` | 就绪探针音频 | `scripts/fixtures/probe_16k.wav` | 固定短句，用于 L3 就绪判定 |
+| `SPEECH_READY_PROBE_AUDIO` | 就绪探针音频 | `scripts/fixtures/probe_l3_zh_16k.wav` | 公开示例短句，用于 L3 就绪判定 |
 
 **就绪判据（回答第 2 问后半）**
 
@@ -518,6 +518,15 @@ FunASR 在 flush 时可能把同一句再发一次（同一 `index`）。语音�
 - `confidence` 为 `null` 表示未提供，不得用 0 冒充"低置信"。
 
 **给成员 2 的 fixtures 建议命名**：`speech.transcript.partial.v1.json`、`speech.transcript.final.v1.json`，放在 `contracts/fixtures/`，与本域共用。事件名不要写成 `asr.final.v1`。
+
+### 7.6 Day02 课堂源码核实结论（2026-12-08）
+
+- **信令标识**：课堂按设备 UID 呼叫；`signaling.py` 中 `call_id`、`custom`、`metadata` 均为 0 次，`uid` 77 次。`call_id` 由 companion 持有，Day03 代理层维护 `device_id → UID` 映射，不向课堂协议塞自定义字段。
+- **端口**：FunASR 10096（宿主，wss）、信令 8765（wss）、网页 18765（http）、Redis 6379；与 `companion-redis` 冲突时用 `REDIS_PORT=6380`。
+- **唤醒**：无独立 KWS；前端 VAD 触发后送 3 秒 16 kHz 单声道 PCM，校验通过即自动 invite `agent001`（`signaling.py:1044`）。E01「喊小伴」口径需同步改为“直接说话触发”。
+- **鉴权**：课堂用设备级 token（Redis `kb:token:{device_id}`，原生 TTL），不是 HTTP Bearer；服务间鉴权由 companion 代理层补。
+- **置信度**：本镜像 `confidence` 恒为 `0.0`（接口文档 421 行），不得用于低置信兜底或自动工单。
+- **版本**：课堂工程 `5184adb`，工作区含 4 个修改 + 8 个未跟踪文件；实际运行版本以本机副本为准。
 
 ---
 

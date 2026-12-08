@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import os
 import ssl
 import sys
 import time
@@ -18,8 +19,9 @@ from typing import Any
 from websockets.exceptions import ConnectionClosed, InvalidURI, WebSocketException
 from websockets.sync.client import connect
 
-# 探针音频入库（约 32–60 KB），保证换机器也能复跑。
-DEFAULT_AUDIO = Path(__file__).resolve().parent / "fixtures" / "probe_16k.wav"
+# 探针音频入库（173 KB，公开示例），保证换机器也能复跑。
+DEFAULT_AUDIO = Path(__file__).resolve().parent / "fixtures" / "probe_l3_zh_16k.wav"
+WAV_NAME = f"l3-probe-{os.getpid()}"
 CHUNK_MS = 60
 
 
@@ -68,6 +70,11 @@ def main() -> int:
         action="store_true",
         help="按 60 ms 实时节流发送；瞬时发送切不出句时使用",
     )
+    parser.add_argument(
+        "--expect-text",
+        default="",
+        help="预期识别文本的关键字；VAD 分句时任意一段命中即通过",
+    )
     args = parser.parse_args()
 
     try:
@@ -91,8 +98,11 @@ def main() -> int:
                         "mode": "2pass",
                         "chunk_size": [5, 10, 5],
                         "chunk_interval": 10,
+                        "encoder_chunk_look_back": 4,
+                        "decoder_chunk_look_back": 1,
                         "audio_fs": 16000,
                         "wav_format": "pcm",
+                        "wav_name": WAV_NAME,
                         "is_speaking": True,
                         "itn": True,
                     }
@@ -104,9 +114,12 @@ def main() -> int:
                 socket.send(pcm[offset : offset + chunk_bytes])
                 if args.realtime:
                     time.sleep(CHUNK_MS / 1000)
-            socket.send(json.dumps({"is_speaking": False}))
+            socket.send(json.dumps({"is_speaking": False, "is_end": True}))
             # 收尾帧之后才开始计时：--realtime 的发送耗时不再吃掉等待预算
             deadline = time.perf_counter() + args.timeout
+            collected: list[str] = []
+            dropped = 0
+            wrong_name = ""
 
             while (remaining := deadline - time.perf_counter()) > 0:
                 try:
@@ -114,8 +127,17 @@ def main() -> int:
                 except TimeoutError:
                     break
                 message = raw.decode("utf-8", "replace") if isinstance(raw, bytes) else raw
-                text = is_offline_final(json.loads(message))
+                payload = json.loads(message)
+                returned = payload.get("wav_name")
+                if returned and returned != WAV_NAME:
+                    dropped += 1
+                    wrong_name = str(returned)
+                    continue  # 同机多探针时，丢弃不属于本流的回包
+                text = is_offline_final(payload)
                 if text:
+                    collected.append(text)
+                    if args.expect_text and args.expect_text not in text:
+                        continue  # VAD 可能分句，后续段落可能含关键词
                     elapsed_ms = round((time.perf_counter() - started) * 1000)
                     print(f"PASS {elapsed_ms} ms text={text}")
                     return 0
@@ -137,6 +159,20 @@ def main() -> int:
         print("FAIL 服务返回非 JSON 消息", file=sys.stderr)
         return 1
 
+    if dropped:
+        print(
+            f"FAIL 丢弃了 {dropped} 条 wav_name 不匹配的回包（实际值 {wrong_name!r}，"
+            f"本探针 {WAV_NAME!r}）；请确认服务端是否回显 wav_name",
+            file=sys.stderr,
+        )
+        return 1
+    if collected:
+        joined = " | ".join(collected)
+        print(
+            f"FAIL 收到 {len(collected)} 段文本均不含预期 {args.expect_text!r}：{joined}",
+            file=sys.stderr,
+        )
+        return 1
     print(f"FAIL {args.timeout} 秒内未收到 2pass-offline 非空文本", file=sys.stderr)
     return 1
 
