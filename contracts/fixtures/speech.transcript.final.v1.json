@@ -1,0 +1,13 @@
+{
+  "event_id": "evt_sp_0002",
+  "event_type": "speech.transcript.v1",
+  "version": 1,
+  "occurred_at": "2026-12-08T09:30:12.480+08:00",
+  "trace_id": "trace_sp_0001",
+  "payload": {
+    "turn_id": "sess_0001-3",
+    "kind": "final",
+    "text": "我还没吃药。",
+    "confidence": 0.92
+  }
+}

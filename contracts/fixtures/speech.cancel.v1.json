@@ -1,0 +1,11 @@
+{
+  "event_id": "evt_sp_0003",
+  "event_type": "speech.cancel.v1",
+  "version": 1,
+  "occurred_at": "2026-12-08T09:30:13.200+08:00",
+  "trace_id": "trace_sp_0001",
+  "payload": {
+    "turn_id": "sess_0001-3",
+    "reason": "interrupted"
+  }
+}
