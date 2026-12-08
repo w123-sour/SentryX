@@ -1,0 +1,129 @@
+"""平台域迁移校验：revision 链、离线 DDL、真库 schema。
+
+真库校验用 TEST_DATABASE_URL 控制；未配置则跳过（与 test_health_db 口径一致），
+配置后必须真连库，不接受假会话。
+"""
+
+# ★ 以 # ★ 开头的行是小呆加的讲解注释，照敲时可删，不影响运行。
+
+from __future__ import annotations
+
+import os
+import subprocess
+import sys
+from collections.abc import AsyncGenerator
+from pathlib import Path
+
+import pytest
+import pytest_asyncio
+from alembic.config import Config
+from alembic.script import ScriptDirectory
+from sqlalchemy import text
+from sqlalchemy.ext.asyncio import AsyncEngine
+
+from companion.config import get_settings
+from companion.infra.db import create_engine
+
+ROOT = Path(__file__).resolve().parents[3]
+
+
+@pytest.fixture(scope="module")
+def script() -> ScriptDirectory:
+    return ScriptDirectory.from_config(Config(str(ROOT / "alembic.ini")))
+
+
+def test_revision_chain_is_single_head(script: ScriptDirectory) -> None:
+    """0002 源文件已恢复，版本链必须是 0001 → 0002 → 0003 单 head。"""
+    assert script.get_heads() == ["0003_platform_contract"]
+    assert script.get_revision("0002_add_room_no").down_revision == "0001_initial"
+    assert script.get_revision("0003_platform_contract").down_revision == "0002_add_room_no"
+
+
+def test_offline_ddl_has_platform_tables_and_constraints() -> None:
+    """离线生成 SQL：不连库也能确认建表与唯一约束都写进了迁移。"""
+    done = subprocess.run(
+        [sys.executable, "-m", "alembic", "upgrade", "0002_add_room_no:head", "--sql"],
+        cwd=ROOT,
+        capture_output=True,
+        text=True,
+        check=True,
+    )
+    sql = done.stdout
+    for table in (
+        "device_bindings",
+        "access_bindings",
+        "platform_accounts",
+        "device_registrations",
+        "platform_sessions",
+    ):
+        assert f"CREATE TABLE {table}" in sql
+    assert "uq_device_bindings_room_bed" in sql
+    assert "uq_access_bindings_active" in sql
+    assert "ck_access_bindings_scope" in sql
+    # ★ 旧表只加列：SQL 里应出现 ADD COLUMN，不应出现 DROP COLUMN
+    assert "ADD COLUMN version" in sql
+    assert "DROP COLUMN" not in sql
+
+
+@pytest_asyncio.fixture
+async def db_engine() -> AsyncGenerator[AsyncEngine, None]:
+    if not os.getenv("TEST_DATABASE_URL"):
+        pytest.skip("TEST_DATABASE_URL 未配置，跳过真库校验")
+    # ★ 用项目自己的异步封装，不混用同步 create_engine
+    engine = create_engine(get_settings())
+    yield engine
+    await engine.dispose()
+
+
+async def test_database_has_platform_tables(db_engine: AsyncEngine) -> None:
+    """真连库：upgrade 之后 5 张平台表与旧表新增列必须都在。"""
+    async with db_engine.connect() as conn:
+        tables = set(
+            (await conn.execute(text("select tablename from pg_tables where schemaname='public'")))
+            .scalars()
+            .all()
+        )
+        assert {
+            "device_bindings",
+            "access_bindings",
+            "platform_accounts",
+            "device_registrations",
+            "platform_sessions",
+        } <= tables
+        cols = set(
+            (
+                await conn.execute(
+                    text(
+                        "select column_name from information_schema.columns "
+                        "where table_name='elders'"
+                    )
+                )
+            )
+            .scalars()
+            .all()
+        )
+        assert {"display_name", "version"} <= cols
+
+
+async def test_database_unique_constraints(db_engine: AsyncEngine) -> None:
+    """真连库：床位唯一与 active 授权 partial unique 必须存在。"""
+    async with db_engine.connect() as conn:
+        names = set(
+            (
+                await conn.execute(
+                    text(
+                        "select conname from pg_constraint where conname in "
+                        "('uq_device_bindings_room_bed', 'ck_access_bindings_scope')"
+                    )
+                )
+            )
+            .scalars()
+            .all()
+        )
+        assert names == {"uq_device_bindings_room_bed", "ck_access_bindings_scope"}
+        idx = (
+            await conn.execute(
+                text("select indexdef from pg_indexes where indexname='uq_access_bindings_active'")
+            )
+        ).scalar_one()
+        assert "WHERE" in idx and "active" in idx
