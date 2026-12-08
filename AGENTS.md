@@ -274,4 +274,26 @@ flowchart TB
 | Docker / CI / 可观测性（Week 17）              | Compose 部署、HTTPS、日志/Trace、回滚演练                                |
 | **新增：System One 决策模型**（业界新方向，课堂扩展）       | 接入 Chinese-Jev / Laya 开源权重，实现意图分类、敏感拦截、置信度升级，对比"全量调大模型"的延迟与成本 |
 
+## 九、高风险文件清单与硬规则
+
+改到下表任一文件（或新增同类文件），PR 必须写清影响面、附回归测试，并由成员 1 与受影响的域 Owner 共同确认后才能合入。只改文档、只加测试的 PR 不受此限。
+
+| 高风险对象 | 位置 | 改动会波及什么 |
+| --- | --- | --- |
+| 应用装配与入口 | `src/companion/main.py` | 六组路由挂载、`create_app()` 的 fail-closed 行为；一处装配错就是全链路 503 或越权 |
+| 鉴权与资源判定 | `src/companion/platform/http.py`、`authorizer.py`、`store.py`、`port.py` | Bearer 解析、角色粗筛、资源级判定、绑定版本与旧会话失效 |
+| 数据模型与迁移 | `src/companion/domain/models.py`、`migrations/versions/*`、`migrations/env.py` | `Base.metadata` 与迁移一旦漂移，全组无法建库；`revision` 只能由成员 1 追加 |
+| 契约与快照 | `src/companion/contracts/*`、`contracts/openapi.json`、`contracts/events.json`、`scripts/export_contracts.py` | 一次导出就改掉前端与其他四域的消费面，`--check` 门禁直接失败 |
+| 共享夹具与配置 | `src/companion/tests/conftest.py` 及共享 fixtures、`.env.example` | 并行开发时最容易被多个 PR 同时改写，冲突会静默改变别人用例的前提 |
+| 构建与部署 | `.github/workflows/*`、`Dockerfile`、`docker-compose.yml`、`scripts/dev.ps1` | CI 门禁、三段启动顺序、新同学 clone 后能否一次跑通 |
+| 安全说明 | `SECURITY.md` | 威胁模型、保留规则与人工确认点的对外口径 |
+
+**硬规则三条（违反即视为阻断缺陷，不按"小改动"放过）**
+
+1. **语音进程边界。** companion 进程内不得启动 FunASR 或任何语音模型、不得自行加载音频/声纹权重；只能通过 `SpeechPort` 调用独立运行的语音服务，地址、超时、重试、健康检查端点全部经环境变量注入。启动顺序固定为 FunASR 容器 → 课堂语音进程 → companion，由 `scripts/dev.ps1` 与 `docker-compose.yml` 保证。
+2. **`partial` 结果不触发任何写操作。** ASR 的未定稿结果、声纹的低置信或候选冲突、多人重叠语音，一律只能继续澄清或转入通用模式；不得据此写入长期记忆、健康记录、用药确认、工单或任何家属推送。写操作只接受已定稿文本 + 已确定的 `elder_id`。
+3. **语音服务不授权。** `elder_id` 只由 companion 授权层依据"设备—房间—声纹—主动确认"四层锚点确定；语音服务只返回 `candidate_token` 与分数，不得返回可直接授权的凭证，语音侧日志不得出现 `elder_id`、姓名或房间号。
+
+迁移另有一条硬门禁：任何新 revision 必须基于当时的 `origin/dev` 追加，不得自建并行文件；出现双 head 视为阻断，先修链再谈功能。
+
 ***
