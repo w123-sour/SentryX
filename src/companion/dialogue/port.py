@@ -1,0 +1,224 @@
+"""Day02 dialogue orchestrator: safety -> rules -> S1 -> S2 -> fallback."""
+
+from __future__ import annotations
+
+import time
+from dataclasses import dataclass
+from uuid import uuid4
+
+from companion.contracts.ports import AuthContext
+from companion.dialogue.api import DialogueIn, DialogueOut
+from companion.dialogue.rules import UX_04, UX_08, RuleEngine
+from companion.dialogue.s1 import SystemOneTimeout, SystemOneUnavailable
+from companion.dialogue.s2 import S2Responder
+from companion.dialogue.safety import IDENTITY_REPLY, SYMPTOM_REPLY, SafetyGate, SafetyVerdict
+from companion.dialogue.tools import ToolError, WorkOrderRequest, WorkOrderTool
+from companion.dialogue.trace import S1Status, TraceRecord, TraceSink
+from companion.platform.http import ContractError
+from companion.system_one.base import Decision, Intent, SystemOneClassifier
+
+
+class ThreadRegistry:
+    """In-memory ownership check; Day03 replaces it with a durable session store."""
+
+    def __init__(self) -> None:
+        self._owners: dict[str, str] = {}
+
+    def claim(self, thread_id: str, owner: str) -> None:
+        existing = self._owners.get(thread_id)
+        if existing is None:
+            self._owners[thread_id] = owner
+            return
+        if existing != owner:
+            raise ContractError(403, "FORBIDDEN", "会话不属于当前身份。")
+
+
+@dataclass(frozen=True)
+class _CachedTurn:
+    outcome: DialogueOut
+    payload: tuple[str, str, str]
+
+
+class DialoguePort:
+    """Implements DomainPort for ``create_dialogue``.
+
+    Day02 deliberately uses fakes for S1/S2 and tools; the public contract and
+    the routing order are real.
+    """
+
+    def __init__(
+        self,
+        *,
+        classifier: SystemOneClassifier,
+        safety: SafetyGate,
+        rules: RuleEngine,
+        s2: S2Responder,
+        traces: TraceSink,
+        work_orders: WorkOrderTool,
+        threads: ThreadRegistry | None = None,
+    ) -> None:
+        self._classifier = classifier
+        self._safety = safety
+        self._rules = rules
+        self._s2 = s2
+        self._traces = traces
+        self._work_orders = work_orders
+        self._threads = threads or ThreadRegistry()
+        self._cache: dict[tuple[str, str], _CachedTurn] = {}
+
+    async def execute(
+        self, operation: str, actor: AuthContext, arguments: dict[str, object]
+    ) -> object:
+        if operation != "create_dialogue":
+            raise ContractError(400, "UNKNOWN_OPERATION", "未知的对话操作。")
+        body = arguments.get("body")
+        if not isinstance(body, DialogueIn):
+            raise ContractError(422, "VALIDATION_ERROR", "对话请求无效。")
+
+        owner = actor.elder_id or actor.actor_id
+        self._threads.claim(body.thread_id, owner)
+        key = (owner, body.request_id)
+        payload = (body.text, body.thread_id, body.turn_id)
+        cached = self._cache.get(key)
+        if cached is not None:
+            if cached.payload != payload:
+                raise ContractError(
+                    409, "IDEMPOTENCY_CONFLICT", "同一 request_id 的请求内容不一致。"
+                )
+            return cached.outcome
+
+        started = time.perf_counter()
+        trace = TraceRecord(
+            trace_id=str(arguments.get("trace_id") or uuid4().hex),
+            request_id=body.request_id,
+            thread_id=body.thread_id,
+            turn_id=body.turn_id,
+            elder_id=actor.elder_id,
+        )
+        outcome = await self._route(body, actor, trace)
+        trace.latency_ms = round((time.perf_counter() - started) * 1000, 3)
+        self._traces.record(trace)
+        self._cache[key] = _CachedTurn(outcome=outcome, payload=payload)
+        return outcome
+
+    async def _route(self, body: DialogueIn, actor: AuthContext, trace: TraceRecord) -> DialogueOut:
+        verdict = self._safety.evaluate(body.text, actor)
+        if verdict is not None:
+            return await self._safety_outcome(body, actor, trace, verdict)
+
+        rule = await self._rules.evaluate(body.text, actor, body.turn_id)
+        if rule is not None:
+            trace.stage = "clarify" if rule.route == "clarify" else "rule"
+            trace.route = rule.route
+            trace.rule_id = rule.rule_id
+            trace.tool_calls = list(rule.tool_calls)
+            trace.work_order_created = rule.work_order_created
+            trace.ux_code = rule.ux_code
+            trace.personal_data_used = rule.personal_data_used
+            return DialogueOut(
+                reply_text=rule.reply_text,
+                route=rule.route,
+                needs_clarification=rule.needs_clarification,
+                client_action=rule.client_action,
+            )
+
+        return await self._s1_then_s2(body, actor, trace)
+
+    async def _safety_outcome(
+        self,
+        body: DialogueIn,
+        actor: AuthContext,
+        trace: TraceRecord,
+        verdict: SafetyVerdict,
+    ) -> DialogueOut:
+        trace.stage = "safety"
+        trace.route = "handoff"
+        trace.rule_id = verdict.rule_id
+        trace.ux_code = verdict.ux_code
+        trace.personal_data_used = verdict.personal_data_used
+        if verdict.work_order_kind is None:
+            return DialogueOut(
+                reply_text=verdict.reply_text, route="handoff", needs_clarification=False
+            )
+
+        trace.tool_calls = ["care.work_order.create"]
+        request = WorkOrderRequest(
+            kind=verdict.work_order_kind, source_event_id=body.turn_id, detail=body.text
+        )
+        try:
+            await self._work_orders.create(request, actor)
+        except ToolError:
+            trace.ux_code = "UX-08"
+            return DialogueOut(reply_text=UX_08, route="handoff", needs_clarification=False)
+        trace.work_order_created = True
+        trace.ux_code = "UX-09"
+        return DialogueOut(
+            reply_text=verdict.reply_text, route="handoff", needs_clarification=False
+        )
+
+    async def _s1_then_s2(
+        self, body: DialogueIn, actor: AuthContext, trace: TraceRecord
+    ) -> DialogueOut:
+        decision: Decision | None = None
+        s1_status: S1Status = "ok"
+        try:
+            decision = self._classifier.classify(body.text)
+        except SystemOneTimeout:
+            s1_status = "timeout"
+        except SystemOneUnavailable:
+            s1_status = "unavailable"
+        except Exception:
+            s1_status = "unavailable"
+        trace.s1_status = s1_status
+
+        if decision is not None:
+            trace.s1_intent = decision.intent.value
+            trace.s1_confidence = decision.confidence
+            trace.model_version = decision.model_version
+            if decision.is_sensitive:
+                return await self._s1_sensitive(body, actor, trace)
+            if actor.identity_mode == "generic" and decision.intent in {
+                Intent.MEDICATION,
+                Intent.HEALTH,
+            }:
+                trace.stage = "safety"
+                trace.route = "handoff"
+                trace.rule_id = "safety.identity"
+                trace.ux_code = "UX-03"
+                return DialogueOut(
+                    reply_text=IDENTITY_REPLY, route="handoff", needs_clarification=False
+                )
+
+        trace.stage = "s2"
+        trace.route = "fallback"
+        trace.escalated_to_s2 = True
+        trace.s2_called = True
+        try:
+            reply = await self._s2.respond(body.text, actor)
+        except Exception:
+            reply = None
+        if reply:
+            trace.route = "agent"
+            trace.ux_code = None
+            return DialogueOut(reply_text=reply, route="agent", needs_clarification=False)
+        trace.ux_code = "UX-04"
+        return DialogueOut(reply_text=UX_04, route="fallback", needs_clarification=False)
+
+    async def _s1_sensitive(
+        self, body: DialogueIn, actor: AuthContext, trace: TraceRecord
+    ) -> DialogueOut:
+        trace.stage = "safety"
+        trace.route = "handoff"
+        trace.rule_id = "safety.s1_sensitive"
+        trace.tool_calls = ["care.work_order.create"]
+        request = WorkOrderRequest(
+            kind="sensitive_event", source_event_id=body.turn_id, detail=body.text
+        )
+        try:
+            await self._work_orders.create(request, actor)
+        except ToolError:
+            trace.ux_code = "UX-08"
+            return DialogueOut(reply_text=UX_08, route="handoff", needs_clarification=False)
+        trace.work_order_created = True
+        trace.ux_code = "UX-09"
+        return DialogueOut(reply_text=SYMPTOM_REPLY, route="handoff", needs_clarification=False)
