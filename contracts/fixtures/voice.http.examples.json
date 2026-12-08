@@ -1,0 +1,67 @@
+{
+  "rtc_offer_success": {
+    "preconditions": {"auth": "device", "domain_port": "fake"},
+    "request": {
+      "type": "offer",
+      "sdp": "<aiortc 生成的 offer SDP>",
+      "session_id": "sess_demo_01"
+    },
+    "response": {
+      "data": {
+        "session_id": "sess_demo_01",
+        "sdp": "<语音服务返回的 answer SDP>",
+        "type": "answer"
+      },
+      "error": null,
+      "trace_id": "trace_voice_01"
+    }
+  },
+  "rtc_offer_unauthenticated": {
+    "preconditions": {"auth": "none"},
+    "request": {
+      "type": "offer",
+      "sdp": "<aiortc 生成的 offer SDP>",
+      "session_id": "sess_demo_01"
+    },
+    "status": 401,
+    "response": {
+      "data": null,
+      "error": {"code": "UNAUTHENTICATED", "message": "请先登录。"},
+      "trace_id": "trace_voice_02"
+    }
+  },
+  "audio_upload_invalid_mime": {
+    "preconditions": {"auth": "device", "domain_port": "fake"},
+    "request": {
+      "multipart": {
+        "file": "<text/plain 文件>",
+        "turn_id": "turn_demo_01",
+        "request_id": "req_demo_01",
+        "thread_id": "thread_demo_01"
+      }
+    },
+    "status": 422,
+    "response": {
+      "data": null,
+      "error": {"code": "VALIDATION_ERROR", "message": "音频格式必须为 WAV 或 PCM。"},
+      "trace_id": "trace_voice_03"
+    }
+  },
+  "audio_upload_no_provider": {
+    "preconditions": {"auth": "device", "domain_port": "absent"},
+    "request": {
+      "multipart": {
+        "file": "<合法 WAV 二进制>",
+        "turn_id": "turn_demo_01",
+        "request_id": "req_demo_01",
+        "thread_id": "thread_demo_01"
+      }
+    },
+    "status": 503,
+    "response": {
+      "data": null,
+      "error": {"code": "DEPENDENCY_UNAVAILABLE", "message": "该功能的服务尚未接入。"},
+      "trace_id": "trace_voice_04"
+    }
+  }
+}
