@@ -58,6 +58,10 @@ class Room(Base):
     room_no: Mapped[str | None] = mapped_column(String(32), nullable=True, index=True)
     building_id: Mapped[str | None] = mapped_column(String(64), nullable=True)
     room_label: Mapped[str | None] = mapped_column(String(128), nullable=True)
+    # ★ 0007 补列：契约 Room DTO 带 status 而 0003 漏加；存量行默认 active
+    status: Mapped[str] = mapped_column(
+        String(20), nullable=False, server_default="active", default="active"
+    )
     version: Mapped[int] = mapped_column(Integer, nullable=False, server_default="1", default=1)
 
 
