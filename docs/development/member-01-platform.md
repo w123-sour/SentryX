@@ -420,9 +420,9 @@
 
 | Day04–Day07 原计划 | 当前状态 | 阻塞原因 / 下一步 |
 | --- | --- | --- |
-| **SpeechPort 装配**（Day04 第 ④ 条） | `create_app()` 未注入 `SpeechPort`，`domain_ports` 只有 platform/care/services/dialogue 四个 | **等成员 4** 提供语音服务的 HTTP 端口签名 + 健康检查端点后装配；AGENTS.md 硬规则 1 已写明 companion 进程内不得启动 FunASR，必须通过独立服务调用 |
-| **三段启动**（Day04） | `dev.ps1` 只起 companion + db；`docker-compose.yml` 只有 db + redis | 与 SpeechPort 装配绑定；FunASR 容器 → 课堂语音进程 → companion，逐段轮询 `/health` 与端口 |
-| **SECURITY.md**（Day09） | **不存在** | 需单独开 PR；内容：威胁模型、降级矩阵、保留规则（72 小时删原始音频）、人工确认点（工单升级、审批越权） |
+| **SpeechPort 装配**（Day04 第 ④ 条） | ✅ **已装配**：`main.py` L710-742 注入式，`SPEECH_INTERNAL_TOKEN` 非空即自动挂 `VoiceDomainPort` + `SignalingPort` + domain_ports["voice"]；空则 `_speech=None`、`signaling_port=None`，fail-closed | 无阻塞；config.py 已读全字段；成员 4 的信令服务用 Bearer `internal_token` 校验，companion 侧 token 自动从 `.env` 读 |
+| **三段启动**（Day04） | ✅ **已落地**：`scripts/dev.ps1` 段② 启动自建信令（voice_signaling_service.py，成员 4 Day03 交付），段① L3 门禁通过后段② 起 8765 并轮询端口就绪 30s，段③ Alembic 迁移后起 companion | 无阻塞；`docker-compose.yml` 已加 `voice-signaling` 服务（depends_on funasr healthy，映射 8765）；一键 `.\scripts\dev.ps1` 即可起全链 |
+| **SECURITY.md**（Day09） | 本地 untracked 有草稿，需单独 PR | 内容覆盖威胁模型、三道隔离、三条硬规则、未闭合项，可直接提 PR 入库 |
 | **真库 CAS / 换绑 / 撤销边界（E12/E13/E14/E20/E25）** | `store.py` 有 CAS 事务，但撤销绑定后语音侧会话关闭（E13 语音半边）**未实现** | 撤销换绑 → companion 通知语音服务 `DELETE /rtc/session/{id}`；失败进重试队列；与成员 4 联调 |
 | **迁移回滚演练（Day09）** | 已做 `0006↔0007` 回退升级取证；`0004` 四列 NULL 计数非零不可真降 | 列入 Day09 演练清单；记录现状即可，不回改已应用的迁移 |
 | **coverage 门禁升到 70%（Day10）** | CI 未挂 coverage 阈值 | 列入 Day10 |
@@ -436,22 +436,31 @@
 | **care**（工单、审批、健康采集） | 🔶 MockPort | `_MockCarePort` 提供 seed 数据 + 对齐 `care/api.py` Contract schema，前后端能跑，但数据不落库；成员 3 接真库时替换 |
 | **services**（SupportGateway、日报） | 🔶 骨架 | `SupportGateway` 事件分发 + 内存仓储；成员 5 接 |
 | **dialogue** | 🔶 Mock + 冻结断言 | Day01 样例冻结；成员 2 接 |
-| **voice** | ❌ 未接 | 只有 SignalingPort 占位；成员 4 落地语音服务后成员 1 装配 SpeechPort |
+| **voice** | ✅ **已接**（条件） | `SPEECH_INTERNAL_TOKEN` 非空 → main.py 自动挂 voice 域 + SignalingPort；直连信令 → FunASR 全链路验收 PASS（`verify_voice_chain_real.py`）。空 token 则 fail-closed，全部 `/rtc/*` 503、WS close 1013 |
 
-### 13.4 启动方式（dev.ps1 当前能力）
+### 13.4 启动方式
+
+**一键全链（推荐）：**
 
 ```powershell
-# 前置：compose 起 db + redis
-docker compose up -d db redis
+# 前置：docker compose 起 db + redis + FunASR
+docker compose up -d db redis funasr
 
-# 种子入库（幂等）
-uv run python scripts/seed_teaching.py
-
-# 起 companion（reload 模式）
-uv run uvicorn companion.main:app --host 127.0.0.1 --port 8000 --reload
+# 一键启动：FunASR L3 → 自建信令 8765 → Alembic 迁移 → companion
+.\scripts\dev.ps1
 ```
 
-> ⚠️ 当前 dev.ps1 **不**包含 FunASR / 语音进程 / 三段启动。语音链路全接好之前，所有身份识别走 `identity_mode=generic`（通用模式，`elder_id` 为空）。
+**docker-compose 方式（可选，voice-signaling 已合入 Compose）：**
+
+```powershell
+# 起 voice-signaling 容器
+docker compose up -d voice-signaling
+
+# 验证
+uv run python scripts/verify_voice_signaling_service.py --url ws://127.0.0.1:8765
+```
+
+> ⚠️ `.env.example` 已写好语音默认值（`SPEECH_SIGNALING_URL=ws://127.0.0.1:8765`、`SPEECH_INTERNAL_TOKEN=dev-token`），队友 clone 后**只需改 SECRET_KEY**。如果手动把 token 改空，voice 域 fail-closed，全部 `/rtc/*` 503、WS close 1013（应用其他功能不受影响）。
 
 ### 13.5 固定种子账号
 
