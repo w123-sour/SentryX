@@ -9,7 +9,7 @@
 | FunASR 镜像 | `funasr-runtime-sdk-online-cpu-0.1.13` | 课堂离线包 `docker_images/funasr.tar` | `sha256:2a54c20f6b9e2fd253b24abd5c083545751485bcc26e038ed12eab3380c86d51`（本机导入后复核一致） | FunASR 开源许可 | 本机已导入，容器 healthy；L3 PASS 6142 ms | 成员 4 |
 | Edge-TTS | 云端服务 | 课堂工程默认 | 不适用 | 回复文本出网，需登记范围 | 待确认 | 成员 4 |
 | CAMPPlus ONNX | `3dspeaker_speech_campplus_sv_zh-cn_16k-common.onnx`（28,281,138 字节） | 课堂工程本地缓存 | `f682b514c05d947ee3fa91cd6ec6c5c7543479a128373fa29b1faedccd21fd11` | 仅课程评估使用 | 已本机 `Get-FileHash` 复核 | 成员 4 |
-| Python 运行时 | 3.13（具体补丁号待 Day02 起进程时记录） | 课堂工程独立环境 | 不适用 | 与 companion 3.12 隔离 | 已确认，补丁号待填 | 成员 4 |
+| Python 运行时 | **3.12.8**（本仓库 `pyproject.toml` 锁定） | 项目规定 | 不适用 | 课堂 asr 的 3.13 仅作参考，不由我们执行 | 已确认 | 成员 4 |
 | 音频参数 | 16 kHz / 单声道 / PCM16 | 冻结契约 | 不适用 | 不适用 | 已冻结 | 成员 4 |
 | 就绪探针音频 | `scripts/fixtures/probe_l3_zh_16k.wav`（177572 字节） | 课堂 `examples/asr_example_zh.wav` | `a1bd32dc78493c123f9625a66deee562aed2895f53fbc39f2cca3be7e6f4f20f` | 达摩院公开示例音频 | 已入库；本机 L3 PASS（6142 ms） | 成员 4 |
 | ten-vad ONNX | `ten-vad.onnx`（332,211 字节；`ten-vad.int8.onnx` 为未使用残留，不录入） | 课堂工程本地缓存 | `718cb7eef47e3cf5ddbe7e967a7503f46b8b469c0706872f494dfa921b486206` | 仅课程评估使用 | 已本机 `Get-FileHash` 复核 | 成员 4 |

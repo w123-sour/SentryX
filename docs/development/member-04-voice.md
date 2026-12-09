@@ -41,7 +41,7 @@
 
 Windows 启动基线：进入 `D:\Sentry颐养`，`uv sync --extra dev --locked`，`uv run uvicorn companion.main:app --reload --host 127.0.0.1`。运行 `uv run --extra dev python scripts/export_contracts.py --check`、`uv run --extra dev pytest --cov=companion --cov-fail-under=50`、Ruff 和 mypy。G1–G4 覆盖率 50%，G5 70%；真实库、设备和性能数据另取证。
 
-**两套环境并存（v3 新增）**：companion 用 Python 3.12，课堂工程用 3.13，二者不共用 venv。启动顺序写进 README 与 `scripts/dev.ps1`：先起 FunASR 容器 → 再起课堂语音进程 → 最后起 companion。
+**运行口径（2026-12-09 修订）**：本仓库自研实现统一 Python 3.12.8（`pyproject.toml` 锁 `>=3.12.8,<3.13`），测试、探针、服务全部在 3.12.8 下运行；课堂 `asr` 工程只作参考，不由我们执行其 Python 3.13 进程。我们负责的启动顺序：FunASR 容器（成员 1 的 Compose）→ companion（3.12.8）。信令上游若需要，由成员 1 在部署阶段提供，或在后续计划中按 3.12.8 自建。
 
 ---
 
@@ -234,21 +234,14 @@ Authorization: Bearer <SPEECH_INTERNAL_TOKEN>
 | 段 | 启动方式 | 归谁 |
 | --- | --- | --- |
 | ① FunASR 容器 | `docker compose`，compose 里加一个 funasr 服务 | 成员 1 的 `docker-compose.yml` |
-| ② 课堂语音进程 | **Windows 宿主进程，compose 起不了**，由 `scripts/dev.ps1` 拉起 | 成员 1 的 `dev.ps1` |
+| ② 信令/语音上游 | 外部服务，不由本仓库启动（课堂 3.13 进程仅作参考） | 成员 1 在部署阶段提供，或另行立项 |
 | ③ companion | `uv run uvicorn companion.main:app --reload` | 成员 1 |
 
-课堂语音进程按《康伴语音能力接入教学指南》第二课启动，**是两个常驻进程**：
+信令/语音上游不归本仓库启动：课堂 `asr` 工程（Python 3.13）仅作协议参考，不进入我们的 `dev.ps1`。
+`dev.ps1` 只负责 FunASR 容器（成员 1 的 Compose）与 companion（3.12.8）。若部署阶段需要 8765，
+由成员 1 提供外部服务并在 README 记录地址、执行人与时间；需要自建时另立计划并锁定 3.12.8。
 
-```powershell
-cd asr
-uv sync
-uv run signaling      # 终端 1：信令服务
-uv run voice-agent    # 终端 2：数字人 agent
-```
-
-`dev.ps1` 要为这两个进程各起一个后台任务，并分别做 L3 探测。教学指南 FAQ Q7 记录 Windows 下 `uv run voice-web` 会报错，说明浏览器网关与服务进程入口是分开的；若实际可用的启动入口与上面两条不同，Day02 按实测校正后回填本节。
-
-`SPEECH_BASE_URL`、`SPEECH_SIGNALING_URL`、`SPEECH_HEALTH_PATH` 三项的端口与路径**一律以 Day02 实测值填入**，不从文档推断。
+`SPEECH_SIGNALING_URL` 的端口与路径以实际提供方为准，不从文档推断。
 
 ### 5.5 媒体端点归属与 P95 切段（回答成员 1 第 3 问）
 

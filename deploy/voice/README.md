@@ -1,32 +1,35 @@
 # 语音服务（FunASR 2pass）
 
 本目录只放配置样例、模型清单与故障排查说明，不含 Compose 服务定义（由成员 1 独占）。
-Gate 0 直接使用课堂工程 `asr/compose.yaml`；companion 只连课堂信令 `SPEECH_SIGNALING_URL`，
-`SPEECH_ASR_URL` 仅给 `scripts/voice_l3_probe.py` 做 L3 探针。不在此目录放业务代码。
+自研实现统一 Python 3.12.8；课堂 `asr` 工程仅作参考，不由我们执行。
+companion 只连 `SPEECH_SIGNALING_URL`；`SPEECH_ASR_URL` 仅给 `scripts/voice_l3_probe.py` 做 L3 探针。
+不在此目录放业务代码。
 
 ## 1. 准备模型
 
-模型不入库。默认从课堂工程复制：
+模型不入库，从课程提供的模型资源目录复制一次：
 
 ```powershell
+$env:FUNASR_MODELS_SRC='<课程模型资源目录>'
 New-Item -ItemType Directory -Force deploy\voice\models | Out-Null
-Copy-Item 'D:\2605\14.项目实战\kangban\asr\funasr-runtime-resources\models\*' deploy\voice\models -Recurse
+Copy-Item "$env:FUNASR_MODELS_SRC\*" deploy\voice\models -Recurse
 ```
 
-模型也可留在课堂工程，启动时用绝对路径：
+模型也可留在原目录，启动时用绝对路径：
 
 ```powershell
-$env:FUNASR_MODELS_DIR='D:\2605\14.项目实战\kangban\asr\funasr-runtime-resources\models'
+$env:FUNASR_MODELS_DIR='<课程模型资源目录>'
 ```
 
-## 2. 启动（Gate 0：课堂 compose）
+## 2. 启动
 
 Compose 服务定义与启动编排归成员 1；本目录 overlay 只是
 `docs/proposals/voice-deploy-proposal.md` 里的提案，不参与启动。
+成员 1 的 Compose 合入后，在仓库根目录启动 FunASR 服务：
 
 ```powershell
-docker compose -f 'D:\2605\14.项目实战\kangban\asr\compose.yaml' up -d --wait
-docker compose -f 'D:\2605\14.项目实战\kangban\asr\compose.yaml' ps
+docker compose up -d --wait
+docker compose ps
 ```
 
 ## 3. 验证
