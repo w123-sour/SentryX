@@ -568,6 +568,10 @@ def create_app(
     signaling_origins: tuple[str, ...] = (),
     web_dist: Path | None = None,
     pad_dist: Path | None = None,
+    # /stream 公开端点配置；None 时跳过注册（纯测试场景）
+    stream_jwt_secret: str | None = None,
+    stream_jwt_ttl_seconds: int = 600,
+    jwt_algorithm: str = "HS256",
 ) -> FastAPI:
     app = FastAPI(title="SentryX_颐养", version="1.0.0", lifespan=lifespan)
     app.state.authorizer = authorizer
@@ -584,6 +588,54 @@ def create_app(
         services_router,
     ):
         app.include_router(router)
+
+    # ── 公开流式端点 GET /stream/{media_id}?token={jwt} ──
+    # 钉板：必须在 mount("/", StaticFiles) 之前注册，否则被根挂载遮蔽
+    if stream_jwt_secret is not None:
+
+        @app.get("/stream/{media_id}")
+        async def stream_media(
+            media_id: str,
+            token: str,
+            request: Request,
+        ) -> Response:
+            payload = verify_stream_token(
+                token,
+                stream_jwt_secret=stream_jwt_secret,
+                stream_jwt_ttl_seconds=stream_jwt_ttl_seconds,
+                jwt_algorithm=jwt_algorithm,
+            )
+
+            if payload["media_id"] != media_id:
+                raise HTTPException(403, "TOKEN_MEDIA_MISMATCH")
+
+            services_port = request.app.state.domain_ports.get("services")
+            if services_port is None:
+                raise HTTPException(503, "SERVICES_UNAVAILABLE")
+
+            playable = await services_port.execute(
+                "check_playable",
+                AuthContext(
+                    actor_id="stream-anon",
+                    role="operator",
+                    identity_mode="generic",
+                ),
+                {"media_id": media_id},
+            )
+
+            if playable is None:
+                raise HTTPException(404, "MEDIA_NOT_FOUND")
+            if playable.get("status") != "published":
+                raise HTTPException(403, "MEDIA_NOT_PUBLISHED")
+            if not playable.get("license_ref"):
+                raise HTTPException(403, "LICENSE_MISSING")
+
+            return Response(
+                content=b"",
+                media_type=playable.get("content_type", "video/mp4"),
+                headers={"X-Stream-Media": media_id, "Cache-Control": "no-store"},
+            )
+
     if pad_dist is not None:
         app.mount("/pad", StaticFiles(directory=pad_dist, html=True), name="pad")
     if web_dist is not None:
@@ -612,59 +664,10 @@ app = create_app(
     },
     web_dist=web_build if web_build.is_dir() else None,
     pad_dist=pad_build if pad_build.is_dir() else None,
+    stream_jwt_secret=_settings.stream_jwt_secret,
+    stream_jwt_ttl_seconds=_settings.stream_jwt_ttl_seconds,
+    jwt_algorithm=_settings.jwt_algorithm,
 )
-
-
-# ── 公开流式端点 GET /stream/{media_id}?token={jwt} ──────────────────────
-# 成员 5 钉板 a/b/d/e：
-#   a. 路径不跟 services 域 /api/v1/media/{id}/playback 撞车
-#   b. token 只证身份不授内容权——每次请求重查 check_playable
-#   d. JWT 自签发/自校验，不依赖 services 域
-#   e. 素材可读直调 DomainPort.execute("check_playable")
-# 注意：此端点不走 Bearer 鉴权，用 query param JWT；content_type 由 services 域决定
-
-
-@app.get("/stream/{media_id}")
-async def stream_media(
-    media_id: str,
-    token: str,  # query param，成员 5 钉板 a
-    request: Request,
-) -> Response:
-    # 1. 校验短寿命 JWT（成员 5 钉板 d）
-    payload = verify_stream_token(token, _settings)
-
-    # 2. token 绑定的 media_id 必须匹配路径（防 token 重用/偷梁换柱）
-    if payload["media_id"] != media_id:
-        raise HTTPException(403, "TOKEN_MEDIA_MISMATCH")
-
-    # 3. 重查素材可播状态 + 授权有效性（成员 5 钉板 b）
-    services_port = request.app.state.domain_ports.get("services")
-    if services_port is None:
-        raise HTTPException(503, "SERVICES_UNAVAILABLE")
-
-    playable = await services_port.execute(
-        "check_playable",
-        AuthContext(actor_id="stream-anon", role="device", identity_mode="generic"),
-        {"media_id": media_id},
-    )
-
-    if playable is None:
-        raise HTTPException(404, "MEDIA_NOT_FOUND")
-    if playable.get("status") != "published":
-        raise HTTPException(403, "MEDIA_NOT_PUBLISHED")
-    if not playable.get("license_ref"):
-        raise HTTPException(403, "LICENSE_MISSING")
-
-    # 4. 返回二进制流（当前 Mock 环境返回空流，真实实现从 asset_ref 读文件）
-    # 成员 5 钉板 e：此端点是 <video src> 场景，跟 services 域 get_playback?format=audio 并存不接管
-    return Response(
-        content=b"",
-        media_type=playable.get("content_type", "video/mp4"),
-        headers={
-            "X-Stream-Media": media_id,
-            "Cache-Control": "no-store",
-        },
-    )
 
 
 def run() -> None:
