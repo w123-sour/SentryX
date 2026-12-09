@@ -228,6 +228,38 @@ html, body {
 }
 .ent-btn.primary { background: var(--warm-salmon); color: white; }
 
+/* ========== S1 路由标记（快决策结果展示） ========== */
+.route-tag {
+    align-self: flex-start; margin: -6px 0 2px 8px;
+    font-size: 15px; padding: 3px 12px; border-radius: 999px;
+    background: var(--warm-bg); color: var(--warm-muted);
+    border: 1px solid var(--warm-pink);
+}
+.route-tag.route-clear { background: var(--warm-green); color: white; border-color: var(--warm-green); }
+.route-tag.route-clarify { background: var(--warm-yellow); color: var(--warm-text); border-color: var(--warm-yellow); }
+.route-tag.route-handoff { background: var(--warm-red); color: white; border-color: var(--warm-red); }
+
+/* ========== 语音链路状态条 ========== */
+.speech-banner {
+    flex-shrink: 0; margin: 0 24px 8px; padding: 10px 20px;
+    border-radius: var(--radius-lg); font-size: 18px; text-align: center;
+    background: var(--warm-card); color: var(--warm-muted);
+    box-shadow: var(--shadow-soft);
+}
+.speech-banner.speech-active { background: var(--warm-green); color: white; }
+.speech-banner.speech-error { background: var(--warm-red); color: white; }
+.talk-btn.voice-on {
+    background: linear-gradient(135deg, var(--warm-green), #6f9f7d);
+}
+
+/* ========== 媒体播放状态 ========== */
+.ent-status {
+    position: absolute; inset: 0; display: flex; align-items: center; justify-content: center;
+    background: rgba(253, 246, 240, 0.9); color: var(--warm-muted);
+    font-size: 22px; border-radius: var(--radius-lg); padding: 20px; text-align: center;
+}
+.ent-media { position: relative; }
+
 /* 🔧开发中 标记 */
 .dev-badge {
     position: fixed; top: 12px; right: 12px; z-index: 999;

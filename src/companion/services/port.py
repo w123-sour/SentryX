@@ -9,7 +9,14 @@ from companion.config import Settings
 from companion.contracts.ports import AuthContext
 from companion.platform.http import ContractError
 from companion.platform.stream import issue_stream_token
-from companion.services.api import MediaList, MediaProgress, OutputFormat, PlaybackGrant
+from companion.services.api import (
+    MediaList,
+    MediaProgress,
+    OutputFormat,
+    PlaybackGrant,
+    ReportFilters,
+)
+from companion.services.report import ReportService
 from companion.services.repos import MediaRepo, ProgressRecord, ProgressRepo
 
 
@@ -21,10 +28,12 @@ class ServicesPort:
         repo: MediaRepo,
         progress: ProgressRepo | None = None,
         settings: Settings | None = None,
+        reports: ReportService | None = None,
     ) -> None:
         self._repo = repo
         self._progress = progress if progress is not None else ProgressRepo()
         self._settings = settings if settings is not None else Settings()
+        self._reports = reports
 
     async def execute(
         self, operation: str, actor: AuthContext, arguments: dict[str, object]
@@ -42,8 +51,20 @@ class ServicesPort:
                 media_id = arguments["media_id"]
                 assert isinstance(media_id, str)
                 return self._repo.check_playable(media_id)
+            case "get_daily_report":
+                return await self._get_daily_report(arguments)
             case _:
                 raise ContractError(503, "DEPENDENCY_UNAVAILABLE", "该功能的服务尚未接入。")
+
+    async def _get_daily_report(self, arguments: dict[str, object]) -> object:
+        filters = arguments["filters"]
+        assert isinstance(filters, ReportFilters)
+        if filters.format == "audio":
+            # Day05 落地 audio 分支（Edge-TTS + 降级）；本日只交文字日报
+            raise ContractError(503, "DEPENDENCY_UNAVAILABLE", "日报语音合成尚未接入。")
+        if self._reports is None:
+            raise ContractError(503, "DEPENDENCY_UNAVAILABLE", "该功能的服务尚未接入。")
+        return await self._reports.get_report(filters.elder_id, filters.business_date)
 
     def _get_playback(
         self, actor: AuthContext, arguments: dict[str, object]
