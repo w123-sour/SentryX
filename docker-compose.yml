@@ -32,6 +32,72 @@ services:
       timeout: 3s
       retries: 30
 
+  # 段① FunASR：路线 A 镜像（ASR 模型已烤进只读层 /workspace/models），运行时无模型挂载。
+  # 10096 若已被课堂 FunASR 占用，dev.ps1 会复用现成容器、不拉起本服务。
+  funasr:
+    image: sentryx-funasr:0.1.13-routeA
+    container_name: sentryx-funasr
+    platform: linux/amd64
+    privileged: true
+    init: true
+    restart: unless-stopped
+    ports:
+      - "${FUNASR_PORT:-10096}:10095"
+    working_dir: /workspace/FunASR/runtime/websocket/build/bin
+    entrypoint: ["/workspace/FunASR/runtime/websocket/build/bin/funasr-wss-server-2pass"]
+    command:
+      - --download-model-dir
+      - /workspace/models
+      - --vad-dir
+      - damo/speech_fsmn_vad_zh-cn-16k-common-onnx
+      - --model-dir
+      - damo/speech_paraformer-large-vad-punc_asr_nat-zh-cn-16k-common-vocab8404-onnx
+      - --online-model-dir
+      - damo/speech_paraformer-large_asr_nat-zh-cn-16k-common-vocab8404-online-onnx
+      - --punc-dir
+      - damo/punc_ct-transformer_zh-cn-common-vad_realtime-vocab272727-onnx
+      - --lm-dir
+      - damo/speech_ngram_lm_zh-cn-ai-wesp-fst
+      - --itn-dir
+      - thuduj12/fst_itn_zh
+      - --hotword
+      - /workspace/models/hotwords.txt
+      - --port
+      - "10095"
+      - --decoder-thread-num
+      - "${FUNASR_DECODER_THREADS:-4}"
+      - --model-thread-num
+      - "1"
+      - --io-thread-num
+      - "1"
+      - --certfile
+      - /workspace/FunASR/runtime/ssl_key/server.crt
+      - --keyfile
+      - /workspace/FunASR/runtime/ssl_key/server.key
+    healthcheck:
+      test:
+        - CMD
+        - python3
+        - -c
+        - >-
+          import socket, ssl;
+          c = ssl.SSLContext(ssl.PROTOCOL_TLS_CLIENT);
+          c.check_hostname = False;
+          c.verify_mode = ssl.CERT_NONE;
+          s = socket.create_connection(('127.0.0.1', 10095), timeout=5);
+          t = c.wrap_socket(s, server_hostname='localhost');
+          t.close()
+      start_period: 600s
+      interval: 15s
+      timeout: 8s
+      retries: 5
+    stop_grace_period: 30s
+    logging:
+      driver: json-file
+      options:
+        max-size: "20m"
+        max-file: "3"
+
 volumes:
   companion_pgdata:
   companion_redisdata:
