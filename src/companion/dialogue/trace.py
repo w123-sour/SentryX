@@ -25,6 +25,10 @@ class TraceRecord(Contract):
     s1_status: S1Status = "ok"
     s1_intent: str | None = None
     s1_confidence: Score | None = None
+    s1_elapsed_ms: float = 0.0
+    s1_needs_escalation: bool = False
+    s1_needs_clarification: bool = False
+    clarify_reason: str | None = None
     escalated_to_s2: bool = False
     s2_called: bool = False
     tool_calls: list[str] = Field(default_factory=list)

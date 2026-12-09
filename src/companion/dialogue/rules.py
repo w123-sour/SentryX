@@ -19,6 +19,7 @@ from companion.dialogue.tools import (
     WorkOrderRequest,
     WorkOrderTool,
 )
+from companion.system_one.base import Intent
 
 WEATHER_KEYWORDS: tuple[str, ...] = ("天气", "下雨", "气温", "冷不冷", "热不热")
 MEDIA_KEYWORDS: tuple[str, ...] = (
@@ -81,6 +82,19 @@ class RuleEngine:
             return await self._media_rule(normalized)
         if any(keyword in normalized for keyword in HELP_KEYWORDS):
             return await self._help_rule(normalized, actor, turn_id)
+        return None
+
+    async def direct_by_intent(
+        self, intent: Intent, text: str, actor: AuthContext, turn_id: str
+    ) -> RuleOutcome | None:
+        """Reuse deterministic tool handlers for high-confidence S1 intents."""
+
+        if intent is Intent.WEATHER:
+            return await self._weather_rule(actor)
+        if intent is Intent.MEDICATION and actor.elder_id is not None:
+            return await self._medication_rule(actor)
+        if intent in {Intent.OPERA, Intent.MOVIE}:
+            return await self._media_rule(text.strip())
         return None
 
     async def _weather_rule(self, actor: AuthContext) -> RuleOutcome:

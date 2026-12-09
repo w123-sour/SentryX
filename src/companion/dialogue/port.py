@@ -9,13 +9,14 @@ from uuid import uuid4
 from companion.contracts.ports import AuthContext
 from companion.dialogue.api import DialogueIn, DialogueOut
 from companion.dialogue.rules import UX_04, UX_08, RuleEngine
-from companion.dialogue.s1 import SystemOneTimeout, SystemOneUnavailable
+from companion.dialogue.s1 import S1Decision
+from companion.dialogue.s1_adapter import SystemOneAdapter
 from companion.dialogue.s2 import S2Responder
 from companion.dialogue.safety import IDENTITY_REPLY, SYMPTOM_REPLY, SafetyGate, SafetyVerdict
 from companion.dialogue.tools import ToolError, WorkOrderRequest, WorkOrderTool
-from companion.dialogue.trace import S1Status, TraceRecord, TraceSink
+from companion.dialogue.trace import TraceRecord, TraceSink
 from companion.platform.http import ContractError
-from companion.system_one.base import Decision, Intent, SystemOneClassifier
+from companion.system_one.base import Intent, SystemOneClassifier
 
 
 class ThreadRegistry:
@@ -49,7 +50,8 @@ class DialoguePort:
     def __init__(
         self,
         *,
-        classifier: SystemOneClassifier,
+        classifier: SystemOneClassifier | None = None,
+        s1: SystemOneAdapter | None = None,
         safety: SafetyGate,
         rules: RuleEngine,
         s2: S2Responder,
@@ -57,7 +59,9 @@ class DialoguePort:
         work_orders: WorkOrderTool,
         threads: ThreadRegistry | None = None,
     ) -> None:
-        self._classifier = classifier
+        if s1 is None and classifier is None:
+            raise ValueError("必须提供 classifier 或 s1")
+        self._s1 = s1 or SystemOneAdapter(classifier)  # type: ignore[arg-type]
         self._safety = safety
         self._rules = rules
         self._s2 = s2
@@ -161,22 +165,19 @@ class DialoguePort:
     async def _s1_then_s2(
         self, body: DialogueIn, actor: AuthContext, trace: TraceRecord
     ) -> DialogueOut:
-        decision: Decision | None = None
-        s1_status: S1Status = "ok"
-        try:
-            decision = self._classifier.classify(body.text)
-        except SystemOneTimeout:
-            s1_status = "timeout"
-        except SystemOneUnavailable:
-            s1_status = "unavailable"
-        except Exception:
-            s1_status = "unavailable"
-        trace.s1_status = s1_status
+        decision = await self._s1.classify(body.text, actor)
+        trace.s1_status = decision.status
+        trace.s1_elapsed_ms = decision.elapsed_ms
+        trace.s1_needs_escalation = decision.needs_escalation
+        trace.s1_needs_clarification = decision.needs_clarification
+        trace.model_version = decision.model_version
 
-        if decision is not None:
+        if decision.status == "ok":
+            assert decision.intent is not None
+            assert decision.confidence is not None
             trace.s1_intent = decision.intent.value
             trace.s1_confidence = decision.confidence
-            trace.model_version = decision.model_version
+
             if decision.is_sensitive:
                 return await self._s1_sensitive(body, actor, trace)
             if actor.identity_mode == "generic" and decision.intent in {
@@ -190,7 +191,72 @@ class DialoguePort:
                 return DialogueOut(
                     reply_text=IDENTITY_REPLY, route="handoff", needs_clarification=False
                 )
+            if decision.needs_clarification:
+                return self._s1_clarify(decision.intent, trace)
+            if not decision.needs_escalation and self._is_direct_intent(decision.intent):
+                return await self._s1_direct(body, actor, trace, decision)
 
+        return await self._s2_outcome(body, actor, trace)
+
+    async def _s1_direct(
+        self,
+        body: DialogueIn,
+        actor: AuthContext,
+        trace: TraceRecord,
+        decision: S1Decision,
+    ) -> DialogueOut:
+        assert decision.intent is not None
+        rule = await self._rules.direct_by_intent(decision.intent, body.text, actor, body.turn_id)
+        if rule is None:
+            return await self._s2_outcome(body, actor, trace)
+
+        if rule.route == "clarify":
+            trace.stage = "clarify"
+            trace.route = "clarify"
+            trace.rule_id = rule.rule_id
+            trace.clarify_reason = "media.missing_genre"
+            return DialogueOut(
+                reply_text=rule.reply_text,
+                route="clarify",
+                needs_clarification=True,
+            )
+
+        trace.stage = "s1"
+        trace.route = rule.route
+        trace.rule_id = rule.rule_id
+        trace.tool_calls = list(rule.tool_calls)
+        trace.work_order_created = rule.work_order_created
+        trace.ux_code = rule.ux_code
+        trace.personal_data_used = rule.personal_data_used
+        return DialogueOut(
+            reply_text=rule.reply_text,
+            route=rule.route,
+            needs_clarification=rule.needs_clarification,
+            client_action=rule.client_action,
+        )
+
+    def _s1_clarify(self, intent: Intent, trace: TraceRecord) -> DialogueOut:
+        trace.stage = "clarify"
+        trace.route = "clarify"
+        trace.clarify_reason = "s1.needs_clarification"
+        if intent in {Intent.OPERA, Intent.MOVIE}:
+            reply = "您想听什么剧种，或者想看什么电影？"
+        else:
+            reply = "您能说得再具体一点吗？"
+        return DialogueOut(reply_text=reply, route="clarify", needs_clarification=True)
+
+    @staticmethod
+    def _is_direct_intent(intent: Intent) -> bool:
+        return intent in {
+            Intent.WEATHER,
+            Intent.OPERA,
+            Intent.MOVIE,
+            Intent.MEDICATION,
+        }
+
+    async def _s2_outcome(
+        self, body: DialogueIn, actor: AuthContext, trace: TraceRecord
+    ) -> DialogueOut:
         trace.stage = "s2"
         trace.route = "fallback"
         trace.escalated_to_s2 = True
