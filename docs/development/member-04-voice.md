@@ -41,7 +41,7 @@
 
 Windows 启动基线：进入 `D:\Sentry颐养`，`uv sync --extra dev --locked`，`uv run uvicorn companion.main:app --reload --host 127.0.0.1`。运行 `uv run --extra dev python scripts/export_contracts.py --check`、`uv run --extra dev pytest --cov=companion --cov-fail-under=50`、Ruff 和 mypy。G1–G4 覆盖率 50%，G5 70%；真实库、设备和性能数据另取证。
 
-**两套环境并存（v3 新增）**：companion 用 Python 3.12，课堂工程用 3.13，二者不共用 venv。启动顺序写进 README 与 `scripts/dev.ps1`：先起 FunASR 容器 → 再起课堂语音进程 → 最后起 companion。
+**运行口径（2026-12-09 修订）**：本仓库自研实现统一 Python 3.12.8（`pyproject.toml` 锁 `>=3.12.8,<3.13`），测试、探针、服务全部在 3.12.8 下运行；课堂 `asr` 工程只作参考，不由我们执行其 Python 3.13 进程。我们负责的启动顺序：FunASR 容器（成员 1 的 Compose）→ companion（3.12.8）。信令上游若需要，由成员 1 在部署阶段提供，或在后续计划中按 3.12.8 自建。
 
 ---
 
@@ -234,21 +234,14 @@ Authorization: Bearer <SPEECH_INTERNAL_TOKEN>
 | 段 | 启动方式 | 归谁 |
 | --- | --- | --- |
 | ① FunASR 容器 | `docker compose`，compose 里加一个 funasr 服务 | 成员 1 的 `docker-compose.yml` |
-| ② 课堂语音进程 | **Windows 宿主进程，compose 起不了**，由 `scripts/dev.ps1` 拉起 | 成员 1 的 `dev.ps1` |
+| ② 信令/语音上游 | 外部服务，不由本仓库启动（课堂 3.13 进程仅作参考） | 成员 1 在部署阶段提供，或另行立项 |
 | ③ companion | `uv run uvicorn companion.main:app --reload` | 成员 1 |
 
-课堂语音进程按《康伴语音能力接入教学指南》第二课启动，**是两个常驻进程**：
+信令/语音上游不归本仓库启动：课堂 `asr` 工程（Python 3.13）仅作协议参考，不进入我们的 `dev.ps1`。
+`dev.ps1` 只负责 FunASR 容器（成员 1 的 Compose）与 companion（3.12.8）。若部署阶段需要 8765，
+由成员 1 提供外部服务并在 README 记录地址、执行人与时间；需要自建时另立计划并锁定 3.12.8。
 
-```powershell
-cd asr
-uv sync
-uv run signaling      # 终端 1：信令服务
-uv run voice-agent    # 终端 2：数字人 agent
-```
-
-`dev.ps1` 要为这两个进程各起一个后台任务，并分别做 L3 探测。教学指南 FAQ Q7 记录 Windows 下 `uv run voice-web` 会报错，说明浏览器网关与服务进程入口是分开的；若实际可用的启动入口与上面两条不同，Day02 按实测校正后回填本节。
-
-`SPEECH_BASE_URL`、`SPEECH_SIGNALING_URL`、`SPEECH_HEALTH_PATH` 三项的端口与路径**一律以 Day02 实测值填入**，不从文档推断。
+`SPEECH_SIGNALING_URL` 的端口与路径以实际提供方为准，不从文档推断。
 
 ### 5.5 媒体端点归属与 P95 切段（回答成员 1 第 3 问）
 
@@ -402,6 +395,7 @@ FunASR 在 flush 时可能把同一句再发一次（同一 `index`）。语音�
 ### 7.3 实现与红线（v3 重写）
 
 - **语音服务不内嵌**。课堂工程独立进程运行，`companion` 不 import 它的任何模块，不复制其源码；`pyproject.toml` 不新增 ASR/TTS 重依赖（onnxruntime、funasr、edge-tts 等一律留在语音侧）。
+- **`audio` extra 仅用于本地基准（2026-12-09 对齐）**：`scripts/bench_audio.py` 使用 sherpa-onnx、soundfile、numpy、psutil；`src/` 主代码 0 处 import。Day05 基准跑完后与成员 1 决定是否摘除，当前保留。
 - **不改上游协议**。需要额外字段在我们的适配层做映射，不 fork 课堂工程；确需上游变更时单独记录、单独评审，并同步给成员 1。
 - **鉴权留在 companion**。代理模式下，语音服务不接受未携带 companion 会话凭证的连接；离线和重连一律重新校验授权。
 - **`partial` 永不触发写操作**。服药确认、健康落库、工单创建只认 `final`。这条出错会直接造成误确认，属本域最高优先级缺陷。
@@ -555,7 +549,7 @@ Day01 契约已于 `f8b17b5` 冻结，v3 只改第 5 行的版本登记内容，
 | 语音内部合同 | 归一到 16 kHz 单声道识别输入，一切结果关联 `turn_id`，区分 `partial` 与 `final`，停止及取消后的音频不得串入新轮次 | 成员 2 的 `DialogueGateway` 只消费当前轮的最终转写；成员 5 可用固定音频替代联调 |
 | `CallPublisher` 与 `call.requested.v1` | 公共事件信封与 `call_id`、`device_id`、`purpose`、`reference_id`、`expires_at`；定义连接、拒接、离线、过期和重放的结果 | 成员 3 按实例决定重试和业务去重；本域只处理传输结果与会话关联，不改变提醒业务状态 |
 | CAMPPlus 候选 | 输入经成员 1 校验的房间候选与获准测试录音，输出候选、相似度、权重版本和不确定原因 | 权限由成员 1 的身份规则决定。固定向量供 CI 分支测试，与 E27 实测分开 |
-| **版本及样本登记（v3 替换）** | 课堂 `asr` 工程版本（commit 或发布日期）、FunASR 镜像与模型版本、Edge-TTS 服务可用性与条款、CAMPPlus ONNX 权重与校验值、Python 3.13 运行时、音频参数（16 kHz 单声道 PCM16） | 云 TTS 为当前默认，本地合成作隐私模式备选；模型与镜像缓存不提交 Git |
+| **版本及样本登记（v3 替换）** | 课堂 `asr` 工程版本（commit 或发布日期）、FunASR 镜像与 ASR 模型只读层（路线 A）、Edge-TTS 服务可用性与条款、CAMPPlus ONNX 权重与校验值、Python 3.12.8 运行时、音频参数（16 kHz 单声道 PCM16） | 云 TTS 为当前默认，本地合成作隐私模式备选；ASR 模型随镜像层，声纹模型随外部语音服务目录；模型与镜像缓存不提交 Git |
 
 ---
 
@@ -604,7 +598,7 @@ Day01 契约已于 `f8b17b5` 冻结，v3 只改第 5 行的版本登记内容，
 
 | 事项 | 影响 | 验证方式 | 截止 |
 | --- | --- | --- | --- |
-| companion 3.12 与课堂工程 3.13 双环境 | 无法共用 venv，新同学易起不来 | 两套依赖各自独立；启动顺序写入 README 与 `dev.ps1` 并实测一遍冷启动 | Day02 |
+| 统一 Python 3.12.8 | 避免双环境导致新同学起不来 | 全仓库一套 venv；课堂工程进程不由我们执行 | Day02（已完成） |
 | 代理模式引入额外一跳 | 理论上增加延迟，可能影响 P95 | Day05 实测对比直连与代理两种模式的端到端耗时；劣化明显才启用短效 token 直连备选，此时需成员 1 签收 | Day05 |
 | 唤醒词是否独立可用 | 若无 KWS，E01 的"喊一声"形态无法交付 | Day02 跑通课堂工程时核实；若无则先按键开启为交付形态，并在 G1 检查点报备，不静默降级 | Day02 |
 | 课堂信令是否可携带自定义字段 | 决定代理层是否需要维护 `device_id → 对端标识` 映射表 | Day02 跑通时确认呼叫标识方式并书面记录。即使不可携带自定义字段也不影响契约，因为 `call_id` 本来就不进课堂信令，映射表留在 companion | Day02 |

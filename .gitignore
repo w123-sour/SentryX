@@ -35,3 +35,13 @@ scripts/fixtures/*.tmp
 docs/acceptance/voice-day02/raw/
 docs/acceptance/voice-day02/*.log
 .trae-html-share-packages/
+
+# 语音服务：模型、镜像包、声纹与本地生成物不入库
+deploy/voice/models/
+deploy/voice/*.tar
+deploy/voice/**/speaker.json
+deploy/voice/**/voice_cache/
+deploy/voice/**/wake_debug/
+deploy/voice/**/*.pem
+deploy/voice/**/*.key
+deploy/voice/**/*.crt
