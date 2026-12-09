@@ -345,11 +345,16 @@ function renderNurseOrders() {
 }
 
 async function loadOrders() {
-    let orders = MOCK.orders;
+    let orders = [];
+    let fromApi = false;
     try {
         const page = await http.get('/api/v1/work-orders');
-        orders = page.items || page || orders;
-    } catch {}
+        if (page.items?.length) { orders = page.items; fromApi = true; }
+        else if (Array.isArray(page) && page.length) { orders = page; fromApi = true; }
+    } catch (e) {
+        console.warn('[loadOrders] API 失败，用离线 mock:', e.message);
+        orders = MOCK.orders;
+    }
     const f = document.getElementById('f-status')?.value || '';
     const filtered = f ? orders.filter(o => o.status === f) : orders;
 
@@ -376,10 +381,15 @@ async function loadOrders() {
 }
 
 async function handleOrder(act, id, ver) {
-    if (act === 'show') return alert(`工单 ${id} 详情：🔧开发中弹窗\n（当前路由已全可点击，弹窗 UI 待做）`);
+    if (act === 'show') return alert(`工单 ${id} 详情：🔧开发中弹窗`);
     if (act === 'claim') {
-        try { await http.post(`/api/v1/work-orders/${id}/claim`, { expected_version: Number(ver) }); } catch {}
-        await loadOrders();
+        try { await http.post(`/api/v1/work-orders/${id}/claim`, { expected_version: Number(ver) }); await loadOrders(); }
+        catch (e) { alert('认领失败：' + e.message); }
+    }
+    if (act === 'close') {
+        const res = prompt('关闭原因：', '已处理'); if (!res) return;
+        try { await http.post(`/api/v1/work-orders/${id}/close`, { expected_version: Number(ver), resolution: res }); await loadOrders(); }
+        catch (e) { alert('关闭失败：' + e.message); }
     }
 }
 
@@ -394,12 +404,16 @@ function renderNurseMeds() {
     loadMeds();
 }
 async function loadMeds() {
-    let plans = MOCK.plans;
+    let plans = [];
+    let fromApi = false;
     try {
         const page = await http.get('/api/v1/elders/elder_demo_a/medications');
-        plans = page.items || page || [];
-    } catch {}
-    if (!plans.length) plans = MOCK.plans;
+        if (page.items?.length) { plans = page.items; fromApi = true; }
+        else if (Array.isArray(page) && page.length) { plans = page; fromApi = true; }
+    } catch (e) {
+        console.warn('[loadMeds] API 失败，用离线 mock:', e.message);
+        plans = MOCK.plans;
+    }
     document.getElementById('meds-body').innerHTML = plans.map(p => `
         <tr>
             <td>${p.elder_id||'elder_demo_a'}</td>
@@ -888,22 +902,32 @@ function renderOperatorMedia() {
 
 async function opList(resKey, title, colDefs, mockData) {
     const endpoint = '/api/v1/' + resKey;
+    const pc = document.getElementById('page-content');
+    // 先渲染 loading
+    pc.innerHTML = `
+<div class="card"><div class="card-header"><div class="card-title">${title}</div>
+    <button class="btn btn-success" onclick="opCreate('${resKey}')">+ 新增</button>
+</div><div style="text-align:center;color:var(--text-muted);padding:40px;">加载中...</div></div>`;
     let items = mockData;
+    let fromApi = false;
     try {
         const page = await http.get(endpoint);
-        if (page.items?.length) items = page.items;
-    } catch {}
-    const pc = document.getElementById('page-content');
+        if (page.items?.length) { items = page.items; fromApi = true; }
+        else if (Array.isArray(page) && page.length) { items = page; fromApi = true; }
+    } catch (e) {
+        console.warn(`[opList] ${endpoint} API 失败，用 fallback 数据:`, e.message);
+    }
     const head = colDefs.flat().filter((v,i,a) => a.indexOf(v)===i);
     pc.innerHTML = `
 <div class="card">
-    <div class="card-header"><div class="card-title">${title}</div>
+    <div class="card-header"><div class="card-title">${title}${fromApi?'':' <span style="font-size:11px;color:var(--text-muted);">(离线数据)</span>'}</div>
         <button class="btn btn-success" onclick="opCreate('${resKey}')">+ 新增</button>
     </div>
     <table><thead><tr>${head.map(c=>`<th>${c}</th>`).join('')}<th>操作</th></tr></thead>
-    <tbody>${items.length ? items.map(r => `<tr>${head.map(c => `<td>${c==='status'?`<span class="badge ${r[c]==='active'?'badge-success':'badge-muted'}">${r[c]}</span>`:r[c]??'—'}</td>`).join('')}<td><button class="btn btn-sm btn-outline" onclick="alert('🔧开发中编辑弹窗')">编辑</button></td></tr>`).join('') : `<tr><td colspan="${head.length+1}" style="text-align:center;color:var(--text-muted);padding:40px;">暂无数据（🔧开发中：operator 权限联调）</td></tr>`}</tbody></table>
+    <tbody>${items.length ? items.map(r => `<tr>${head.map(c => `<td>${c==='status'?`<span class="badge ${r[c]==='active'?'badge-success':'badge-muted'}">${r[c]}</span>`:r[c]??'—'}</td>`).join('')}<td><button class="btn btn-sm btn-outline" onclick="opEdit('${resKey}','${r[resKey.slice(0,-1)+'_id']||r.id||''}')">编辑</button></td></tr>`).join('') : `<tr><td colspan="${head.length+1}" style="text-align:center;color:var(--text-muted);padding:40px;">暂无数据</td></tr>`}</tbody></table>
 </div>`;
 }
+window.opEdit = (key, id) => { alert('编辑弹窗开发中，ID=' + id); };
 window.opCreate = async (key) => {
     const name = prompt('名称：'); if (!name) return;
     try {
