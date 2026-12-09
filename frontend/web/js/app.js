@@ -98,6 +98,7 @@ async function ensureAuth() {
         state.role = ctx.role;
         state.displayName = ctx.display_name || ctx.actor_id;
         state.actorId = ctx.actor_id;
+        state.elderId = ctx.elder_id || null; // ★ 刷新恢复也要带 elder_id，否则家属日报页拿不到绑定长者
         localStorage.setItem('role', ctx.role);
         localStorage.setItem('name', state.displayName);
         localStorage.setItem('actor', state.actorId);
@@ -1067,30 +1068,39 @@ function renderFamilyReport() {
 <div class="card">
     <div class="card-header"><div class="card-title">每日语音日报</div><div style="color:var(--text-muted);font-size:13px;">${today}</div></div>
     <div id="report-body">加载中...</div>
-</div>
-<p style="text-align:center;color:var(--text-muted);font-size:12px;">
-    🔧开发中：结构化数据摘要 · 等后端日报生成器返回结构化字段
-</p>`;
+</div>`;
     loadReport(today);
 }
+// ✅ 已接入：GET /family/reports/daily（json）。elder_id 取登录态，不再写死；失败不造假数据
 async function loadReport(date) {
+    const body = document.getElementById('report-body');
+    if (!body) return;
+    const elderId = state.elderId;
+    if (!elderId) {
+        body.innerHTML = `<div class="error-msg">未获取到绑定的长者信息，请联系运营配置家属访问权限。</div>`;
+        return;
+    }
     let r;
     try {
-        r = await http.get(`/api/v1/family/reports/daily?elder_id=elder_demo_a&business_date=${date}&format=json`);
-    } catch { r = null; }
-    const body = document.getElementById('report-body');
-    if (r && r.status === 'empty') { body.innerHTML = `<div style="text-align:center;color:var(--text-muted);padding:40px;">今天暂无日报～</div>`; return; }
-    if (r && r.status === 'ready') {
-        body.innerHTML = `
-<div style="margin-bottom:16px;">${r.summary||'—'}</div>
-<audio controls src="${r.audio_url||''}" style="width:100%;"></audio>
-<p style="margin-top:12px;color:var(--text-muted);font-size:12px;">最后更新：${r.updated_at?fmtTime(r.updated_at):'—'} · report v${r.report_version}</p>`;
-    } else {
-        // mock 日报
-        body.innerHTML = `
-<div style="margin-bottom:16px;">奶奶今天精神很好～<br>血压 142/88 正常，昨晚睡了 7.5 小时。主动和小伴聊了 3 次，共 25 分钟。</div>
-<div style="color:var(--text-muted);font-size:12px;">🔧开发中：后端日报生成器联调 · 此为 mock 数据</div>`;
+        r = await http.get(`/api/v1/family/reports/daily?elder_id=${encodeURIComponent(elderId)}&business_date=${encodeURIComponent(date)}&format=json`);
+    } catch (e) {
+        // 不回退 mock：假健康数据展示给家属违反产品红线
+        const msg = e && e.message ? e.message : '请稍后重试';
+        body.innerHTML = `<div class="error-msg">日报加载失败：${escapeHtml(msg)}</div>`;
+        return;
     }
+    if (r && r.status === 'empty') {
+        body.innerHTML = `<div style="text-align:center;color:var(--text-muted);padding:40px;">今天暂无日报～</div>`;
+        return;
+    }
+    if (r && r.status === 'ready') {
+        // audio 分支 Day05 才接（format=audio 现返回 503/404），此处只渲染文字摘要
+        body.innerHTML = `
+<div style="margin-bottom:16px;line-height:1.7;">${escapeHtml(r.summary || '—')}</div>
+<p style="margin-top:12px;color:var(--text-muted);font-size:12px;">最后更新：${r.updated_at ? fmtTime(r.updated_at) : '—'} · report v${r.report_version ?? '—'}</p>`;
+        return;
+    }
+    body.innerHTML = `<div class="error-msg">日报数据格式异常，请稍后重试。</div>`;
 }
 
 // ===================== 工具 =====================
