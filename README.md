@@ -56,6 +56,8 @@ docker save sentryx-funasr:0.1.13-routeA -o sentryx-funasr-routeA.tar
 docker load -i sentryx-funasr-routeA.tar
 ```
 
+已产出交付件：`deploy/voice/sentryx-funasr-0.1.13-routeA.tar`（2.17GB，sha256 `901503c20da9ed80fe40f020d3e52c562b63b37c6203f2c2a763c87b6848c1f3`，已 `docker load` 回验）。该 tar 被 gitignore 排除、不入库，随交付带外传递；新人 `docker load -i` 后 `compose up` 即可，无需模型源文件。
+
 `docker-compose.yml` 的 `funasr` 服务引用该镜像（10096→10095，无模型挂载）。`scripts/dev.ps1` 按三段启动：① FunASR 容器（10096 已被课堂 FunASR 占用时复用、不另起）→ L3 探针门禁 → ③ companion；迁移与建表在中间执行。声纹/VAD（sherpa-onnx/）不进镜像，随外部语音服务目录分发。
 
 **信令上游 8765 为外部服务**：复用课堂 asr 信令进程（课堂工程根 `uv run --env-file .env signaling`），由成员 1 在部署阶段提供，`dev.ps1` 不启动它。登记：地址 `wss://127.0.0.1:8765/ws`（HTTPS/WSS、自签证书）／执行人 成员 1／时间 2026-12-09；TLS 握手实测 TLSv1.3 OK，token/presence 走 Redis db3。`SPEECH_SIGNALING_URL` 以该登记为准。
