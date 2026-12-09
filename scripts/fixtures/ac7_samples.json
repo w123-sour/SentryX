@@ -1,0 +1,98 @@
+{
+  "samples": [
+    {
+      "id": "slow_01",
+      "category": "slow",
+      "text": "我今天感觉有点头晕。",
+      "rate": -3,
+      "expect_any": [["头晕"]]
+    },
+    {
+      "id": "slow_02",
+      "category": "slow",
+      "text": "我想喝一点温水。",
+      "rate": -3,
+      "expect_any": [["水"]]
+    },
+    {
+      "id": "slow_03",
+      "category": "slow",
+      "text": "昨晚睡得还可以，就是梦多。",
+      "rate": -3,
+      "expect_any": [["睡"]]
+    },
+    {
+      "id": "pause_01",
+      "category": "pause",
+      "text": "我早上吃了降压药，中午的药还没吃。",
+      "pause_after": "我早上吃了降压药，",
+      "pause_ms": 800,
+      "expect_any": [["早上"], ["中午"], ["没吃", "没"]]
+    },
+    {
+      "id": "pause_02",
+      "category": "pause",
+      "text": "今天天气不错，我想出去走走。",
+      "pause_after": "今天天气不错，",
+      "pause_ms": 800,
+      "expect_any": [["天气"], ["出去"]]
+    },
+    {
+      "id": "pause_03",
+      "category": "pause",
+      "text": "闺女来看我了，还带了水果。",
+      "pause_after": "闺女来看我了，",
+      "pause_ms": 1000,
+      "expect_any": [["闺女"], ["水果"]]
+    },
+    {
+      "id": "neg_01",
+      "category": "negative",
+      "text": "我今天还没有吃药。",
+      "rate": -2,
+      "expect_any": [["没"], ["吃药"]],
+      "forbid_final_exact": ["还没"]
+    },
+    {
+      "id": "neg_02",
+      "category": "negative",
+      "text": "这个药我不能吃，会过敏。",
+      "rate": -2,
+      "expect_any": [["不能"], ["过敏"]],
+      "forbid_final_exact": []
+    },
+    {
+      "id": "neg_03",
+      "category": "negative",
+      "text": "我昨晚没有睡好，不是血压高。",
+      "rate": -2,
+      "expect_any": [["没有", "没"], ["不是"]],
+      "forbid_final_exact": []
+    },
+    {
+      "id": "digit_01",
+      "category": "digit",
+      "text": "晚上八点吃两片降压药。",
+      "rate": -2,
+      "expect_any": [["八点", "8点"], ["两片", "2片"]]
+    },
+    {
+      "id": "digit_02",
+      "category": "digit",
+      "text": "我今年八十七岁，住在三零二房间。",
+      "rate": -2,
+      "expect_any": [["八十七", "87"], ["三零二", "302", "30 二", "30二"]]
+    },
+    {
+      "id": "digit_03",
+      "category": "digit",
+      "text": "我的血压是一百四十八。",
+      "rate": -2,
+      "expect_any": [["一百四十八", "148"]]
+    }
+  ]
+}
+
+
+
+

@@ -121,3 +121,51 @@ PASS 6142 ms text=欢迎大家来体验达摩院推出的语音识别模型。
 | 7 | 门禁 1 取证 | D1 + 真实 L3 + 版本清单 | 本文件第 2、8.2 节补实测值 |
 
 **纪律**：以上任一项未完成时保持“待测”，不得用假端口、假 digest 或假 PASS 关闭门禁。
+
+## 12. 路线 A 本机部署与真实语音链路（2026-12-09 已完成）
+
+### 12.1 镜像与容器
+
+```text
+docker load -i deploy\voice\sentryx-funasr-0.1.13-routeA.tar
+→ sentryx-funasr:0.1.13-routeA
+→ digest sha256:2a54c20f6b9e2fd253b24abd5c083545751485bcc26e038ed12eab3380c86d51
+docker compose up -d funasr
+→ sentryx-funasr Up healthy，10096->10095
+```
+
+模型在镜像只读层：`/workspace/models` 约 1.7 GB，含 5 个 damo 目录、hotwords、itn；
+`deploy/voice` 不需要额外模型目录。
+
+### 12.2 部署门禁
+
+```text
+L3 PASS 6141 ms text=欢迎大家来体验达摩院推出的语音识别模型。
+.\scripts\dev.ps1 -NoApp
+→ PG/Redis 启动、L3 门禁、Alembic 0001→0007 全部成功
+```
+
+### 12.3 自建 8765 与真实链路
+
+课堂 3.13 进程不执行；改用 3.12.8 自建服务 `scripts/voice_signaling_service.py`
+（定义见 `docs/proposals/voice-signaling-service.md`）。
+
+```text
+uv run --frozen python scripts/verify_voice_signaling_service.py
+→ PASS 真实 WebRTC 音频已转为文本
+
+uv run --frozen python scripts/verify_voice_chain_real.py
+→ 登录 200、WS 通、/rtc/offer 200 answer、关闭 closed=true
+→ partial=['欢迎','大家','来体','验达摩','院推','出的','语音','识别模']
+→ final=欢迎大家来体验达摩院推出的语音识别模型。
+→ PASS companion → 自建信令 → FunASR 全链路真实转写通过
+```
+
+### 12.4 仍未完成
+
+| 项 | 状态 |
+| --- | --- |
+| 四类断句四组样例 | 只跑了探针样例一组，其余三组待补 |
+| TTS 播放 | 未实现，`speech.playback.v1` 未接 |
+| 8765 写入 Compose | 未合入，当前用命令启动 |
+| 前端麦克风/播放 | 按要求未改前端 |

@@ -2,14 +2,16 @@
  * 颐养小伴 · 平板端 SPA 主逻辑
  * ============================================================
  * 接入状态标记：
- * ✅ 已接入：auth/device, auth/me, dialogues, medication confirm, health submit
- * 🔧 开发中：WebRTC /ws/signaling, audio/upload, media playback（等语音服务+媒体服务）
+ * ✅ 已接入：auth/device, auth/me, dialogues（含 S1 五路由）, medication confirm,
+ *           health submit, WS /ws/signaling, RTC offer/ice/close, media playback/progress
+ * 🔧 开发中：audio/upload（后端 Day03 明确 503，未接语音服务上传）
  * 每个 async 函数首行注释标注状态。后端未启动时自动 fallback 到 mock。
  * ============================================================
  */
 import {
     deviceLogin, padMe, dialogue, confirmMedication, submitHealth,
-    searchMedia, getPlaybackUrl,
+    searchMedia, getPlaybackUrl, reportMediaProgress,
+    openSignaling, rtcOffer, rtcIce, rtcClose,
 } from './api.js';
 import {
     DEVICE_REGISTRATIONS, MOCK_ME_DEVICE_A, mockDialogue,
@@ -26,6 +28,22 @@ const state = {
     reminder: null,
     healthIdx: 0,
     healthData: {},
+    // S1 快决策：最近一次的路由判定与澄清标记
+    lastRoute: null,
+    needClarify: false,
+    // 语音链路：socket=RTC 音频通道, signaling=WS 信令, 状态由 banner 呈现
+    voice: { signaling: null, pc: null, sessionId: null, connected: false, listening: false },
+    // 播放进度：session_id / position_seconds / sequence 由 playback 授权返回
+    playback: { mediaId: null, sessionId: null, sequence: 0, position: 0, timer: null },
+};
+
+// S1 五路由 → 中文标签（direct/clarify/agent/handoff/fallback）
+const ROUTE_LABEL = {
+    direct:   { text: '快速回应', cls: 'route-clear' },
+    clarify:  { text: '待澄清', cls: 'route-clarify' },
+    agent:    { text: '陪伴对话', cls: '' },
+    handoff:  { text: '已通知护工', cls: 'route-handoff' },
+    fallback: { text: '兜底回应', cls: '' },
 };
 
 // ========== 工具 ==========
@@ -35,9 +53,9 @@ function showView(name) {
     const el = $('view-' + name);
     if (el) el.classList.add('active');
     state.view = name;
-    // 🔧开发中：所有 view 切换默认显示 badge
+    // 已接入的 modal 不再显示"开发中"；仅保留未接的视图标记
     const badge = $('dev-badge');
-    const developmentViews = ['medication', 'health', 'entertainment'];
+    const developmentViews = [];
     badge.hidden = !developmentViews.includes(name);
 }
 function uid() { return 'id-' + crypto.randomUUID(); }
@@ -48,8 +66,28 @@ function addBubble(text, who = 'companion') {
     div.textContent = text;
     area.appendChild(div);
     area.scrollTop = area.scrollHeight;
+    return div;
 }
 function setAvatarStatus(s) { $('avatar-status').textContent = s; }
+
+// 在 companion 气泡下方挂一个 S1 路由徽标；needs_clarification 时叠加"待澄清"
+function addRouteTag(route, needsClarification) {
+    const meta = ROUTE_LABEL[route] || ROUTE_LABEL.fallback;
+    const tag = document.createElement('div');
+    tag.className = 'route-tag ' + meta.cls;
+    tag.textContent = '💡 ' + meta.text + (needsClarification ? ' · 请再说一遍' : '');
+    $('bubble-area').appendChild(tag);
+    $('bubble-area').scrollTop = $('bubble-area').scrollHeight;
+}
+
+// 媒体弹窗内的加载/错误提示（盖在播放区上）
+function showEntStatus(text) {
+    const el = $('ent-status');
+    if (!el) return;
+    el.textContent = text;
+    el.hidden = false;
+}
+function hideEntStatus() { const el = $('ent-status'); if (el) el.hidden = true; }
 
 // ========== 启动流程 ==========
 async function boot() {
@@ -74,6 +112,7 @@ async function boot() {
         await new Promise(r => setTimeout(r, 400));
         showView('chat');
         greet();
+        connectSignaling(); // ✅ 已接入：启动 WS 信令（失败自动降级，不阻塞进入主页）
         return;
     } catch (err) {
         console.warn('[boot] 真实后端不可用，使用 mock:', err.message);
@@ -88,6 +127,120 @@ async function boot() {
     $('persona-tag').textContent = MOCK_ME_DEVICE_A.persona.display_name;
     showView('chat');
     greet();
+}
+
+// ========== 语音链路（WS 为主 + RTC 协商备用） ==========
+// ✅ 已接入：WS /ws/signaling/{device_id} 收 speech.transcript.v1
+// ✅ 已接入：RTC offer/ice/close 协商音频通道；失败自动降级为文字输入
+// 🔧 未接：audio/upload（后端 503），录音上行走 RTC 不走 HTTP 上传
+
+/** WS 收到 transcript：partial 更新提示，final 自动送入对话 */
+function handleTranscript(payload) {
+    if (!payload || !payload.kind) return;
+    const kind = payload.kind;
+    const text = String(payload.text || '').trim();
+    // final 才写业务；partial 只更新状态
+    if (kind === 'partial') {
+        setSpeechBanner(text ? `正在听：${text}` : '正在听您说话…', 'active');
+        setAvatarStatus('聆听中…');
+        return;
+    }
+    if (kind === 'final') {
+        setSpeechBanner('', '');
+        $('speech-banner').hidden = true;
+        if (text) handleUserInput(text);
+    }
+}
+
+/** 连接信令 WS；onclose 后标记断线，点说话按钮会尝试重连 */
+function connectSignaling() {
+    const deviceId = state.elder?.device_id || 'pad_demo_01';
+    try {
+        const ws = openSignaling(deviceId);
+        state.voice.signaling = ws;
+        ws.onopen = () => {
+            state.voice.connected = true;
+            setSpeechBanner('语音已就绪，按住说话', '');
+            setTimeout(() => { $('speech-banner').hidden = true; }, 2200);
+        };
+        ws.onmessage = (ev) => {
+            let msg;
+            try { msg = JSON.parse(ev.data); } catch { return; }
+            if (msg.event_type === 'speech.transcript.v1') handleTranscript(msg.payload || {});
+        };
+        ws.onerror = () => setSpeechBanner('语音连接异常，可继续用文字输入', 'error');
+        ws.onclose = () => {
+            state.voice.connected = false;
+            state.voice.listening = false;
+            $('btn-talk')?.classList.remove('voice-on');
+        };
+    } catch (err) {
+        console.warn('[voice] WS 连接失败:', err.message);
+        setSpeechBanner('语音暂不可用，可继续用文字输入', 'error');
+    }
+}
+
+function setSpeechBanner(text, cls) {
+    const el = $('speech-banner');
+    if (!el) return;
+    el.textContent = text;
+    el.className = 'speech-banner' + (cls ? ' speech-' + cls : '');
+    el.hidden = false;
+}
+
+/** 按住说话：先确保 WS 就绪 → RTC 协商音频通道 → 等待 WS 回传转写 */
+async function startVoice() {
+    if (!state.voice.connected || state.voice.signaling?.readyState !== WebSocket.OPEN) {
+        connectSignaling();
+        setSpeechBanner('正在连接语音…', '');
+        return;
+    }
+    setSpeechBanner('正在准备麦克风…', '');
+    try {
+        // getUserMedia 需要 HTTPS/localhost；拿不到就降级文字输入
+        const stream = await navigator.mediaDevices.getUserMedia({ audio: true });
+        const pc = new RTCPeerConnection({ iceServers: [] });
+        stream.getTracks().forEach(t => pc.addTrack(t, stream));
+        pc.onicecandidate = async (ev) => {
+            if (!ev.candidate || !state.voice.sessionId) return;
+            try { await rtcIce(state.voice.sessionId, ev.candidate.toJSON()); }
+            catch (err) { console.warn('[rtc ice] 失败:', err.message); }
+        };
+        const offer = await pc.createOffer();
+        await pc.setLocalDescription(offer);
+        const grant = await rtcOffer(offer.sdp, state.voice.sessionId);
+        state.voice.sessionId = grant.session_id;
+        state.voice.pc = pc;
+        await pc.setRemoteDescription({ type: 'answer', sdp: grant.sdp });
+        state.voice.listening = true;
+        $('btn-talk')?.classList.add('voice-on');
+        setSpeechBanner('正在听，说完即可～', 'active');
+        setAvatarStatus('聆听中…');
+    } catch (err) {
+        console.warn('[voice] RTC 协商失败，降级文字:', err.message);
+        setSpeechBanner('语音不可用，已切换为文字输入', 'error');
+        setTimeout(() => { $('speech-banner').hidden = true; }, 3000);
+        const input = prompt('请对小伴说：');
+        if (input !== null) handleUserInput(input);
+    }
+}
+
+/** 结束通话：关 RTC、停麦克风，不影响 WS 信令长连接 */
+async function stopVoice() {
+    if (state.voice.pc) {
+        state.voice.pc.getSenders().forEach(s => s.track?.stop());
+        state.voice.pc.close();
+        state.voice.pc = null;
+    }
+    state.voice.listening = false;
+    $('btn-talk')?.classList.remove('voice-on');
+    if (state.voice.sessionId) {
+        try { await rtcClose(state.voice.sessionId); }
+        catch (err) { console.warn('[rtc close] 失败:', err.message); }
+        state.voice.sessionId = null;
+    }
+    setSpeechBanner('已结束本次说话', '');
+    setTimeout(() => { $('speech-banner').hidden = true; }, 1800);
 }
 
 function greet() {
@@ -110,36 +263,45 @@ async function handleUserInput(text) {
 
     let reply;
     let route;
+    let needClarify = false;
     let mediaAction;
 
     try {
         const out = await dialogue(text, state.threadId, turnId, reqId);
         reply = out.reply_text;
         route = out.route;
+        needClarify = out.needs_clarification === true;
         mediaAction = out.client_action;
     } catch (err) {
         console.warn('[dialogue] fallback mock:', err.message);
         const m = mockDialogue(text);
-        reply = m.reply_text; route = m.route; mediaAction = m.client_action;
+        reply = m.reply_text; route = m.route; needClarify = m.needs_clarification === true; mediaAction = m.client_action;
     }
 
     await new Promise(r => setTimeout(r, 300));
     addBubble(reply);
-    setAvatarStatus(route === 'agent' ? '聊天中' : '回应中');
+    // ✅ 已接入：S1 五路由 + needs_clarification 展示为小徽标
+    state.lastRoute = route;
+    state.needClarify = needClarify;
+    addRouteTag(route, needClarify);
+    setAvatarStatus(route === 'agent' ? '聊天中' : route === 'handoff' ? '呼叫护工中…' : '回应中');
 
     // MediaAction → 跳转娱乐播放
     if (mediaAction?.type === 'play') {
         setTimeout(() => startEntertainment(mediaAction.media_id), 600);
     }
-    // 🔧开发中：route === 'handoff' → 触发护工告警（需对接 HIS）
+    // route === 'handoff'：敏感意图已由后端转护工告警；前端只做语音/文字提示，不直连 HIS（业务边界）
+    if (route === 'handoff') setSpeechBanner('已通知护工，请稍候', '');
 }
 
 // ========== 对话按钮 ==========
+// ✅ 已接入：点按走语音（WS + RTC），失败或语音未连接时降级文字输入
 $('btn-talk')?.addEventListener('click', () => {
-    // 🔧开发中：按住说话 → WebRTC 上行音频 → ASR 定稿 → dialogue
-    // 当前演示用 prompt 输入
-    const input = prompt('请对小伴说：');
-    if (input !== null) handleUserInput(input);
+    if (state.voice.listening) {
+        stopVoice();
+    } else {
+        startVoice();
+    }
 });
 
 // ========== SOS ==========
@@ -236,48 +398,99 @@ $('health-submit')?.addEventListener('click', async () => {
 });
 
 // ========== 娱乐播放 ==========
-// ✅ 已接入：GET /api/v1/media/{id}/playback 拿临时 URL
-// 🔧开发中：video 真正播放（等媒体服务就绪）
-async function startEntertainment(mediaId) {
-    showView('entertainment');
-    $('ent-title').textContent = '加载中...';
+// ✅ 已接入：GET /api/v1/media/{id}/playback 拿临时 /stream URL + PUT progress 上报
+let _mediaCatalog = [];
 
-    let mediaUrl = null;
+/** 从 media/search 缓存标题/流派，失败就用 media_id 兜底 */
+async function resolveMedia(mediaId) {
     try {
-        const grant = await getPlaybackUrl(mediaId);
-        mediaUrl = grant.playback_url;
+        if (!_mediaCatalog.length) {
+            const page = await searchMedia({ limit: 100 });
+            _mediaCatalog = page.items || (Array.isArray(page) ? page : []);
+        }
+        return _mediaCatalog.find(m => m.media_id === mediaId) || null;
     } catch (err) {
-        console.warn('[playback] fallback mock:', err.message);
-    }
-
-    if (mediaUrl) {
-        const video = $('ent-video');
-        video.hidden = false;
-        video.src = mediaUrl;
-        video.play();
-        // 🔧开发中：真正的 media search 结果
-        $('ent-title').textContent = '正在播放';
-        $('ent-meta').textContent = '🔧媒体服务接入中';
-    } else {
-        $('ent-placeholder').hidden = false;
-        $('ent-video').hidden = true;
-        $('ent-title').textContent = '🔧媒体服务未就绪';
-        $('ent-meta').textContent = '请先启动语音服务';
+        console.warn('[media search] 失败:', err.message);
+        return null;
     }
 }
 
-$('ent-close')?.addEventListener('click', () => {
-    $('ent-video')?.pause();
+/** 每 5 秒上报一次播放进度（session_id + 递增 sequence） */
+function startProgressReport(mediaId, sessionId) {
+    stopProgressReport();
+    state.playback = { mediaId, sessionId, sequence: 0, position: 0, timer: null };
+    state.playback.timer = setInterval(() => {
+        const video = $('ent-video');
+        if (!video || video.paused || video.ended) return;
+        state.playback.position = Math.round(video.currentTime * 10) / 10;
+        state.playback.sequence += 1;
+        reportMediaProgress(mediaId, {
+            playback_session_id: sessionId,
+            position_seconds: state.playback.position,
+            sequence: state.playback.sequence,
+        }).catch(err => console.warn('[progress] 上报失败:', err.message));
+    }, 5000);
+}
+function stopProgressReport() {
+    if (state.playback.timer) clearInterval(state.playback.timer);
+    state.playback.timer = null;
+}
+
+async function startEntertainment(mediaId) {
+    showView('entertainment');
+    $('ent-title').textContent = '正在准备…';
+    $('ent-meta').textContent = '';
+    showEntStatus('正在为您找节目…');
+    stopProgressReport();
+
+    // 标题与播放 URL 并行拉取；任一失败都能降级到占位提示
+    const [meta] = await Promise.all([resolveMedia(mediaId)]);
+    let grant = null;
+    try {
+        grant = await getPlaybackUrl(mediaId, 'json');
+    } catch (err) {
+        console.warn('[playback] 失败:', err.message);
+    }
+
+    if (grant?.playback_url) {
+        const video = $('ent-video');
+        $('ent-placeholder').hidden = true;
+        video.hidden = false;
+        video.src = grant.playback_url;
+        video.currentTime = 0;
+        hideEntStatus();
+        video.play().catch(err => {
+            console.warn('[playback] 自动播放被拦截:', err.message);
+            showEntStatus('点一下播放键就能看啦～');
+        });
+        $('ent-title').textContent = meta?.title || mediaId;
+        $('ent-meta').textContent = [meta?.genre, meta?.era].filter(Boolean).join(' · ') || '戏曲影视';
+        startProgressReport(mediaId, grant.playback_session_id);
+    } else {
+        $('ent-video').hidden = true;
+        $('ent-placeholder').hidden = false;
+        $('ent-title').textContent = meta?.title || '暂时播不了';
+        $('ent-meta').textContent = '媒体服务未就绪，请稍后再试';
+        showEntStatus('🔧 节目暂时无法播放，请稍后再试');
+    }
+}
+
+function closeEntertainment() {
+    stopProgressReport();
+    const video = $('ent-video');
+    if (video) { video.pause(); video.removeAttribute('src'); video.load(); }
+    hideEntStatus();
     showView('chat');
-});
+}
+
+$('ent-close')?.addEventListener('click', closeEntertainment);
 $('ent-next')?.addEventListener('click', () => {
     addBubble('好的，换一个～');
-    $('ent-video')?.pause();
-    showView('chat');
+    closeEntertainment();
 });
 
 // ========== 启动 ==========
 boot();
 
 // 开发辅助：全局暴露
-window.__PAD__ = { showMedication, startHealth, boot };
+window.__PAD__ = { showMedication, startHealth, boot, startEntertainment, connectSignaling, startVoice, stopVoice };

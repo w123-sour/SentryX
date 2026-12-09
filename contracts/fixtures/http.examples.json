@@ -39,12 +39,48 @@
       "trace_id": "trace_demo_02"
     }
   },
-  "family_report_empty": {
+  "family_report_ready": {
     "query": {"elder_id": "elder_demo_a", "business_date": "2026-12-07"},
+    "headers": {"Authorization": "Bearer <family-token-bound>"},
     "response": {
-      "data": {"elder_id": "elder_demo_a", "business_date": "2026-12-07", "status": "empty", "summary": null, "updated_at": null, "audio_url": null, "report_version": null},
+      "data": {
+        "elder_id": "elder_demo_a",
+        "business_date": "2026-12-07",
+        "status": "ready",
+        "summary": "今日有 3 条生活记录。长者自述已服。已完成健康自报，部分项目缺项。护工已完成人工跟进。",
+        "updated_at": "2026-12-07T13:00:00Z",
+        "audio_url": null,
+        "report_version": 1
+      },
+      "error": null,
+      "trace_id": "trace_demo_04"
+    }
+  },
+  "family_report_empty": {
+    "query": {"elder_id": "elder_demo_a", "business_date": "2026-12-01"},
+    "headers": {"Authorization": "Bearer <family-token-bound>"},
+    "response": {
+      "data": {"elder_id": "elder_demo_a", "business_date": "2026-12-01", "status": "empty", "summary": null, "updated_at": null, "audio_url": null, "report_version": null},
       "error": null,
       "trace_id": "trace_demo_03"
+    }
+  },
+  "family_report_forbidden": {
+    "query": {"elder_id": "elder_unbound", "business_date": "2026-12-07"},
+    "headers": {"Authorization": "Bearer <family-token-unbound>"},
+    "response": {
+      "data": null,
+      "error": {"code": "FORBIDDEN", "message": "当前身份无权访问此资源。"},
+      "trace_id": "trace_demo_12"
+    }
+  },
+  "family_report_audio_missing": {
+    "query": {"elder_id": "elder_demo_a", "business_date": "2026-12-07", "format": "audio"},
+    "headers": {"Authorization": "Bearer <family-token-bound>"},
+    "response": {
+      "data": null,
+      "error": {"code": "NOT_FOUND", "message": "该日期暂无摘要音频。"},
+      "trace_id": "trace_demo_13"
     }
   }
 }

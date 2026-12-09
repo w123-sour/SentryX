@@ -164,8 +164,10 @@ window.addEventListener('hashchange', route);
 // 否则 `onclick="claimOrder()"` 会报 ReferenceError
 Object.assign(window, {
     claimOrder, closeOrder,          // 护工：健康异常 认领/关闭工单
+    showOrderDetail, closeOrderModal, // 护工：工单详情真接口弹窗
+    // requestChange / submitChange 以 window.requestChange= 形式定义并挂载，无需在此重复引用
     reviewChange, doctorRequestChange, // 医生：变更审批 审批通过/发起申请
-    resolveHealthRecord,             // 医生：健康复核 HITL
+    resolveHealthRecord, openHitlReview, // 医生：健康复核 HITL
 });
 
 // ===================== Shell 布局 =====================
@@ -241,7 +243,8 @@ function renderShell(pageTitle, currentHash, contentFn) {
         </div>
         <div id="page-content"></div>
     </main>
-</div>`;
+</div>
+<div class="modal-backdrop" id="order-modal" style="display:none;"></div>`;
 
     // 绑定 nav 点击
     app.querySelectorAll('.nav-item').forEach(n => {
@@ -380,8 +383,41 @@ async function loadOrders() {
     tbody.querySelectorAll('[data-act]').forEach(b => b.onclick = () => handleOrder(b.dataset.act, b.dataset.id, b.dataset.v));
 }
 
+// ✅ 已接入：GET /api/v1/work-orders/{order_id} 真接口详情弹窗
+async function showOrderDetail(id) {
+    const box = document.getElementById('order-modal');
+    if (!box) return alert(`工单 ${id} 详情（详情弹窗节点缺失）`);
+    box.innerHTML = '<div class="modal"><h3>工单详情</h3><div style="padding:12px 0;color:var(--text-muted);">加载中…</div></div>';
+    box.style.display = 'flex';
+    try {
+        const o = await http.get(`/api/v1/work-orders/${id}`);
+        const kv = [
+            ['工单 ID', o.order_id], ['类型', KIND_LABEL[o.kind] || o.kind || '—'],
+            ['长者', o.elder_id || '—'], ['楼栋', o.building_id || '—'],
+            ['状态', o.status || '—'], ['负责人', o.assignee_id || '未认领'],
+            ['详情', o.detail || '—'], ['创建时间', fmtTime(o.created_at)],
+            ['关闭时间', o.closed_at ? fmtTime(o.closed_at) : '—'],
+            ['处理结果', o.resolution || '—'], ['版本', 'v' + (o.version ?? 1)],
+        ];
+        box.innerHTML = `
+<div class="modal">
+    <h3>工单详情</h3>
+    <table>${kv.map(([k, v]) => `<tr><th style="width:110px;text-align:left;color:var(--text-muted);">${k}</th><td>${escapeHtml(v)}</td></tr>`).join('')}</table>
+    <div style="margin-top:20px;text-align:right;">
+        ${o.status === 'open' ? `<button class="btn btn-success btn-sm" onclick="closeOrderModal();claimOrder('${escapeAttr(o.order_id)}',${o.version || 1})">认领</button>` : ''}
+        <button class="btn btn-outline btn-sm" onclick="closeOrderModal()">关闭</button>
+    </div>
+</div>`;
+    } catch (e) {
+        box.innerHTML = `<div class="modal"><h3>工单详情</h3><div class="error-msg">加载失败：${escapeHtml(e.message)}</div><div style="margin-top:16px;text-align:right;"><button class="btn btn-outline btn-sm" onclick="closeOrderModal()">关闭</button></div></div>`;
+    }
+}
+function closeOrderModal() {
+    const box = document.getElementById('order-modal');
+    if (box) { box.style.display = 'none'; box.innerHTML = ''; }
+}
 async function handleOrder(act, id, ver) {
-    if (act === 'show') return alert(`工单 ${id} 详情：🔧开发中弹窗`);
+    if (act === 'show') return showOrderDetail(id);
     if (act === 'claim') {
         try { await http.post(`/api/v1/work-orders/${id}/claim`, { expected_version: Number(ver) }); await loadOrders(); }
         catch (e) { alert('认领失败：' + e.message); }
@@ -424,11 +460,57 @@ async function loadMeds() {
             <td><button class="btn btn-sm btn-outline" onclick="requestChange('${p.elder_id||'elder_demo_a'}','${p.plan_id}',${p.version||1})">申请变更</button></td>
         </tr>`).join('');
 }
-window.requestChange = async (elderId, planId, ver) => {
-    const reason = prompt('请填写变更原因：', '剂量调整');
-    if (!reason) return;
-    try { await http.post('/api/v1/medication-plan-changes', { elder_id:elderId, plan_id:planId, base_plan_version:ver, changes:{ medication_label:'调整中' }, reason }); alert('已提交变更申请'); }
-    catch { alert('🔧开发中：变更申请接口联调'); }
+// ✅ 已接入：POST /medication-plan-changes 真表单（药品名/频次/起止/状态/原因）
+window.requestChange = (elderId, planId, ver) => {
+    const box = document.getElementById('order-modal');
+    if (!box) return;
+    box.innerHTML = `
+<div class="modal">
+    <h3>申请变更用药计划</h3>
+    <div class="form-group"><label class="form-label">药品名称（保持不变可留空）</label><input class="form-input" id="chg-label" placeholder="如 阿司匹林 100mg"></div>
+    <div class="form-group"><label class="form-label">服用时间（HH:MM，逗号分隔；保持不变可留空）</label><input class="form-input" id="chg-times" placeholder="如 08:00,20:00"></div>
+    <div class="form-group"><label class="form-label">起始日（YYYY-MM-DD，可留空）</label><input class="form-input" id="chg-start" placeholder="2026-12-01"></div>
+    <div class="form-group"><label class="form-label">状态（可留空）</label>
+        <select class="form-input select" id="chg-status"><option value="">保持不变</option><option value="active">启用</option><option value="paused">暂停</option></select>
+    </div>
+    <div class="form-group"><label class="form-label">变更原因（必填）</label><input class="form-input" id="chg-reason" placeholder="如 医生要求调整剂量"></div>
+    <div class="error-msg" id="chg-err"></div>
+    <div style="margin-top:12px;text-align:right;">
+        <button class="btn btn-outline btn-sm" onclick="closeOrderModal()">取消</button>
+        <button class="btn btn-primary btn-sm" id="chg-submit" onclick="submitChange('${escapeAttr(elderId)}','${escapeAttr(planId)}',${Number(ver)||1})">提交申请</button>
+    </div>
+</div>`;
+    box.style.display = 'flex';
+};
+window.submitChange = async (elderId, planId, ver) => {
+    const $ = (id) => document.getElementById(id);
+    const reason = $('chg-reason').value.trim();
+    const err = $('chg-err');
+    if (!reason) { err.textContent = '请填写变更原因'; return; }
+    const changes = {};
+    const label = $('chg-label').value.trim();
+    const times = $('chg-times').value.trim();
+    const start = $('chg-start').value.trim();
+    const status = $('chg-status').value;
+    if (label) changes.medication_label = label;
+    if (times) changes.schedule_times = times.split(',').map(s => s.trim()).filter(Boolean);
+    if (start) changes.starts_on = start;
+    if (status) changes.status = status;
+    if (!Object.keys(changes).length) { err.textContent = '至少填写一项变更内容'; return; }
+    if (changes.schedule_times?.some(t => !/^([01]\d|2[0-3]):[0-5]\d$/.test(t))) {
+        err.textContent = '时间格式应为 HH:MM，如 08:00,20:00'; return;
+    }
+    $('chg-submit').disabled = true;
+    err.textContent = '提交中…';
+    try {
+        await http.post('/api/v1/medication-plan-changes', { elder_id:elderId, plan_id:planId, base_plan_version:ver, changes, reason });
+        closeOrderModal();
+        alert('已提交变更申请，等待医生审批');
+        await loadMeds();
+    } catch (e) {
+        err.textContent = '提交失败：' + (e.message || '请稍后重试');
+        $('chg-submit').disabled = false;
+    }
 };
 
 // ===================== 护工：健康异常 =====================
@@ -631,18 +713,51 @@ async function loadDoctorHITL() {
             <td><span class="badge ${gradeBadge[r.grade]||'badge-muted'}">${r.grade}</span></td>
             <td><span class="badge ${reviewBadge[r.review_state]||'badge-muted'}">${r.review_state}</span></td>
             <td>
-                <button class="btn btn-sm btn-success" onclick="resolveHealthRecord('${r.thread_id}')">复核通过</button>
+                <button class="btn btn-sm btn-success" onclick="openHitlReview('${escapeAttr(r.thread_id||'')}')">复核处理</button>
             </td>
         </tr>`).join('');
 }
 // 健康复核表格里每行要有 thread_id（从 r.thread_id 取）+ record_id
 // POST /api/v1/health/hitl/resume  body: {thread_id, decision:"confirm|dismiss|follow_up|escalate", note}
+// ✅ 已接入：四种 decision 下拉，不再写死 confirm
+function openHitlReview(threadId) {
+    const box = document.getElementById('order-modal');
+    if (!box) return;
+    if (!threadId) { alert('该记录缺少 thread_id，无法发起复核'); return; }
+    box.innerHTML = `
+<div class="modal">
+    <h3>健康记录人工复核</h3>
+    <div class="form-group"><label class="form-label">处理决定</label>
+        <select class="form-input select" id="hitl-decision">
+            <option value="confirm">确认异常（confirm）</option>
+            <option value="dismiss">排除误报（dismiss）</option>
+            <option value="follow_up">跟进观察（follow_up）</option>
+            <option value="escalate">升级上报（escalate）</option>
+        </select>
+    </div>
+    <div class="form-group"><label class="form-label">复核备注（必填）</label><input class="form-input" id="hitl-note" placeholder="如 已电话联系长者确认"></div>
+    <div class="error-msg" id="hitl-err"></div>
+    <div style="margin-top:12px;text-align:right;">
+        <button class="btn btn-outline btn-sm" onclick="closeOrderModal()">取消</button>
+        <button class="btn btn-primary btn-sm" onclick="resolveHealthRecord('${escapeAttr(threadId)}')">提交复核</button>
+    </div>
+</div>`;
+    box.style.display = 'flex';
+}
 async function resolveHealthRecord(threadId) {
-    const note = prompt('复核备注：', '已确认异常，处理完成');
-    if (note === null) return;
-    try { await http.post('/api/v1/health/hitl/resume', { thread_id: threadId, decision: 'confirm', note });
+    const decision = document.getElementById('hitl-decision')?.value || 'confirm';
+    const note = document.getElementById('hitl-note')?.value.trim() || '';
+    const err = document.getElementById('hitl-err');
+    if (!note) { if (err) err.textContent = '请填写复核备注'; return; }
+    if (err) err.textContent = '提交中…';
+    try {
+        await http.post('/api/v1/health/hitl/resume', { thread_id: threadId, decision, note });
+        closeOrderModal();
         await loadDoctorHITL();
-    } catch(e) { alert(e.message); }
+    } catch(e) {
+        if (err) err.textContent = '复核失败：' + (e.message || '请稍后重试');
+        else alert(e.message);
+    }
 }
 
 // ===================== 医生：健康趋势 =====================
@@ -713,7 +828,7 @@ async function loadHealth() {
             <td>${r.chief_complaint||'—'}</td>
             <td><span class="badge ${gradeBadge[r.grade]||'badge-muted'}">${r.grade||'—'}</span></td>
             <td><span class="badge ${reviewBadge[r.review_state]||'badge-muted'}">${r.review_state||'—'}</span></td>
-            <td>${r.review_state!=='resolved' && r.review_state!=='none'?`<button class="btn btn-sm btn-outline" onclick="alert('🔧开发中 HITL 弹窗')">复核</button>`:'—'}</td>
+            <td>${r.review_state!=='resolved' && r.review_state!=='none'?`<button class="btn btn-sm btn-outline" onclick="openHitlReview('${escapeAttr(r.thread_id||'')}')">复核</button>`:'—'}</td>
         </tr>`).join('');
 }
 
@@ -979,10 +1094,15 @@ async function loadReport(date) {
 }
 
 // ===================== 工具 =====================
+// ✅ 兜底：后端字段进 innerHTML/内联 onclick 前转义，防引号截断与注入
+function escapeHtml(v) {
+    return String(v ?? '').replace(/[&<>"']/g, c => ({ '&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;' }[c]));
+}
+function escapeAttr(v) { return escapeHtml(v); }
 function fmtTime(v) {
     if (!v) return '—';
     const d = new Date(v);
-    if (isNaN(d.getTime())) return String(v);
+    if (isNaN(d.getTime())) return escapeHtml(v);
     const diff = Math.floor((Date.now() - d.getTime()) / 60000);
     if (diff < 60) return diff + ' 分钟前';
     if (diff < 1440) return Math.floor(diff / 60) + ' 小时前';

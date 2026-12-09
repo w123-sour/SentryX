@@ -158,3 +158,7 @@ class PreferenceRepo:
             for record in self._records
             if record.elder_id == elder_id and record.status == "active"
         ]
+
+    def records(self) -> list[PreferenceRecord]:
+        """对内审计面：保留来源与替代关系（superseded 链）供守护测试核对。"""
+        return list(self._records)

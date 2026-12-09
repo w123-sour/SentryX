@@ -45,3 +45,7 @@ deploy/voice/**/wake_debug/
 deploy/voice/**/*.pem
 deploy/voice/**/*.key
 deploy/voice/**/*.crt
+
+# AC7 断句样例：清单入库，合成音频与运行结果本地生成
+scripts/fixtures/ac7/
+scripts/fixtures/ac7_results.json
