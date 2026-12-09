@@ -5,6 +5,11 @@
 # 声纹/VAD（sherpa-onnx/）不进镜像，随外部语音服务目录分发；残留 zip/temp 不 COPY。
 FROM registry.cn-hangzhou.aliyuncs.com/funasr_repo/funasr:funasr-runtime-sdk-online-cpu-0.1.13
 
-COPY damo/ /workspace/models/damo/
+# 拆层：damo 按子目录 COPY，避免单个 1.76GB 大层上传超时限（个人版 ACR）。
+COPY damo/speech_fsmn_vad_zh-cn-16k-common-onnx/ /workspace/models/damo/speech_fsmn_vad_zh-cn-16k-common-onnx/
+COPY damo/speech_paraformer-large_asr_nat-zh-cn-16k-common-vocab8404-online-onnx/ /workspace/models/damo/speech_paraformer-large_asr_nat-zh-cn-16k-common-vocab8404-online-onnx/
+COPY damo/speech_paraformer-large-vad-punc_asr_nat-zh-cn-16k-common-vocab8404-onnx/ /workspace/models/damo/speech_paraformer-large-vad-punc_asr_nat-zh-cn-16k-common-vocab8404-onnx/
+COPY damo/punc_ct-transformer_zh-cn-common-vad_realtime-vocab272727-onnx/ /workspace/models/damo/punc_ct-transformer_zh-cn-common-vad_realtime-vocab272727-onnx/
+COPY damo/speech_ngram_lm_zh-cn-ai-wesp-fst/ /workspace/models/damo/speech_ngram_lm_zh-cn-ai-wesp-fst/
 COPY thuduj12/ /workspace/models/thuduj12/
 COPY hotwords.txt /workspace/models/hotwords.txt

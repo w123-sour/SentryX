@@ -56,7 +56,9 @@ docker save sentryx-funasr:0.1.13-routeA -o sentryx-funasr-routeA.tar
 docker load -i sentryx-funasr-routeA.tar
 ```
 
-已产出交付件：`deploy/voice/sentryx-funasr-0.1.13-routeA.tar`（2.17GB，sha256 `901503c20da9ed80fe40f020d3e52c562b63b37c6203f2c2a763c87b6848c1f3`，已 `docker load` 回验）。该 tar 被 gitignore 排除、不入库，随交付带外传递；新人 `docker load -i` 后 `compose up` 即可，无需模型源文件。
+已产出交付件：`deploy/voice/sentryx-funasr-0.1.13-routeA.tar`（2.17GB，sha256 `529b921658ddf26271a4967fbc3407b02533b2d622b34939d7e198734e223dba`，已 `docker load` 回验）。该 tar 被 gitignore 排除、不入库，随交付带外传递；新人 `docker load -i` 后 `compose up` 即可，无需模型源文件。
+
+镜像亦已推送阿里云 ACR（个人版实例域名，公开）：`crpi-92xazalt3x5pqy0z.cn-hangzhou.personal.cr.aliyuncs.com/sentryx/sentryx-funasr:0.1.13-routeA`。`docker-compose.yml` 的 funasr 已指向该地址，新人 clone 后 `compose up` 自动 pull，无需 tar 或模型源文件；tar 仅作离线兜底。镜像 manifest digest `sha256:b7b10d9ebf31c3f9df4d3408857644294e3c51fc93998a3641f85115e6b2f9e9`。重建/推送注意：damo 按子目录拆 COPY 层；build 加 `--provenance=false --sbom=false`（个人版 ACR 不认 OCI attestation manifest）；大层上传建议 daemon `max-concurrent-uploads: 1`。
 
 `docker-compose.yml` 的 `funasr` 服务引用该镜像（10096→10095，无模型挂载）。`scripts/dev.ps1` 按三段启动：① FunASR 容器（10096 已被课堂 FunASR 占用时复用、不另起）→ L3 探针门禁 → ③ companion；迁移与建表在中间执行。声纹/VAD（sherpa-onnx/）不进镜像，随外部语音服务目录分发。
 

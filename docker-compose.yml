@@ -35,7 +35,7 @@ services:
   # 段① FunASR：路线 A 镜像（ASR 模型已烤进只读层 /workspace/models），运行时无模型挂载。
   # 10096 若已被课堂 FunASR 占用，dev.ps1 会复用现成容器、不拉起本服务。
   funasr:
-    image: sentryx-funasr:0.1.13-routeA
+    image: crpi-92xazalt3x5pqy0z.cn-hangzhou.personal.cr.aliyuncs.com/sentryx/sentryx-funasr:0.1.13-routeA
     container_name: sentryx-funasr
     platform: linux/amd64
     privileged: true
