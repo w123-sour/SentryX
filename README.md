@@ -56,8 +56,10 @@ docker save sentryx-funasr:0.1.13-routeA -o sentryx-funasr-routeA.tar
 docker load -i sentryx-funasr-routeA.tar
 ```
 
+已产出交付件：`deploy/voice/sentryx-funasr-0.1.13-routeA.tar`（2.17GB，sha256 `901503c20da9ed80fe40f020d3e52c562b63b37c6203f2c2a763c87b6848c1f3`，已 `docker load` 回验）。该 tar 被 gitignore 排除、不入库，随交付带外传递；新人 `docker load -i` 后 `compose up` 即可，无需模型源文件。
+
 `docker-compose.yml` 的 `funasr` 服务引用该镜像（10096→10095，无模型挂载）。`scripts/dev.ps1` 按三段启动：① FunASR 容器（10096 已被课堂 FunASR 占用时复用、不另起）→ L3 探针门禁 → ③ companion；迁移与建表在中间执行。声纹/VAD（sherpa-onnx/）不进镜像，随外部语音服务目录分发。
 
-**信令上游 8765 为外部服务**：复用课堂 asr 信令进程，由成员 1 在部署阶段提供，`dev.ps1` 不启动它。登记处（地址 / 执行人 / 时间）：**尚未提供，待部署阶段填写**；`SPEECH_SIGNALING_URL` 的端口与路径以实际提供方为准。
+**信令上游 8765 为外部服务**：复用课堂 asr 信令进程（课堂工程根 `uv run --env-file .env signaling`），由成员 1 在部署阶段提供，`dev.ps1` 不启动它。登记：地址 `wss://127.0.0.1:8765/ws`（HTTPS/WSS、自签证书）／执行人 成员 1／时间 2026-12-09；TLS 握手实测 TLSv1.3 OK，token/presence 走 Redis db3。`SPEECH_SIGNALING_URL` 以该登记为准。
 
-**AC6/AC7 当前状态：部分达成 / 待部署验证。** 路线 A 镜像 L3 已 PASS（wss→ASR 非空转写）；AC6/AC7 的完整链路须待外部 8765 拉起并登记、L3 就绪后复验，在此之前不写“通过”。
+**AC6/AC7 当前状态：部署前置已就绪 / 待语音侧 WS 用例复验。** 路线 A 镜像 L3 PASS；`dev.ps1` 全链路（复用 10096 + L3 门禁 + 迁移）实跑 PASS；外部 8765 已拉起并登记。AC6/AC7 的信令 WS 会话用例由成员 4 语音侧触发复验，在此之前不写“通过”。
