@@ -1,0 +1,743 @@
+/* ============================================================
+   颐养小伴 · 统一 SPA · Hash 路由
+   ------------------------------------------------------------
+   单入口 / 登录页 → 按角色跳 dashboard → 所有菜单可点
+   未实现功能 → 渲染 .under-construction 占位组件
+   ============================================================ */
+
+// ===================== API 层 =====================
+const API_BASE = location.origin;
+
+function token() { return localStorage.getItem('token') || ''; }
+function setToken(t) { localStorage.setItem('token', t); }
+
+async function api(path, options = {}) {
+    const headers = {
+        'Content-Type': 'application/json',
+        ...(token() ? { Authorization: `Bearer ${token()}` } : {}),
+        ...(options.headers || {}),
+    };
+    const res = await fetch(API_BASE + path, { ...options, headers });
+    if (res.status === 401) { localStorage.clear(); location.hash = '#/login'; throw new Error('未授权'); }
+    const json = await res.json().catch(() => ({}));
+    if (!res.ok) throw new Error(json.detail || `HTTP ${res.status}`);
+    return json.data ?? json;
+}
+const http = {
+    get:   (p, q) => api(p + (q ? '?' + new URLSearchParams(q).toString() : '')),
+    post:  (p, b) => api(p, { method: 'POST', body: JSON.stringify(b) }),
+    patch: (p, b) => api(p, { method: 'PATCH', body: JSON.stringify(b) }),
+    del:   (p)    => api(p, { method: 'DELETE' }),
+};
+
+// ===================== Mock 数据 =====================
+const MOCK = {
+    orders: [
+        { order_id:'order_001', elder_id:'elder_demo_a', kind:'missed_dose', status:'open', assignee_id:null, detail:'降压药 08:00 未确认，已重试 2 次', created_at:Date.now()-15*60000 },
+        { order_id:'order_002', elder_id:'elder_demo_b', kind:'sensitive_event', status:'open', assignee_id:null, detail:'System One 检测到"头晕、站不稳"', created_at:Date.now()-5*60000 },
+        { order_id:'order_003', elder_id:'elder_demo_c', kind:'health_alert', status:'in_progress', assignee_id:'staff_demo_a', detail:'昨夜血压 178/105，超过 yellow 阈值', created_at:Date.now()-2*3600000 },
+    ],
+    plans: [
+        { plan_id:'plan_001', elder_id:'elder_demo_a', medication_label:'苯磺酸氨氯地平片 5mg', schedule_times:['08:00','20:00'], starts_on:'2026-12-01', status:'active', version:2 },
+        { plan_id:'plan_002', elder_id:'elder_demo_a', medication_label:'二甲双胍 0.5g', schedule_times:['08:00','12:00','18:00'], starts_on:'2026-12-01', status:'active', version:1 },
+    ],
+    healthRecords: [
+        { record_id:'hr_001', elder_id:'elder_demo_a', recorded_at:Date.now()-86400000, systolic:142, diastolic:88, sleep_hours:7.5, mood:'良好', chief_complaint:null, grade:'green', review_state:'none' },
+        { record_id:'hr_002', elder_id:'elder_demo_a', recorded_at:Date.now()-172800000, systolic:178, diastolic:105, sleep_hours:5, mood:'一般', chief_complaint:'头晕', grade:'red', review_state:'pending_staff' },
+        { record_id:'hr_003', elder_id:'elder_demo_a', recorded_at:Date.now()-259200000, systolic:138, diastolic:82, sleep_hours:8, mood:'良好', chief_complaint:null, grade:'green', review_state:'none' },
+    ],
+    elders: [
+        { elder_id:'elder_demo_a', display_name:'王奶奶', status:'active', version:1 },
+        { elder_id:'elder_demo_b', display_name:'李爷爷', status:'active', version:1 },
+        { elder_id:'elder_demo_c', display_name:'张奶奶', status:'active', version:1 },
+    ],
+    media: [
+        { media_id:'media_opera_01', media_type:'opera', title:'红楼梦·天上掉下个林妹妹', genre:'越剧', era:'1980s', duration_seconds:280, license_ref:'public_domain', status:'published', version:1 },
+        { media_id:'media_movie_01', media_type:'movie', title:'地道战', genre:'抗战', era:'1965', duration_seconds:5820, license_ref:'public_domain', status:'published', version:1 },
+    ],
+};
+const KIND_LABEL = { missed_dose:'漏服提醒', sensitive_event:'敏感事件', health_alert:'健康告警', help_request:'求助', identity_verify:'身份验证' };
+
+// ===================== 状态 =====================
+let state = { role: '', displayName: '', actorId: '' };
+
+// ===================== 登录 =====================
+async function doLogin(username, password) {
+    const data = await http.post('/api/v1/auth/login', { username, password });
+    setToken(data.access_token);
+    // 登录接口只返回 token，再调 me 拿完整 actor（role/actor_id/elder_id）
+    const me = await http.get('/api/v1/auth/me');
+    state.role = me.role;
+    state.displayName = username;
+    state.actorId = me.actor_id;
+    state.elderId = me.elder_id || null;
+    localStorage.setItem('role', me.role);
+    localStorage.setItem('name', username);
+    localStorage.setItem('actor', me.actor_id);
+    return roleHome(me.role);
+}
+function roleHome(role) {
+    return ({
+        staff:    '#/nurse/orders',
+        doctor:   '#/doctor/health',
+        operator: '#/operator/elders',
+        family:   '#/family/report',
+    })[role] || '#/login';
+}
+function logout() { localStorage.clear(); location.hash = '#/login'; }
+
+// ===================== 守卫 =====================
+async function ensureAuth() {
+    if (!token()) return '#/login';
+    try {
+        const ctx = await http.get('/api/v1/auth/me');
+        state.role = ctx.role;
+        state.displayName = ctx.display_name || ctx.actor_id;
+        state.actorId = ctx.actor_id;
+        localStorage.setItem('role', ctx.role);
+        localStorage.setItem('name', state.displayName);
+        localStorage.setItem('actor', state.actorId);
+        return null;
+    } catch { localStorage.clear(); return '#/login'; }
+}
+
+// ===================== 路由表 =====================
+// { hash: [允许角色, 页面渲染函数, 页面标题] }
+const ROUTES = {
+    'login':    [null,       renderLogin,          '登录'],
+    // 护工
+    'nurse/orders':   [['staff'],            renderNurseOrders,   '工单看板'],
+    'nurse/meds':     [['staff'],            renderNurseMeds,     '用药计划'],
+    'nurse/health':   [['staff'],            ()=>underConstr('健康异常告警列表'), '健康异常'],
+    'nurse/profile':  [['staff'],            ()=>underConstr('个人设置 / 工牌信息'), '我的'],
+    // 医生
+    'doctor/health':  [['doctor'],           renderDoctorHealth,  '健康趋势'],
+    'doctor/meds':    [['doctor'],           renderDoctorMeds,    '用药管理'],
+    'doctor/review':  [['doctor'],           ()=>underConstr('护工变更申请审批'), '变更审批'],
+    'doctor/hitl':    [['doctor'],           ()=>underConstr('健康异常人工复核 HITL'), '健康复核'],
+    // 运营
+    'operator/elders':   [['operator'],  renderOperatorElders,   '长者'],
+    'operator/rooms':    [['operator'],  renderOperatorRooms,    '房间'],
+    'operator/devices':  [['operator'],  renderOperatorDevices,  '设备'],
+    'operator/personas': [['operator'],  renderOperatorPersonas, '人设'],
+    'operator/access':   [['operator'],  renderOperatorAccess,   '权限绑定'],
+    'operator/media':    [['operator'],  renderOperatorMedia,    '媒体资源'],
+    // 家属
+    'family/report': [['family'],            renderFamilyReport,    '每日日报'],
+};
+
+// ===================== 路由引擎 =====================
+async function route() {
+    let hash = location.hash.replace(/^#\//, '').replace(/\/$/, '');
+    if (!hash) hash = 'login';
+
+    // 登录页无需守卫
+    if (hash === 'login') { renderLogin(); return; }
+
+    // 认证守卫
+    const redirect = await ensureAuth();
+    if (redirect) { location.hash = '#/login'; return; }
+
+    // 查路由
+    const entry = ROUTES[hash];
+    if (!entry) { location.hash = roleHome(state.role); return; }
+
+    const [allowedRoles, renderer, title] = entry;
+
+    // 角色守卫
+    if (allowedRoles && !allowedRoles.includes(state.role)) {
+        location.hash = roleHome(state.role); return;
+    }
+
+    // 渲染
+    document.title = `颐养小伴 · ${title}`;
+    renderShell(title, hash, renderer);
+}
+
+window.addEventListener('hashchange', route);
+
+// ===================== Shell 布局 =====================
+function renderShell(pageTitle, currentHash, contentFn) {
+    // 侧边栏配置：按角色分组
+    const nav = {
+        staff: [
+            { g:'工单', items:[
+                { t:'工单看板', h:'nurse/orders', i:'📋' },
+                { t:'用药计划', h:'nurse/meds', i:'💊' },
+                { t:'健康异常', h:'nurse/health', i:'❤️' },
+            ]},
+            { g:'设置', items:[
+                { t:'我的', h:'nurse/profile', i:'👤' },
+            ]},
+        ],
+        doctor: [
+            { g:'临床', items:[
+                { t:'健康趋势', h:'doctor/health', i:'📈' },
+                { t:'用药管理', h:'doctor/meds', i:'💊' },
+                { t:'变更审批', h:'doctor/review', i:'📝' },
+                { t:'健康复核', h:'doctor/hitl', i:'🩺' },
+            ]},
+        ],
+        operator: [
+            { g:'资源', items:[
+                { t:'长者', h:'operator/elders', i:'👴' },
+                { t:'房间', h:'operator/rooms', i:'🏠' },
+                { t:'设备', h:'operator/devices', i:'📱' },
+                { t:'人设', h:'operator/personas', i:'🎭' },
+            ]},
+            { g:'配置', items:[
+                { t:'权限绑定', h:'operator/access', i:'🔐' },
+                { t:'媒体资源', h:'operator/media', i:'🎬' },
+            ]},
+        ],
+        family: [
+            { g:'家庭', items:[
+                { t:'每日日报', h:'family/report', i:'📮' },
+            ]},
+        ],
+    }[state.role] || [];
+
+    document.body.className = 'role-' + state.role;
+
+    const app = document.getElementById('app');
+    app.innerHTML = `
+<div class="app">
+    <aside class="sidebar">
+        <div class="sidebar-logo">颐养小伴</div>
+        ${nav.map(g => `
+            <div class="nav-group">
+                <div class="nav-group-title">${g.g}</div>
+                ${g.items.map(it => `
+                    <div class="nav-item ${currentHash === it.h ? 'active' : ''}" data-h="${it.h}">
+                        <span>${it.i}</span>${it.t}
+                    </div>
+                `).join('')}
+            </div>
+        `).join('')}
+    </aside>
+    <main class="main">
+        <div class="topbar">
+            <div>
+                <div class="page-title">${pageTitle}</div>
+                <div class="page-sub">角色：${roleLabel(state.role)} · ${state.displayName}</div>
+            </div>
+            <div class="user-badge">
+                <span class="role-pill">${state.role}</span>
+                <span>${state.displayName}</span>
+                <button class="btn btn-outline btn-sm" id="btn-logout">退出</button>
+            </div>
+        </div>
+        <div id="page-content"></div>
+    </main>
+</div>`;
+
+    // 绑定 nav 点击
+    app.querySelectorAll('.nav-item').forEach(n => {
+        n.onclick = () => { location.hash = '#/' + n.dataset.h; };
+    });
+    document.getElementById('btn-logout').onclick = logout;
+
+    // 渲染具体页面内容
+    contentFn();
+}
+
+function roleLabel(r) { return ({ staff:'护工', doctor:'医生', operator:'运营', family:'家属' })[r] || r; }
+
+// ===================== 登录页 =====================
+function renderLogin() {
+    document.title = '颐养小伴 · 登录';
+    document.body.className = '';
+    const app = document.getElementById('app');
+    app.innerHTML = `
+<div class="login-wrap">
+    <div class="login-card">
+        <div class="login-logo">🏥</div>
+        <div class="login-title">颐养小伴</div>
+        <div class="login-sub">3D 数字人语音陪伴工单智能体 · 管理后台</div>
+        <div class="form-group">
+            <label class="form-label">账号</label>
+            <input id="inp-user" class="form-input" placeholder="如 staff_demo_a">
+        </div>
+        <div class="form-group">
+            <label class="form-label">密码</label>
+            <input id="inp-pass" class="form-input" type="password" placeholder="如 teach-staff-a">
+        </div>
+        <button class="btn btn-primary" id="btn-login">登录</button>
+        <div class="error-msg" id="err"></div>
+        <div class="login-hint">
+            <strong>演示账号（见 platform/seed.py）：</strong><br>
+            · 护工 <code>staff_demo_a</code> / <code>teach-staff-a</code> · building_a 权限<br>
+            · 医生 <code>doctor_demo_a</code> / <code>teach-doctor</code> · elder_demo_a 权限<br>
+            · 家属 <code>family_demo_a</code> / <code>teach-family</code> · elder_demo_a 权限<br>
+            · 运营 <code>operator_demo_a</code> / <code>teach-operator</code> · 全局权限<br>
+            <br>
+            长者平板端独立入口：<a href="/pad/" target="_blank">/pad/</a>（设备自动登录，不走此页）
+        </div>
+    </div>
+</div>`;
+
+    const $u = document.getElementById('inp-user');
+    const $p = document.getElementById('inp-pass');
+    const $b = document.getElementById('btn-login');
+    const $e = document.getElementById('err');
+
+    async function submit() {
+        const u = $u.value.trim(), p = $p.value.trim();
+        if (!u || !p) { $e.textContent = '请填写账号密码'; return; }
+        $b.disabled = true; $e.textContent = '';
+        try {
+            const target = await doLogin(u, p);
+            location.hash = target;
+        } catch (err) { $e.textContent = err.message; }
+        finally { $b.disabled = false; }
+    }
+    $b.onclick = submit;
+    $p.addEventListener('keydown', e => { if (e.key === 'Enter') submit(); });
+    $u.focus();
+}
+
+// ===================== 占位页 =====================
+function underConstr(feature) {
+    document.getElementById('page-content').innerHTML = `
+<div class="under-construction">
+    <div class="uc-icon">🚧</div>
+    <div class="uc-title">${feature}</div>
+    <div class="uc-desc">页面骨架已搭好，后端功能还在开发中。<br>菜单按钮全可点，点进来就是这里～</div>
+</div>`;
+}
+
+// ===================== 护工：工单 =====================
+function renderNurseOrders() {
+    const pc = document.getElementById('page-content');
+    pc.innerHTML = `
+<div class="stats-grid">
+    <div class="stat-card"><div class="stat-label">待处理</div><div class="stat-value danger" id="s-open">0</div></div>
+    <div class="stat-card"><div class="stat-label">处理中</div><div class="stat-value warning" id="s-prog">0</div></div>
+    <div class="stat-card"><div class="stat-label">今日已关闭</div><div class="stat-value success" id="s-close">0</div></div>
+    <div class="stat-card"><div class="stat-label">敏感事件</div><div class="stat-value danger" id="s-sens">0</div></div>
+</div>
+<div class="card">
+    <div class="card-header">
+        <div class="card-title">工单列表</div>
+        <select class="form-input select" style="width:160px;" id="f-status">
+            <option value="">全部状态</option><option value="open">待处理</option>
+            <option value="in_progress">处理中</option><option value="closed">已关闭</option>
+        </select>
+    </div>
+    <table><thead><tr>
+        <th>类型</th><th>长者</th><th>详情</th><th>状态</th><th>创建时间</th><th>操作</th>
+    </tr></thead><tbody id="orders-body"></tbody></table>
+</div>`;
+    loadOrders();
+    document.getElementById('f-status').onchange = loadOrders;
+}
+
+async function loadOrders() {
+    let orders = MOCK.orders;
+    try {
+        const page = await http.get('/api/v1/work-orders');
+        orders = page.items || page || orders;
+    } catch {}
+    const f = document.getElementById('f-status')?.value || '';
+    const filtered = f ? orders.filter(o => o.status === f) : orders;
+
+    document.getElementById('s-open').textContent = orders.filter(o => o.status==='open').length;
+    document.getElementById('s-prog').textContent = orders.filter(o => o.status==='in_progress').length;
+    document.getElementById('s-close').textContent = orders.filter(o => o.status==='closed').length;
+    document.getElementById('s-sens').textContent = orders.filter(o => o.kind==='sensitive_event' && o.status!=='closed').length;
+
+    const tbody = document.getElementById('orders-body');
+    if (!filtered.length) { tbody.innerHTML = `<tr><td colspan="6" style="text-align:center;color:var(--text-muted);padding:40px;">暂无工单</td></tr>`; return; }
+    tbody.innerHTML = filtered.map(o => `
+        <tr>
+            <td><span class="badge ${o.kind==='sensitive_event'?'badge-danger':'badge-info'}">${KIND_LABEL[o.kind]||o.kind}</span></td>
+            <td>${o.elder_id||'—'}</td>
+            <td style="max-width:280px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">${o.detail||'—'}</td>
+            <td><span class="badge ${o.status==='open'?'badge-danger':o.status==='in_progress'?'badge-warning':'badge-success'}">${o.status}</span></td>
+            <td style="color:var(--text-muted);">${fmtTime(o.created_at)}</td>
+            <td>
+                <button class="btn btn-sm btn-outline" data-act="show" data-id="${o.order_id}">详情</button>
+                ${o.status==='open'?`<button class="btn btn-sm btn-success" data-act="claim" data-id="${o.order_id}" data-v="${o.version||1}">认领</button>`:''}
+            </td>
+        </tr>`).join('');
+    tbody.querySelectorAll('[data-act]').forEach(b => b.onclick = () => handleOrder(b.dataset.act, b.dataset.id, b.dataset.v));
+}
+
+async function handleOrder(act, id, ver) {
+    if (act === 'show') return alert(`工单 ${id} 详情：🔧开发中弹窗\n（当前路由已全可点击，弹窗 UI 待做）`);
+    if (act === 'claim') {
+        try { await http.post(`/api/v1/work-orders/${id}/claim`, { expected_version: Number(ver) }); } catch {}
+        await loadOrders();
+    }
+}
+
+// ===================== 护工：用药计划 =====================
+function renderNurseMeds() {
+    const pc = document.getElementById('page-content');
+    pc.innerHTML = `
+<div class="card">
+    <div class="card-header"><div class="card-title">本楼栋用药计划</div></div>
+    <table><thead><tr><th>长者</th><th>药品</th><th>频次</th><th>状态</th><th>版本</th><th>操作</th></tr></thead><tbody id="meds-body"></tbody></table>
+</div>`;
+    loadMeds();
+}
+async function loadMeds() {
+    let plans = MOCK.plans;
+    try {
+        const page = await http.get('/api/v1/elders/elder_demo_a/medications');
+        plans = page.items || page || [];
+    } catch {}
+    if (!plans.length) plans = MOCK.plans;
+    document.getElementById('meds-body').innerHTML = plans.map(p => `
+        <tr>
+            <td>${p.elder_id||'elder_demo_a'}</td>
+            <td>${p.medication_label}</td>
+            <td>${(p.schedule_times||[]).join('、')}</td>
+            <td><span class="badge ${p.status==='active'?'badge-success':'badge-muted'}">${p.status}</span></td>
+            <td>v${p.version}</td>
+            <td><button class="btn btn-sm btn-outline" onclick="requestChange('${p.elder_id||'elder_demo_a'}','${p.plan_id}',${p.version||1})">申请变更</button></td>
+        </tr>`).join('');
+}
+window.requestChange = async (elderId, planId, ver) => {
+    const reason = prompt('请填写变更原因：', '剂量调整');
+    if (!reason) return;
+    try { await http.post('/api/v1/medication-plan-changes', { elder_id:elderId, plan_id:planId, base_plan_version:ver, changes:{ medication_label:'调整中' }, reason }); alert('已提交变更申请'); }
+    catch { alert('🔧开发中：变更申请接口联调'); }
+};
+
+// ===================== 医生：健康趋势 =====================
+function renderDoctorHealth() {
+    const elderId = state.elderId || 'elder_demo_a';
+    const pc = document.getElementById('page-content');
+    pc.innerHTML = `
+<div class="stats-grid">
+    <div class="stat-card"><div class="stat-label">今日采集完成率</div><div class="stat-value" id="h-completion">—</div></div>
+    <div class="stat-card"><div class="stat-label">异常记录</div><div class="stat-value danger" id="h-abnormal">—</div></div>
+    <div class="stat-card"><div class="stat-label">待复核</div><div class="stat-value warning" id="h-pending">—</div></div>
+    <div class="stat-card"><div class="stat-label">覆盖长者</div><div class="stat-value" id="h-elders">1</div></div>
+</div>
+<div class="card">
+    <div class="card-header"><div class="card-title">血压趋势（高压 / 低压）</div><div style="color:var(--text-muted);font-size:12px;">elder_id = ${elderId}</div></div>
+    <svg id="bp-chart" viewBox="0 0 600 200" style="width:100%;height:220px;" preserveAspectRatio="none"></svg>
+</div>
+<div class="card">
+    <div class="card-header"><div class="card-title">健康记录明细</div>
+        <select class="form-input select" style="width:140px;" id="f-grade">
+            <option value="">全部 grade</option><option value="green">green</option>
+            <option value="yellow">yellow</option><option value="red">red</option>
+        </select>
+    </div>
+    <table><thead><tr>
+        <th>时间</th><th>高压</th><th>低压</th><th>睡眠(h)</th><th>情绪</th><th>主诉</th><th>grade</th><th>复核</th><th>操作</th>
+    </tr></thead><tbody id="hr-body"></tbody></table>
+</div>`;
+    loadHealth();
+    document.getElementById('f-grade').onchange = loadHealth;
+}
+async function loadHealth() {
+    const elderId = state.elderId || 'elder_demo_a';
+    let recs = [];
+    try {
+        const page = await http.get(`/api/v1/elders/${elderId}/health-records`);
+        recs = page.items || page || [];
+    } catch {}
+    if (!recs.length) recs = MOCK.healthRecords;
+
+    // === stats 真数据 ===
+    const uniqueElders = [...new Set(recs.map(r => r.elder_id).filter(Boolean))];
+    const today = new Date(); today.setHours(0,0,0,0);
+    const todayCount = recs.filter(r => new Date(r.recorded_at) >= today).length;
+    const abnormal = recs.filter(r => r.grade !== 'green' && r.grade !== null).length;
+    const pending = recs.filter(r => r.review_state && r.review_state !== 'none' && r.review_state !== 'resolved').length;
+
+    document.getElementById('h-completion').textContent = todayCount > 0 ? (Math.min(100, todayCount * 100) + '%') : (recs.length > 0 ? '100%' : '—');
+    document.getElementById('h-abnormal').textContent = abnormal;
+    document.getElementById('h-pending').textContent = pending;
+    document.getElementById('h-elders').textContent = Math.max(1, uniqueElders.length);
+
+    // === SVG 血压趋势图 ===
+    drawBPChart(recs);
+
+    // === 明细表格 ===
+    const g = document.getElementById('f-grade')?.value || '';
+    const filtered = g ? recs.filter(r => r.grade === g) : recs;
+    const gradeBadge = { green:'badge-success', yellow:'badge-warning', red:'badge-danger', undetermined:'badge-muted' };
+    const reviewBadge = { none:'badge-muted', pending_staff:'badge-warning', pending_doctor:'badge-danger', resolved:'badge-success' };
+    const tbody = document.getElementById('hr-body');
+    if (!filtered.length) { tbody.innerHTML = `<tr><td colspan="9" style="text-align:center;color:var(--text-muted);padding:40px;">暂无记录</td></tr>`; return; }
+    tbody.innerHTML = filtered.map(r => `
+        <tr>
+            <td style="color:var(--text-muted);">${fmtTime(r.recorded_at)}</td>
+            <td>${r.systolic??'—'}</td><td>${r.diastolic??'—'}</td>
+            <td>${r.sleep_hours??'—'}</td><td>${r.mood||'—'}</td>
+            <td>${r.chief_complaint||'—'}</td>
+            <td><span class="badge ${gradeBadge[r.grade]||'badge-muted'}">${r.grade||'—'}</span></td>
+            <td><span class="badge ${reviewBadge[r.review_state]||'badge-muted'}">${r.review_state||'—'}</span></td>
+            <td>${r.review_state!=='resolved' && r.review_state!=='none'?`<button class="btn btn-sm btn-outline" onclick="alert('🔧开发中 HITL 弹窗')">复核</button>`:'—'}</td>
+        </tr>`).join('');
+}
+
+// SVG 血压趋势折线图：x=时间, y=mmHg, 两条线 systolic(红)/diastolic(蓝)
+function drawBPChart(recs) {
+    const svg = document.getElementById('bp-chart');
+    if (!svg) return;
+    // 先按时间排序
+    const sorted = [...recs].sort((a,b) => new Date(a.recorded_at) - new Date(b.recorded_at));
+    if (!sorted.length) {
+        svg.innerHTML = `<text x="50%" y="50%" text-anchor="middle" fill="var(--text-muted)" font-size="13">暂无血压数据</text>`;
+        return;
+    }
+    const W = 600, H = 200, padL = 48, padR = 16, padT = 16, padB = 32;
+    const chartW = W - padL - padR, chartH = H - padT - padB;
+
+    const ys = sorted.flatMap(r => [r.systolic||0, r.diastolic||0]).filter(v => v > 0);
+    const yMin = Math.max(50, Math.min(...ys) - 10);
+    const yMax = Math.min(220, Math.max(...ys) + 10);
+    const xMin = new Date(sorted[0].recorded_at).getTime();
+    const xMax = new Date(sorted[sorted.length-1].recorded_at).getTime();
+    const xSpan = Math.max(1, xMax - xMin);
+
+    const xOf = (t) => padL + ((new Date(t).getTime() - xMin) / xSpan) * chartW;
+    const yOf = (v) => padT + chartH - ((v - yMin) / (yMax - yMin)) * chartH;
+
+    // 网格 y 轴刻度
+    const yTicks = 4;
+    let grid = '';
+    for (let i = 0; i <= yTicks; i++) {
+        const v = yMin + (yMax - yMin) * (i / yTicks);
+        const y = yOf(v);
+        grid += `<line x1="${padL}" y1="${y}" x2="${padL+chartW}" y2="${y}" stroke="rgba(255,255,255,0.06)" stroke-width="1"/>`;
+        grid += `<text x="${padL-8}" y="${y+4}" text-anchor="end" fill="var(--text-muted)" font-size="10">${Math.round(v)}</text>`;
+    }
+
+    // x 轴刻度（最多 6 个）
+    const xTicks = Math.min(sorted.length, 6);
+    for (let i = 0; i < xTicks; i++) {
+        const idx = Math.round(i * (sorted.length - 1) / Math.max(1, xTicks - 1));
+        const r = sorted[idx];
+        const x = xOf(r.recorded_at);
+        grid += `<line x1="${x}" y1="${padT}" x2="${x}" y2="${padT+chartH}" stroke="rgba(255,255,255,0.04)" stroke-width="1"/>`;
+        const t = new Date(r.recorded_at);
+        const label = `${t.getMonth()+1}/${t.getDate()}`;
+        grid += `<text x="${x}" y="${H-12}" text-anchor="middle" fill="var(--text-muted)" font-size="10">${label}</text>`;
+    }
+
+    // 告警阈值：systolic>160, diastolic>100
+    const dangerS = yOf(160);
+    const dangerD = yOf(100);
+    grid += `<line x1="${padL}" y1="${dangerS}" x2="${padL+chartW}" y2="${dangerS}" stroke="rgba(239,68,68,0.2)" stroke-width="1" stroke-dasharray="4 4"/>`;
+    grid += `<text x="${padL+chartW}" y="${dangerS-4}" text-anchor="end" fill="rgba(239,68,68,0.5)" font-size="9">高压警戒 160</text>`;
+
+    // systolic 线
+    const ptsS = sorted.filter(r => r.systolic).map(r => `${xOf(r.recorded_at)},${yOf(r.systolic)}`).join(' ');
+    // diastolic 线
+    const ptsD = sorted.filter(r => r.diastolic).map(r => `${xOf(r.recorded_at)},${yOf(r.diastolic)}`).join(' ');
+
+    let dots = '';
+    sorted.forEach(r => {
+        if (r.systolic) dots += `<circle cx="${xOf(r.recorded_at)}" cy="${yOf(r.systolic)}" r="3.5" fill="#ef4444"/>`;
+        if (r.diastolic) dots += `<circle cx="${xOf(r.recorded_at)}" cy="${yOf(r.diastolic)}" r="3.5" fill="#3b82f6"/>`;
+    });
+
+    // 图例
+    const legendX = padL;
+    const legendY = padT - 4;
+    const legend = `
+        <circle cx="${legendX}" cy="${legendY}" r="3.5" fill="#ef4444"/>
+        <text x="${legendX+8}" y="${legendY+4}" fill="var(--text-muted)" font-size="11">高压 (systolic)</text>
+        <circle cx="${legendX+120}" cy="${legendY}" r="3.5" fill="#3b82f6"/>
+        <text x="${legendX+128}" y="${legendY+4}" fill="var(--text-muted)" font-size="11">低压 (diastolic)</text>`;
+
+    svg.innerHTML = grid + legend +
+        (ptsS ? `<polyline fill="none" stroke="#ef4444" stroke-width="2" points="${ptsS}" opacity="0.9"/>` : '') +
+        (ptsD ? `<polyline fill="none" stroke="#3b82f6" stroke-width="2" points="${ptsD}" opacity="0.9"/>` : '') +
+        dots;
+}
+
+// ===================== 医生：用药管理 =====================
+function renderDoctorMeds() {
+    const pc = document.getElementById('page-content');
+    pc.innerHTML = `
+<div class="card">
+    <div class="card-header">
+        <div class="card-title">用药计划</div>
+        <button class="btn btn-success" onclick="showCreatePlan()">+ 新增用药</button>
+    </div>
+    <table><thead><tr><th>长者</th><th>药品</th><th>频次</th><th>起始日</th><th>状态</th><th>版本</th></tr></thead><tbody id="plans-body"></tbody></table>
+</div>`;
+    loadDocMeds();
+}
+async function loadDocMeds() {
+    let plans = [];
+    try {
+        const page = await http.get('/api/v1/elders/elder_demo_a/medications');
+        plans = page.items || page || [];
+    } catch {}
+    if (!plans.length) plans = MOCK.plans;
+    document.getElementById('plans-body').innerHTML = plans.map(p => `
+        <tr>
+            <td>${p.elder_id||'elder_demo_a'}</td><td>${p.medication_label}</td>
+            <td>${(p.schedule_times||[]).join('、')}</td><td>${p.starts_on}</td>
+            <td><span class="badge ${p.status==='active'?'badge-success':'badge-muted'}">${p.status}</span></td>
+            <td>v${p.version}</td>
+        </tr>`).join('');
+}
+window.showCreatePlan = () => {
+    const elderId = prompt('长者 ID：', 'elder_demo_a'); if (!elderId) return;
+    const drug = prompt('药品名（如 阿司匹林 100mg）：'); if (!drug) return;
+    const times = prompt('频次（HH:MM 逗号分隔，如 08:00,20:00）：'); if (!times) return;
+    const start = prompt('起始日（YYYY-MM-DD）：', new Date().toISOString().slice(0,10)); if (!start) return;
+    http.post(`/api/v1/elders/${elderId}/medications`, { medication_label:drug, schedule_times:times.split(',').map(s=>s.trim()), starts_on:start, status:'active' })
+        .then(() => loadDocMeds()).catch(e => alert(e.message));
+};
+
+// ===================== 运营：长者 =====================
+function renderOperatorElders() {
+    opList('elders', '长者列表', [['elder_id','display_name','status','version']], MOCK.elders);
+}
+function renderOperatorRooms() {
+    opList('rooms', '房间列表', [['room_id','room_label','building_id','bed_count','status']], [
+        { room_id:'room_01', room_label:'101室', building_id:'building_a', bed_count:1, status:'active' }
+    ]);
+}
+function renderOperatorDevices() {
+    opList('devices', '设备列表', [['device_id','label','status','binding']], [
+        { device_id:'pad_demo_01', label:'101室-平板', status:'online', binding:'elder_demo_a' }
+    ]);
+}
+function renderOperatorPersonas() {
+    opList('personas', '人设列表', [['persona_id','display_name','vrm_ref','voice_ref','status']], [
+        { persona_id:'persona_granddaughter', display_name:'孙女', vrm_ref:'vrm/granddaughter.vrm', voice_ref:'voice/female-young.wav', status:'published' }
+    ]);
+}
+function renderOperatorAccess() {
+    const pc = document.getElementById('page-content');
+    pc.innerHTML = `
+<div class="card">
+    <div class="card-header"><div class="card-title">权限绑定（真实 API · 共 5 条种子数据）</div>
+        <button class="btn btn-success" onclick="alert('🔧开发中：scope 校验由后端强制执行（staff→building, family/doctor→elder 不能混填）')">+ 新增</button>
+    </div>
+    <table><thead><tr><th>绑定 ID</th><th>角色</th><th>actor_id</th><th>scope</th><th>长者绑定</th><th>状态</th></tr></thead>
+    <tbody id="bind-body">加载中...</tbody></table>
+    <p style="margin-top:12px;color:var(--text-muted);font-size:12px;">⚠️ 硬约束：后端按角色隔离 scope — staff 只能绑 building，family/doctor 只能绑 elder，operator 全局。</p>
+</div>`;
+    loadAccess();
+}
+async function loadAccess() {
+    let items = [];
+    try {
+        const page = await http.get('/api/v1/access-bindings');
+        items = page.items || page || [];
+    } catch {}
+    const tbody = document.getElementById('bind-body');
+    if (!items.length) { tbody.innerHTML = `<tr><td colspan="6" style="text-align:center;color:var(--text-muted);padding:40px;">暂无绑定</td></tr>`; return; }
+    tbody.innerHTML = items.map(b => `
+        <tr>
+            <td style="color:var(--text-muted);font-size:12px;">${b.binding_id}</td>
+            <td><span class="badge badge-info">${b.role}</span></td>
+            <td>${b.actor_id}</td>
+            <td>${b.building_id ? `building=${b.building_id}` : '—'}</td>
+            <td>${b.elder_id || '—'}</td>
+            <td><span class="badge ${b.status==='active'?'badge-success':'badge-muted'}">${b.status}</span></td>
+        </tr>`).join('');
+}
+function renderOperatorMedia() {
+    const pc = document.getElementById('page-content');
+    pc.innerHTML = `
+<div class="card">
+    <div class="card-header"><div class="card-title">媒体资源（戏曲 / 老电影）</div>
+        <button class="btn btn-success" onclick="alert('🔧开发中：表单待做，必须填 license_ref 版权字段')">+ 新增媒体</button>
+    </div>
+    <table><thead><tr><th>类型</th><th>标题</th><th>流派</th><th>年代</th><th>时长(s)</th><th>版权</th><th>状态</th></tr></thead>
+    <tbody>${MOCK.media.map(m => `
+        <tr>
+            <td><span class="badge ${m.media_type==='opera'?'badge-info':'badge-warning'}">${m.media_type}</span></td>
+            <td>${m.title}</td><td>${m.genre||'—'}</td><td>${m.era||'—'}</td>
+            <td>${m.duration_seconds}</td><td style="color:var(--text-muted);font-size:12px;">${m.license_ref}</td>
+            <td><span class="badge ${m.status==='published'?'badge-success':'badge-muted'}">${m.status}</span></td>
+        </tr>`).join('')}</tbody></table>
+    <p style="margin-top:16px;color:var(--text-muted);font-size:12px;">⚠️ 版权硬约束：仅 public_domain / licensed / teaching 三种值可用。不得导入版权内容。</p>
+</div>`;
+}
+
+async function opList(resKey, title, colDefs, mockData) {
+    const endpoint = '/api/v1/' + resKey;
+    let items = mockData;
+    try {
+        const page = await http.get(endpoint);
+        if (page.items?.length) items = page.items;
+    } catch {}
+    const pc = document.getElementById('page-content');
+    const head = colDefs.flat().filter((v,i,a) => a.indexOf(v)===i);
+    pc.innerHTML = `
+<div class="card">
+    <div class="card-header"><div class="card-title">${title}</div>
+        <button class="btn btn-success" onclick="opCreate('${resKey}')">+ 新增</button>
+    </div>
+    <table><thead><tr>${head.map(c=>`<th>${c}</th>`).join('')}<th>操作</th></tr></thead>
+    <tbody>${items.length ? items.map(r => `<tr>${head.map(c => `<td>${c==='status'?`<span class="badge ${r[c]==='active'?'badge-success':'badge-muted'}">${r[c]}</span>`:r[c]??'—'}</td>`).join('')}<td><button class="btn btn-sm btn-outline" onclick="alert('🔧开发中编辑弹窗')">编辑</button></td></tr>`).join('') : `<tr><td colspan="${head.length+1}" style="text-align:center;color:var(--text-muted);padding:40px;">暂无数据（🔧开发中：operator 权限联调）</td></tr>`}</tbody></table>
+</div>`;
+}
+window.opCreate = async (key) => {
+    const name = prompt('名称：'); if (!name) return;
+    try {
+        const body = key === 'devices' ? { label: name }
+                  : key === 'personas' ? { display_name: name, vrm_ref: 'vrm/demo.vrm', voice_ref: 'voice/demo.wav' }
+                  : key === 'rooms' ? { room_label: name, building_id: 'building_a', bed_count: 1 }
+                  : { display_name: name };
+        await http.post('/api/v1/' + key, body);
+        route();
+    } catch (e) { alert(e.message); }
+};
+
+// ===================== 家属：日报 =====================
+function renderFamilyReport() {
+    const pc = document.getElementById('page-content');
+    const today = new Date().toISOString().slice(0,10);
+    pc.innerHTML = `
+<div class="stats-grid">
+    <div class="stat-card"><div class="stat-label">血压</div><div class="stat-value">—</div></div>
+    <div class="stat-card"><div class="stat-label">睡眠(h)</div><div class="stat-value">—</div></div>
+</div>
+<div class="card">
+    <div class="card-header"><div class="card-title">每日语音日报</div><div style="color:var(--text-muted);font-size:13px;">${today}</div></div>
+    <div id="report-body">加载中...</div>
+</div>
+<p style="text-align:center;color:var(--text-muted);font-size:12px;">
+    🔧开发中：结构化数据摘要 · 等后端日报生成器返回结构化字段
+</p>`;
+    loadReport(today);
+}
+async function loadReport(date) {
+    let r;
+    try {
+        r = await http.get(`/api/v1/family/reports/daily?elder_id=elder_demo_a&business_date=${date}&format=json`);
+    } catch { r = null; }
+    const body = document.getElementById('report-body');
+    if (r && r.status === 'empty') { body.innerHTML = `<div style="text-align:center;color:var(--text-muted);padding:40px;">今天暂无日报～</div>`; return; }
+    if (r && r.status === 'ready') {
+        body.innerHTML = `
+<div style="margin-bottom:16px;">${r.summary||'—'}</div>
+<audio controls src="${r.audio_url||''}" style="width:100%;"></audio>
+<p style="margin-top:12px;color:var(--text-muted);font-size:12px;">最后更新：${r.updated_at?fmtTime(r.updated_at):'—'} · report v${r.report_version}</p>`;
+    } else {
+        // mock 日报
+        body.innerHTML = `
+<div style="margin-bottom:16px;">奶奶今天精神很好～<br>血压 142/88 正常，昨晚睡了 7.5 小时。主动和小伴聊了 3 次，共 25 分钟。</div>
+<div style="color:var(--text-muted);font-size:12px;">🔧开发中：后端日报生成器联调 · 此为 mock 数据</div>`;
+    }
+}
+
+// ===================== 工具 =====================
+function fmtTime(v) {
+    if (!v) return '—';
+    const d = new Date(v);
+    if (isNaN(d.getTime())) return String(v);
+    const diff = Math.floor((Date.now() - d.getTime()) / 60000);
+    if (diff < 60) return diff + ' 分钟前';
+    if (diff < 1440) return Math.floor(diff / 60) + ' 小时前';
+    return d.toLocaleDateString();
+}
+
+// ===================== 启动 =====================
+route();

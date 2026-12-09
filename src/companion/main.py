@@ -1,7 +1,10 @@
 """Composition root for the five Day01 domains."""
 
-from collections.abc import AsyncIterator, Mapping, Sequence
+from __future__ import annotations
+
+from collections.abc import AsyncIterator, Mapping
 from contextlib import asynccontextmanager
+from datetime import UTC, datetime
 from pathlib import Path
 
 import uvicorn
@@ -10,19 +13,436 @@ from fastapi.staticfiles import StaticFiles
 
 from companion.care.api import router as care_router
 from companion.config import get_settings
-from companion.contracts.ports import Authorizer, DomainPort
+from companion.contracts.ports import AuthContext, Authorizer, DomainPort
 from companion.dialogue.api import router as dialogue_router
 from companion.infra.db import create_engine, create_session_factory
 from companion.infra.redis import create_redis
 from companion.platform.api import router as platform_router
 from companion.platform.authorizer import PlatformAuthorizer
 from companion.platform.db_store import SqlPlatformRepository
-from companion.platform.http import install_http, ops
+from companion.platform.http import ContractError, install_http, ops
 from companion.platform.port import PlatformPort
 from companion.platform.store import PlatformStore
 from companion.services.api import router as services_router
 from companion.voice.api import SignalingPort
 from companion.voice.api import router as voice_router
+
+
+def _now_utc() -> datetime:
+    return datetime.now(UTC)
+
+
+# ============================================================
+# ★ Day01 Mock Ports —— care/services/dialogue 域还没真实 Port 实现，
+#   这里用内存 mock 返回 dict，让 expose() → envelope() 链路能跑通。
+#   后续各域真实 Port 落地时替换即可。
+# ============================================================
+
+
+class _MockCarePort:
+    """care 域内存 Mock —— 工单 / 用药 / 健康 / 变更审批."""
+
+    def __init__(self) -> None:
+        now = _now_utc()
+        self._orders: list[dict] = [
+            {
+                "order_id": "order_001",
+                "elder_id": "elder_demo_a",
+                "kind": "missed_dose",
+                "source_event_id": "evt_001",
+                "status": "open",
+                "assignee_id": None,
+                "detail": "降压药 08:00 未确认，已重试 2 次",
+                "created_at": now,
+                "building_id": "building_a",
+                "closed_at": None,
+                "resolution": None,
+                "version": 1,
+            },
+            {
+                "order_id": "order_002",
+                "elder_id": "elder_demo_b",
+                "kind": "sensitive_event",
+                "source_event_id": "evt_002",
+                "status": "open",
+                "assignee_id": None,
+                "detail": "System One 检测到头晕、站不稳",
+                "created_at": now,
+                "building_id": "building_b",
+                "closed_at": None,
+                "resolution": None,
+                "version": 1,
+            },
+            {
+                "order_id": "order_003",
+                "elder_id": "elder_demo_c",
+                "kind": "health_alert",
+                "source_event_id": "evt_003",
+                "status": "in_progress",
+                "assignee_id": "staff_demo_a",
+                "detail": "昨夜血压 178/105，超过 yellow 阈值",
+                "created_at": now,
+                "building_id": "building_a",
+                "closed_at": None,
+                "resolution": None,
+                "version": 1,
+            },
+        ]
+        self._plans: list[dict] = [
+            {
+                "plan_id": "plan_001",
+                "elder_id": "elder_demo_a",
+                "medication_label": "苯磺酸氨氯地平片 5mg",
+                "schedule_times": ["08:00", "20:00"],
+                "starts_on": "2026-12-01",
+                "status": "active",
+                "version": 2,
+            },
+            {
+                "plan_id": "plan_002",
+                "elder_id": "elder_demo_a",
+                "medication_label": "二甲双胍 0.5g",
+                "schedule_times": ["08:00", "12:00", "18:00"],
+                "starts_on": "2026-12-01",
+                "status": "active",
+                "version": 1,
+            },
+        ]
+        self._healths: list[dict] = [
+            {
+                "record_id": "hr_001",
+                "elder_id": "elder_demo_a",
+                "thread_id": "thread_hr_001",
+                "recorded_at": now,
+                "systolic": 142,
+                "diastolic": 88,
+                "sleep_hours": 7.5,
+                "mood": "良好",
+                "chief_complaint": None,
+                "grade": "green",
+                "review_state": "none",
+                "missing_fields": [],
+                "matched_rules": [],
+            },
+            {
+                "record_id": "hr_002",
+                "elder_id": "elder_demo_a",
+                "thread_id": "thread_hr_002",
+                "recorded_at": now,
+                "systolic": 178,
+                "diastolic": 105,
+                "sleep_hours": 5,
+                "mood": "一般",
+                "chief_complaint": "头晕",
+                "grade": "red",
+                "review_state": "pending_staff",
+                "missing_fields": [],
+                "matched_rules": ["bp_high"],
+            },
+            {
+                "record_id": "hr_003",
+                "elder_id": "elder_demo_a",
+                "thread_id": "thread_hr_003",
+                "recorded_at": now,
+                "systolic": 138,
+                "diastolic": 82,
+                "sleep_hours": 8,
+                "mood": "良好",
+                "chief_complaint": None,
+                "grade": "green",
+                "review_state": "none",
+                "missing_fields": [],
+                "matched_rules": [],
+            },
+        ]
+        self._changes: list[dict] = []
+
+    async def execute(self, operation: str, actor: AuthContext, arguments: dict) -> object:
+        elder_id = arguments.get("elder_id")
+        match operation:
+            case "list_plans":
+                items = [p for p in self._plans if elder_id is None or p["elder_id"] == elder_id]
+                return {"items": items, "total": len(items), "limit": 50, "offset": 0}
+            case "create_plan":
+                body = arguments["body"]
+                p = {
+                    "plan_id": f"plan_mock_{len(self._plans) + 1}",
+                    "elder_id": elder_id or actor.actor_id,
+                    "medication_label": body.medication_label,
+                    "schedule_times": body.schedule_times,
+                    "starts_on": body.starts_on,
+                    "status": "active",
+                    "version": 1,
+                }
+                self._plans.append(p)
+                return p
+            case "update_plan":
+                plan_id = arguments["plan_id"]
+                plan = next(p for p in self._plans if p["plan_id"] == plan_id)
+                plan["version"] += 1
+                if (
+                    hasattr(arguments["body"], "medication_label")
+                    and arguments["body"].medication_label
+                ):
+                    plan["medication_label"] = arguments["body"].medication_label
+                return plan
+            case "confirm_reminder":
+                body = arguments["body"]
+                plan = next(p for p in self._plans if p["plan_id"] == arguments["plan_id"])
+                return {
+                    "reminder_id": body.reminder_id,
+                    "plan_id": plan["plan_id"],
+                    "elder_id": plan["elder_id"],
+                    "scheduled_at": _now_utc(),
+                    "plan_version": plan["version"],
+                    "state": "confirmed",
+                    "last_outcome": body.result,
+                    "updated_at": _now_utc(),
+                }
+            case "list_work_orders":
+                return {
+                    "items": list(self._orders),
+                    "total": len(self._orders),
+                    "limit": 50,
+                    "offset": 0,
+                }
+            case "get_work_order":
+                return next(o for o in self._orders if o["order_id"] == arguments["order_id"])
+            case "create_work_order":
+                body = arguments["body"]
+                o = {
+                    "order_id": f"order_mock_{len(self._orders) + 1}",
+                    "elder_id": body.elder_id,
+                    "kind": body.kind,
+                    "source_event_id": f"evt_mock_{len(self._orders) + 1}",
+                    "status": "open",
+                    "assignee_id": None,
+                    "detail": body.detail or "",
+                    "created_at": _now_utc(),
+                    "building_id": body.building_id,
+                    "closed_at": None,
+                    "resolution": None,
+                    "version": 1,
+                }
+                self._orders.append(o)
+                return o
+            case "claim_work_order":
+                order_id = arguments["order_id"]
+                o = next(x for x in self._orders if x["order_id"] == order_id)
+                o["status"] = "in_progress"
+                o["assignee_id"] = actor.actor_id
+                o["version"] += 1
+                return o
+            case "close_work_order":
+                order_id = arguments["order_id"]
+                o = next(x for x in self._orders if x["order_id"] == order_id)
+                o["status"] = "closed"
+                o["closed_at"] = _now_utc()
+                o["version"] += 1
+                return o
+            case "record_health":
+                body = arguments["body"]
+                elder = elder_id or actor.elder_id or "elder_demo_a"
+                h = {
+                    "record_id": f"hr_mock_{len(self._healths) + 1}",
+                    "elder_id": elder,
+                    "thread_id": body.thread_id or f"thread_mock_{len(self._healths) + 1}",
+                    "recorded_at": _now_utc(),
+                    "systolic": body.systolic,
+                    "diastolic": body.diastolic,
+                    "sleep_hours": body.sleep_hours,
+                    "mood": body.mood,
+                    "chief_complaint": body.chief_complaint,
+                    "grade": body.grade or "green",
+                    "review_state": "none",
+                    "missing_fields": [],
+                    "matched_rules": [],
+                }
+                self._healths.append(h)
+                return h
+            case "list_health_records":
+                items = [h for h in self._healths if elder_id is None or h["elder_id"] == elder_id]
+                items.sort(key=lambda r: r["recorded_at"], reverse=True)
+                return {"items": items, "total": len(items), "limit": 50, "offset": 0}
+            case "review_health":
+                body = arguments["body"]
+                h = next(x for x in self._healths if x["record_id"] == body.record_id)
+                h["review_state"] = "resolved"
+                return h
+            case "list_plan_changes":
+                return {
+                    "items": list(self._changes),
+                    "total": len(self._changes),
+                    "limit": 50,
+                    "offset": 0,
+                }
+            case "request_plan_change":
+                body = arguments["body"]
+                c = {
+                    "change_id": f"change_mock_{len(self._changes) + 1}",
+                    "elder_id": body.elder_id,
+                    "plan_id": body.plan_id,
+                    "requested_by": actor.actor_id,
+                    "reason": body.reason,
+                    "proposed_changes": body.changes,
+                    "status": "pending",
+                    "version": 1,
+                    "requested_at": _now_utc(),
+                    "reviewed_by": None,
+                    "reviewed_at": None,
+                    "review_note": None,
+                }
+                self._changes.append(c)
+                return c
+            case "review_plan_change":
+                change_id = arguments["change_id"]
+                body = arguments["body"]
+                c = next(x for x in self._changes if x["change_id"] == change_id)
+                c["status"] = body.decision
+                c["reviewed_by"] = actor.actor_id
+                c["reviewed_at"] = _now_utc()
+                c["review_note"] = body.note or ""
+                return c
+            case _:
+                raise ContractError(503, "DEPENDENCY_UNAVAILABLE", f"care.{operation} 未实现")
+
+
+class _MockServicesPort:
+    """services 域内存 Mock —— media + daily report."""
+
+    def __init__(self) -> None:
+        self._media = [
+            {
+                "media_id": "media_opera_01",
+                "title": "红楼梦·天上掉下个林妹妹",
+                "media_type": "opera",
+                "genre": "越剧",
+                "era": "1980s",
+                "artist": "",
+                "duration_seconds": 280,
+                "media_url": "/mock/opera_01.mp4",
+                "copyright_status": "public_domain",
+                "license_ref": "public_domain",
+                "status": "published",
+                "version": 1,
+            },
+            {
+                "media_id": "media_movie_01",
+                "title": "地道战",
+                "media_type": "movie",
+                "genre": "抗战",
+                "era": "1965",
+                "artist": "",
+                "duration_seconds": 5820,
+                "media_url": "/mock/movie_01.mp4",
+                "copyright_status": "public_domain",
+                "license_ref": "public_domain",
+                "status": "published",
+                "version": 1,
+            },
+            {
+                "media_id": "media_opera_02",
+                "title": "穆桂英挂帅",
+                "media_type": "opera",
+                "genre": "豫剧",
+                "era": "1959",
+                "artist": "",
+                "duration_seconds": 3600,
+                "media_url": "/mock/opera_02.mp4",
+                "copyright_status": "public_domain",
+                "license_ref": "public_domain",
+                "status": "published",
+                "version": 1,
+            },
+        ]
+
+    async def execute(self, operation: str, actor: AuthContext, arguments: dict) -> object:
+        match operation:
+            case "search_media":
+                filters = arguments.get("filters")
+                items = list(self._media)
+                if filters and getattr(filters, "genre", None):
+                    items = [m for m in items if m["genre"] == filters.genre]
+                if filters and getattr(filters, "media_type", None):
+                    items = [m for m in items if m["media_type"] == filters.media_type]
+                return {"items": items, "total": len(items), "limit": 50, "offset": 0}
+            case "get_playback":
+                return {
+                    "playback_url": f"/mock-media/{arguments['media_id']}.mp4",
+                    "expires_at": None,
+                }
+            case "update_media_progress":
+                return None
+            case "create_media":
+                return {"media_id": f"media_mock_{len(self._media) + 1}"}
+            case "update_media":
+                return {"media_id": arguments["media_id"]}
+            case "get_daily_report":
+                elder_id = arguments.get("elder_id") or actor.elder_id
+                return {
+                    "elder_id": elder_id,
+                    "business_date": arguments.get("business_date", _now_utc().date().isoformat()),
+                    "status": "ready",
+                    "report_version": 1,
+                    "summary": (
+                        "奶奶今天精神很好～血压 142/88 正常，昨晚睡了 7.5 小时。"
+                        "主动和小伴聊了 3 次，共 25 分钟。"
+                    ),
+                    "audio_url": None,
+                    "updated_at": _now_utc().isoformat(),
+                }
+            case _:
+                raise ContractError(503, "DEPENDENCY_UNAVAILABLE", f"services.{operation} 未实现")
+
+
+class _MockDialoguePort:
+    """dialogue 域内存 Mock —— System One + S2 responder."""
+
+    async def execute(self, operation: str, actor: AuthContext, arguments: dict) -> object:
+        if operation != "create_dialogue":
+            raise ContractError(503, "DEPENDENCY_UNAVAILABLE", f"dialogue.{operation} 未实现")
+        body = arguments["body"]
+        text = (
+            body.text
+            if hasattr(body, "text")
+            else (body.get("text") if isinstance(body, dict) else "")
+        )
+        text = text or ""
+        text.lower()
+        route, reply, media_action = "agent", "嗯嗯，奶奶说的我都听着呢～您今天心情怎么样呀？", None
+        if "越剧" in text or "红楼梦" in text:
+            route, reply, media_action = (
+                "direct",
+                "好的，这就为您播放越剧《红楼梦》选段",
+                {"type": "play", "media_id": "media_opera_01", "volume": None},
+            )
+        elif "地道战" in text or "老电影" in text:
+            route, reply, media_action = (
+                "direct",
+                "为您播放老电影《地道战》",
+                {"type": "play", "media_id": "media_movie_01", "volume": None},
+            )
+        elif "天气" in text:
+            route, reply = "direct", "今天北京晴天，22 度，适合出门晒晒太阳～"
+        elif "头晕" in text or "难受" in text or "跌倒" in text:
+            route, reply = "handoff", "奶奶您先坐好，我马上通知护工过来看看！"
+        elif "戏曲" in text or "豫剧" in text:
+            route, reply, media_action = (
+                "direct",
+                "好的，为您播放豫剧《穆桂英挂帅》",
+                {"type": "play", "media_id": "media_opera_02", "volume": None},
+            )
+        return {
+            "reply_text": reply,
+            "route": route,
+            "needs_clarification": False,
+            "client_action": media_action,
+        }
+
+
+# ============================================================
+# ★ FastAPI 装配
+# ============================================================
 
 
 @asynccontextmanager
@@ -32,8 +452,6 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
     redis = create_redis(settings)
     app.state.session_factory = create_session_factory(engine)
     app.state.redis = redis
-    # ★ 默认运行形态切真库：仅当用的是导入期内存默认装配时才换，保护测试注入的 Fake；
-    #   测试走 ASGITransport 不触发 lifespan，CI 不受影响
     if settings.platform_store == "db" and app.state.authorizer is _default_authorizer:
         repo = SqlPlatformRepository(app.state.session_factory)
         app.state.authorizer = PlatformAuthorizer(repo)
@@ -50,10 +468,9 @@ def create_app(
     authorizer: Authorizer | None = None,
     domain_ports: Mapping[str, DomainPort] | None = None,
     signaling_port: SignalingPort | None = None,
-    signaling_origins: Sequence[str] = (),
+    signaling_origins: tuple[str, ...] = (),
+    web_dist: Path | None = None,
     pad_dist: Path | None = None,
-    backoffice_dist: Path | None = None,
-    family_dist: Path | None = None,
 ) -> FastAPI:
     app = FastAPI(title="SentryX_颐养", version="1.0.0", lifespan=lifespan)
     app.state.authorizer = authorizer
@@ -72,28 +489,26 @@ def create_app(
         app.include_router(router)
     if pad_dist is not None:
         app.mount("/pad", StaticFiles(directory=pad_dist, html=True), name="pad")
-    if backoffice_dist is not None:
-        app.mount(
-            "/backoffice", StaticFiles(directory=backoffice_dist, html=True), name="backoffice"
-        )
-    if family_dist is not None:
-        app.mount("/family", StaticFiles(directory=family_dist, html=True), name="family")
+    if web_dist is not None:
+        app.mount("/", StaticFiles(directory=web_dist, html=True), name="web")
     return app
 
 
+web_build = Path("frontend/web")
 pad_build = Path("frontend/pad/dist")
-backoffice_build = Path("frontend/backoffice")
-family_build = Path("frontend/family")
 
-# ★ 装配默认用真实平台实现；测试仍可传 Fake 覆盖，create_app() 无参保持 fail-closed
 _default_store = PlatformStore()
 _default_authorizer = PlatformAuthorizer(_default_store)
 app = create_app(
     authorizer=_default_authorizer,
-    domain_ports={"platform": PlatformPort(_default_store)},
+    domain_ports={
+        "platform": PlatformPort(_default_store),
+        "care": _MockCarePort(),
+        "services": _MockServicesPort(),
+        "dialogue": _MockDialoguePort(),
+    },
+    web_dist=web_build if web_build.is_dir() else None,
     pad_dist=pad_build if pad_build.is_dir() else None,
-    backoffice_dist=backoffice_build if backoffice_build.is_dir() else None,
-    family_dist=family_build if family_build.is_dir() else None,
 )
 
 

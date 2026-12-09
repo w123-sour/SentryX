@@ -1,0 +1,148 @@
+/* ============ 统一 SPA 样式 ============ */
+
+:root {
+    /* 深色 · 后台通用 */
+    --bg: #1a1d24;
+    --bg-elev: #232731;
+    --bg-card: #2c313c;
+    --border: #3a3f4d;
+    --text: #e5e7eb;
+    --text-muted: #9ca3af;
+    --accent: #6366f1;
+    --accent-hover: #818cf8;
+    --success: #10b981;
+    --warning: #f59e0b;
+    --danger: #ef4444;
+    --info: #3b82f6;
+}
+body.role-family, body.role-nurse, body.role-doctor, body.role-operator { /* keep dark */ }
+/* 家属 H5 走独立浅色主题 */
+body.role-family {
+    --bg: #fdf6f0; --bg-elev: #f5ede4; --bg-card: #ffffff; --border: #e8e0d8;
+    --text: #3d2e2a; --text-muted: #8b7a74; --accent: #d9a890; --accent-hover: #b88a74;
+}
+
+* { box-sizing: border-box; margin: 0; padding: 0; }
+html, body {
+    font-family: "PingFang SC","Microsoft YaHei",system-ui,sans-serif;
+    background: var(--bg); color: var(--text);
+    font-size: 14px; line-height: 1.6; min-height: 100vh;
+}
+a { color: var(--accent); text-decoration: none; }
+a:hover { color: var(--accent-hover); }
+button { font-family: inherit; }
+
+/* ============ 登录页 ============ */
+.login-wrap {
+    min-height: 100vh; display: flex; align-items: center; justify-content: center;
+    background: radial-gradient(circle at 30% 20%, #2c313c, var(--bg));
+}
+.login-card {
+    background: var(--bg-card); border: 1px solid var(--border);
+    border-radius: 16px; padding: 48px 56px; min-width: 420px;
+    box-shadow: 0 24px 64px rgba(0,0,0,0.4);
+}
+.login-logo { font-size: 40px; text-align: center; margin-bottom: 8px; }
+.login-title { font-size: 26px; font-weight: 600; text-align: center; margin-bottom: 4px; }
+.login-sub { color: var(--text-muted); text-align: center; margin-bottom: 32px; font-size: 13px; }
+.form-group { margin-bottom: 16px; }
+.form-label { display: block; margin-bottom: 6px; color: var(--text-muted); font-size: 12px; }
+.form-input {
+    width: 100%; padding: 12px 16px; font-size: 14px;
+    background: var(--bg-elev); border: 1px solid var(--border);
+    border-radius: 8px; color: var(--text); transition: border-color 0.2s;
+}
+.form-input:focus { outline: none; border-color: var(--accent); }
+.form-input.select { appearance: none; background-image: url("data:image/svg+xml;utf8,<svg xmlns='http://www.w3.org/2000/svg' width='12' height='12' viewBox='0 0 12 12'><path fill='%239ca3af' d='M2 4l4 4 4-4'/></svg>"); background-repeat: no-repeat; background-position: right 12px center; }
+.btn {
+    padding: 10px 18px; font-size: 13px; border: none; border-radius: 6px;
+    cursor: pointer; transition: background 0.15s; font-weight: 500;
+}
+.btn-primary { background: var(--accent); color: white; width: 100%; padding: 14px; font-size: 15px; }
+.btn-primary:hover { background: var(--accent-hover); }
+.btn-primary:disabled { opacity: 0.5; cursor: not-allowed; }
+.btn-outline { background: transparent; color: var(--accent); border: 1px solid var(--border); }
+.btn-outline:hover { background: var(--bg-elev); }
+.btn-sm { padding: 5px 10px; font-size: 12px; }
+.btn-success { background: var(--success); color: white; }
+.btn-success:hover { opacity: 0.9; }
+.btn-danger { background: var(--danger); color: white; }
+.btn-danger:hover { opacity: 0.9; }
+.btn-warn { background: var(--warning); color: var(--bg); }
+
+.error-msg { color: var(--danger); margin-top: 12px; font-size: 13px; min-height: 18px; }
+.login-hint {
+    margin-top: 24px; padding: 16px; background: var(--bg-elev);
+    border: 1px dashed var(--border); border-radius: 8px;
+    font-size: 12px; color: var(--text-muted); line-height: 1.8;
+}
+.login-hint code { color: var(--accent); }
+
+/* ============ Dashboard 通用 ============ */
+.app { display: grid; grid-template-columns: 220px 1fr; min-height: 100vh; }
+.sidebar { background: var(--bg-elev); border-right: 1px solid var(--border); padding: 24px 16px; }
+.sidebar-logo { font-size: 18px; font-weight: 700; color: var(--accent); margin-bottom: 32px; padding: 0 8px; }
+.nav-group { margin-bottom: 20px; }
+.nav-group-title {
+    font-size: 11px; color: var(--text-muted); text-transform: uppercase; letter-spacing: 2px;
+    padding: 0 8px; margin-bottom: 8px;
+}
+.nav-item {
+    display: flex; align-items: center; gap: 10px;
+    padding: 10px 12px; border-radius: 8px;
+    color: var(--text-muted); cursor: pointer;
+    transition: all 0.15s; margin-bottom: 2px; font-size: 13px;
+}
+.nav-item:hover { background: var(--bg-card); color: var(--text); }
+.nav-item.active { background: var(--accent); color: white; }
+.nav-item .badge { margin-left: auto; }
+
+.main { padding: 28px 36px; overflow-y: auto; }
+.topbar { display: flex; justify-content: space-between; align-items: center; margin-bottom: 28px; padding-bottom: 16px; border-bottom: 1px solid var(--border); }
+.page-title { font-size: 22px; font-weight: 600; }
+.page-sub { color: var(--text-muted); font-size: 13px; margin-top: 4px; }
+.user-badge { display: flex; align-items: center; gap: 12px; }
+.role-pill { padding: 4px 10px; border-radius: 999px; font-size: 12px; background: var(--bg-card); border: 1px solid var(--border); }
+
+/* ============ 卡片/表格/徽章 ============ */
+.card { background: var(--bg-card); border: 1px solid var(--border); border-radius: 12px; padding: 20px; margin-bottom: 20px; }
+.card-header { display: flex; justify-content: space-between; align-items: center; margin-bottom: 16px; padding-bottom: 12px; border-bottom: 1px solid var(--border); }
+.card-title { font-size: 15px; font-weight: 600; }
+
+table { width: 100%; border-collapse: collapse; }
+th, td { padding: 11px 14px; text-align: left; border-bottom: 1px solid var(--border); font-size: 13px; }
+th { color: var(--text-muted); font-weight: 500; font-size: 12px; text-transform: uppercase; letter-spacing: 0.5px; }
+tr:hover td { background: rgba(99,102,241,0.04); }
+
+.badge { display: inline-block; padding: 3px 10px; border-radius: 999px; font-size: 11px; font-weight: 500; }
+.badge-success { background: rgba(16,185,129,0.15); color: var(--success); }
+.badge-warning { background: rgba(245,158,11,0.15); color: var(--warning); }
+.badge-danger  { background: rgba(239,68,68,0.15); color: var(--danger); }
+.badge-info    { background: rgba(59,130,246,0.15); color: var(--info); }
+.badge-muted   { background: rgba(156,163,175,0.15); color: var(--text-muted); }
+
+.stats-grid { display: grid; grid-template-columns: repeat(4, 1fr); gap: 14px; margin-bottom: 24px; }
+.stat-card { background: var(--bg-card); border: 1px solid var(--border); border-radius: 12px; padding: 20px; }
+.stat-label { color: var(--text-muted); font-size: 12px; margin-bottom: 6px; }
+.stat-value { font-size: 28px; font-weight: 700; }
+.stat-value.danger { color: var(--danger); }
+.stat-value.warning { color: var(--warning); }
+.stat-value.success { color: var(--success); }
+
+/* ============ 占位 / 开发中 ============ */
+.under-construction {
+    text-align: center; padding: 80px 20px;
+    background: var(--bg-card); border: 1px dashed var(--border);
+    border-radius: 12px;
+}
+.uc-icon { font-size: 64px; margin-bottom: 16px; }
+.uc-title { font-size: 20px; font-weight: 600; margin-bottom: 8px; }
+.uc-desc { color: var(--text-muted); font-size: 13px; max-width: 480px; margin: 0 auto; }
+
+/* ============ Modal ============ */
+.modal-backdrop { position: fixed; inset: 0; background: rgba(0,0,0,0.6); display: flex; align-items: center; justify-content: center; z-index: 100; }
+.modal { background: var(--bg-card); border: 1px solid var(--border); border-radius: 12px; padding: 28px; min-width: 420px; max-width: 560px; }
+.modal h3 { margin-bottom: 16px; font-size: 17px; }
+
+/* ============ 角色对应 ============ */
+.role-family .stats-grid { grid-template-columns: repeat(2, 1fr); }
