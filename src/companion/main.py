@@ -28,6 +28,8 @@ from companion.platform.stream import verify_stream_token
 from companion.services.api import router as services_router
 from companion.voice.api import SignalingPort
 from companion.voice.api import router as voice_router
+from companion.voice.domain_port import VoiceDomainPort
+from companion.voice.runtime import SpeechConfig, SpeechRuntime
 
 
 def _now_utc() -> datetime:
@@ -552,10 +554,15 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
     if settings.platform_store == "db" and app.state.authorizer is _default_authorizer:
         repo = SqlPlatformRepository(app.state.session_factory)
         app.state.authorizer = PlatformAuthorizer(repo)
-        app.state.domain_ports["platform"] = PlatformPort(repo)
+        app.state.domain_ports["platform"] = PlatformPort(
+            repo,
+            on_binding_revoked=_speech.close_device if _speech is not None else None,
+        )
     try:
         yield
     finally:
+        if _speech is not None:
+            await _speech.aclose()
         await redis.aclose()
         await engine.dispose()
 
@@ -654,14 +661,34 @@ _default_authorizer = PlatformAuthorizer(_default_store)
 _settings = get_settings()
 _dialogue_port = build_dialogue_port() if _settings.dialogue_port == "real" else _MockDialoguePort()
 
+# 语音能力开关：空 SPEECH_INTERNAL_TOKEN = 显式关闭（_speech=None，voice 端口不挂载，
+# signaling_port=None → /rtc/* 503、/ws/signaling 1013）。
+# 构造零副作用：不建连、不起任务、不读模型；连接只在首次 offer()/serve() 的 _ensure_channel 建立。
+_speech = (
+    SpeechRuntime(SpeechConfig.from_settings(_settings))
+    if _settings.speech_internal_token
+    else None
+)
+_signaling_origins = tuple(
+    origin.strip() for origin in _settings.signaling_origins.split(",") if origin.strip()
+)
+_domain_ports: dict[str, DomainPort] = {
+    "platform": PlatformPort(
+        _default_store,
+        on_binding_revoked=_speech.close_device if _speech is not None else None,
+    ),
+    "care": _MockCarePort(),
+    "services": _MockServicesPort(),
+    "dialogue": _dialogue_port,
+}
+if _speech is not None:
+    _domain_ports["voice"] = VoiceDomainPort(_speech)
+
 app = create_app(
     authorizer=_default_authorizer,
-    domain_ports={
-        "platform": PlatformPort(_default_store),
-        "care": _MockCarePort(),
-        "services": _MockServicesPort(),
-        "dialogue": _dialogue_port,
-    },
+    domain_ports=_domain_ports,
+    signaling_port=_speech,
+    signaling_origins=_signaling_origins,
     web_dist=web_build if web_build.is_dir() else None,
     pad_dist=pad_build if pad_build.is_dir() else None,
     stream_jwt_secret=_settings.stream_jwt_secret,
