@@ -98,38 +98,6 @@ services:
         max-size: "20m"
         max-file: "3"
 
-  # 段② 自建语音信令：成员 4 voice_signaling_service.py（Python 3.12）。
-  # 把 companion 代理过来的 WebRTC 音频桥接 FunASR 2pass，返回 call_text 事件。
-  # companion 通过 ws://127.0.0.1:8765 + SPEECH_INTERNAL_TOKEN 连接本服务。
-  voice-signaling:
-    build:
-      context: .
-      dockerfile: Dockerfile.voice_signaling
-    container_name: sentryx-voice-signaling
-    depends_on:
-      funasr:
-        condition: service_healthy
-    ports:
-      - "${SIGNALING_PORT:-8765}:8765"
-    command: >
-      uv run python scripts/voice_signaling_service.py
-      --host 0.0.0.0
-      --port 8765
-      --funasr-url wss://sentryx-funasr:10095
-      --funasr-insecure
-      --token ${SPEECH_INTERNAL_TOKEN:-dev-token}
-    healthcheck:
-      test: ["CMD-SHELL", "python3 -c \"import socket; s=socket.create_connection(('127.0.0.1',8765),timeout=3); s.close()\""]
-      interval: 5s
-      timeout: 3s
-      retries: 10
-    restart: unless-stopped
-    logging:
-      driver: json-file
-      options:
-        max-size: "20m"
-        max-file: "3"
-
 volumes:
   companion_pgdata:
   companion_redisdata:
