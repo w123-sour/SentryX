@@ -38,6 +38,9 @@ class Settings(BaseSettings):
     device_token_ttl_seconds: int = 86400
     staff_token_ttl_seconds: int = 28800
     family_token_ttl_seconds: int = 604800
+    # Stream 公开端点短寿命 token（成员 5 钉板 b：只证身份不授内容权，10 分钟过期）
+    stream_jwt_secret: str = "dev-only-stream-secret-change-me"
+    stream_jwt_ttl_seconds: int = 600  # 10 分钟
 
     # Dialogue Port：real=Day02 完整链路（默认，成员 2 Day03 入口测试用），mock=无依赖演示模式
     dialogue_port: Literal["real", "mock"] = "real"
