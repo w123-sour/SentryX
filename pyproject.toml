@@ -23,6 +23,9 @@ dependencies = [
     "langgraph>=0.2",
     "langchain-core>=0.3",
     "httpx>=0.27",
+    # 语音信令代理的轻量 WS 客户端（runtime.py 与 day03 测试 import）；
+    # 非语音重依赖，进主依赖。sherpa-onnx/onnxruntime/funasr 等仍留 audio extra。
+    "websockets>=15",
 ]
 
 [project.optional-dependencies]

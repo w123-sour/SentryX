@@ -8,6 +8,7 @@ CAS、床位容量、重复授权等数据完整性规则在仓储实现内（�
 
 from __future__ import annotations
 
+from collections.abc import Awaitable, Callable
 from typing import Any, cast
 
 from companion.contracts.ports import AuthContext
@@ -18,8 +19,14 @@ from companion.platform.repository import ID_FIELD, PlatformRepository
 class PlatformPort:
     """实现 contracts.ports.DomainPort 协议。"""
 
-    def __init__(self, repo: PlatformRepository) -> None:
+    def __init__(
+        self,
+        repo: PlatformRepository,
+        on_binding_revoked: Callable[[str], Awaitable[None]] | None = None,
+    ) -> None:
         self._repo = repo
+        # E13：设备换绑/撤销时立即关闭其语音通道的回调（main 注入 SpeechRuntime.close_device）
+        self._on_binding_revoked = on_binding_revoked
 
     async def execute(
         self, operation: str, actor: AuthContext, arguments: dict[str, object]
@@ -63,13 +70,18 @@ class PlatformPort:
             return await self._get("elders", arguments["elder_id"])
         if operation == "bind_device":
             body = cast(Any, arguments["body"])
-            return await self._repo.bind_device(
-                cast(str, arguments["device_id"]),
+            device_id = cast(str, arguments["device_id"])
+            result = await self._repo.bind_device(
+                device_id,
                 body.room_id,
                 body.bed_no,
                 body.elder_id,
                 body.expected_version,
             )
+            # E13：换绑递增 binding_version，旧语音通道立即关闭（不等下次 offer 懒关闭）
+            if self._on_binding_revoked is not None:
+                await self._on_binding_revoked(device_id)
+            return result
         if operation == "revoke_access_binding":
             return await self._repo.revoke_access_binding(cast(str, arguments["binding_id"]))
         if operation == "metrics":
