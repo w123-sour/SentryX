@@ -1,7 +1,7 @@
 # 一条命令启动本地开发环境（Windows / PowerShell 版，逻辑与 scripts/dev.sh 对齐）
-# 三段分工：① FunASR 容器（本 Compose）② 信令/语音上游 8765（外部服务，本脚本不启动）③ companion
-# 用法：.\scripts\dev.ps1            起依赖 + FunASR + 建表 + 起 FastAPI
-#       .\scripts\dev.ps1 -NoApp     只起依赖与建表，不启动 uvicorn
+# 三段分工：① FunASR 容器（本 Compose）② 自建信令 8765（成员 4 voice_signaling_service.py）③ companion
+# 用法：.\scripts\dev.ps1            起依赖 + FunASR + 自建信令 + 建表 + 起 FastAPI
+#       .\scripts\dev.ps1 -NoApp     只起依赖与信令与建表，不启动 uvicorn
 param(
     [switch]$NoApp
 )
@@ -87,7 +87,45 @@ if (-not $l3) {
     exit 1
 }
 Write-Host "FunASR L3 READY。" -ForegroundColor Green
-# 段② 信令上游 8765 为外部服务：部署阶段提供并在 README 登记地址/执行人/时间，本脚本不启动。
+
+# ── 段② 自建语音信令（8765）：成员 4 voice_signaling_service.py（Python 3.12.8） ──
+# FunASR 必须先就绪（段① L3 已通过）；信令服务把 WebRTC 音频直接送 FunASR 2pass
+$signalingPort = if ($env:SIGNALING_PORT) { [int]$env:SIGNALING_PORT } else { 8765 }
+$signalListener = Get-NetTCPConnection -LocalPort $signalingPort -State Listen -ErrorAction SilentlyContinue
+if ($signalListener) {
+    Write-Host "端口 $signalingPort 已有信令服务在监听，复用。" -ForegroundColor Yellow
+} else {
+    Write-Host "启动自建语音信令（Python 3.12.8）..." -ForegroundColor Cyan
+    $signalArgs = @(
+        'scripts/voice_signaling_service.py',
+        '--host', '127.0.0.1',
+        '--port', "$signalingPort",
+        '--funasr-url', "wss://127.0.0.1:$funasrPort",
+        '--funasr-insecure',
+        '--token', 'dev-token'
+    )
+    if ($exe -eq 'uv') {
+        $allArgs = @('run', 'python') + $signalArgs
+        $signalProc = Start-Process -FilePath 'uv' -ArgumentList $allArgs -NoNewWindow -PassThru
+    } else {
+        $signalProc = Start-Process -FilePath $exe -ArgumentList $signalArgs -NoNewWindow -PassThru
+    }
+    # 轮询端口就绪（最长 30s）
+    $deadline = (Get-Date).AddSeconds(30)
+    $ready = $false
+    while ((Get-Date) -lt $deadline) {
+        Start-Sleep -Milliseconds 500
+        if (Get-NetTCPConnection -LocalPort $signalingPort -State Listen -ErrorAction SilentlyContinue) {
+            $ready = $true
+            break
+        }
+    }
+    if (-not $ready) {
+        Write-Host "错误：信令服务 30 秒内未监听 $signalingPort，查看脚本日志。" -ForegroundColor Red
+        exit 1
+    }
+}
+Write-Host "自建信令 READY（$signalingPort）。" -ForegroundColor Green
 
 Write-Host "执行数据库迁移（alembic upgrade head）..." -ForegroundColor Cyan
 & $exe $prefix alembic upgrade head

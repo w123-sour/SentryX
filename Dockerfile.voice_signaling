@@ -1,0 +1,45 @@
+# 自建语音信令服务镜像（成员 4 voice_signaling_service.py）
+# Python 3.12.8 + aiortc + FunASR 2pass 桥接
+# 用法：docker compose up -d voice-signaling
+# 上游依赖：FunASR 容器（内部端口 10095，TLS）
+FROM python:3.12-slim
+
+# PyAV / aiortc 需要 ffmpeg 与编解码系统库
+RUN apt-get update && apt-get install -y --no-install-recommends \
+    ffmpeg \
+    libavcodec-dev \
+    libavdevice-dev \
+    libavfilter-dev \
+    libavformat-dev \
+    libavutil-dev \
+    libswscale-dev \
+    libswresample-dev \
+    libopus-dev \
+    libvpx-dev \
+    libffi-dev \
+    ca-certificates \
+    && rm -rf /var/lib/apt/lists/*
+
+# 装 uv（独立二进制，快）
+COPY --from=ghcr.io/astral-sh/uv:latest /uv /usr/local/bin/uv
+
+WORKDIR /app
+
+# 依赖锁：只装 voice_signaling_service 需要的 aiortc + websockets + av
+COPY pyproject.toml uv.lock ./
+RUN uv sync --frozen --no-dev
+
+# 代码
+COPY scripts/voice_signaling_service.py scripts/
+
+EXPOSE 8765
+
+# 默认连 compose 网络里的 FunASR（内部端口 10095，TLS 自签）
+CMD [
+    "uv", "run", "python", "scripts/voice_signaling_service.py",
+    "--host", "0.0.0.0",
+    "--port", "8765",
+    "--funasr-url", "wss://sentryx-funasr:10095",
+    "--funasr-insecure",
+    "--token", "dev-token"
+]
