@@ -15,10 +15,12 @@ class MediaRepo:
         items: Iterable[Media] = (),
         revoked_licenses: Iterable[str] = (),
         assets: Mapping[str, bytes] | None = None,
+        asset_refs: Mapping[str, str] | None = None,
     ) -> None:
         self._items = list(items)
         self._revoked = set(revoked_licenses)
         self._assets = dict(assets or {})
+        self._asset_refs = dict(asset_refs or {})
 
     def _playable(self, item: Media) -> bool:
         """发布状态与授权双重过滤，缺一不可。"""
@@ -48,16 +50,19 @@ class MediaRepo:
 
     def check_playable(self, media_id: str) -> dict[str, object] | None:
         """check_playable 直调合同（platform /stream 端点消费）：None = 当前不可播（任意原因，
-        含 draft/disabled/授权撤销），返回记录 = 当前可播。键封闭五个，与 mock 双侧守卫对齐。
+        含 draft/disabled/授权撤销/资产缺失），返回记录 = 当前可播。
+        键封闭五个，与 mock 双侧守卫对齐；`asset_ref` 为 `public/` 下真实文件名
+        （PR#37 约定：端点据此读文件，无 fallback）。
         """
         item = self.get_playable(media_id)
-        if item is None:
+        asset_ref = self._asset_refs.get(media_id)
+        if item is None or not asset_ref:
             return None
         return {
             "media_id": item.media_id,
             "status": item.status,
             "license_ref": item.license_ref,
-            "asset_ref": media_id if media_id in self._assets else None,
+            "asset_ref": asset_ref,
             "content_type": "video/mp4",
         }
 

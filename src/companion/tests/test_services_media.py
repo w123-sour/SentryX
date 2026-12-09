@@ -2,6 +2,7 @@
 
 import re
 from collections.abc import Iterable, Mapping
+from pathlib import Path
 
 from fastapi import FastAPI
 from httpx import ASGITransport, AsyncClient
@@ -457,13 +458,25 @@ ASSET_MANIFEST: list[dict[str, object]] = [
     },
 ]
 
+# media_id → public/ 下真实文件名（check_playable 的 asset_ref 约定，PR#37）
+ASSET_FILES: dict[str, str] = {
+    "media_opera_beijing_01": "01_京剧武生亮相_16x9_10s.mp4",
+    "media_opera_kunqu_01": "02_昆曲水袖_9x16_10s.mp4",
+    "media_movie_old_01": "03_竖屏老电影_9x16_10s.mp4",
+    "media_movie_old_02": "04_横屏老电影_16x9_10s.mp4",
+}
+
 
 def test_asset_manifest_validates_into_media() -> None:
-    """授权素材清单逐条过 Media DTO（清单即测试，清单与合同任一漂移即红）。"""
+    """授权素材清单逐条过 Media DTO，且映射↔清单↔磁盘文件三方全等（清单即测试）。"""
     for raw in ASSET_MANIFEST:
         item = Media.model_validate(raw)
         assert item.duration_seconds == 10
         assert item.license_ref == "lic_ai_teaching_01"
+    assert set(ASSET_FILES) == {raw["media_id"] for raw in ASSET_MANIFEST}
+    public_dir = Path(__file__).resolve().parents[3] / "public"
+    for name in ASSET_FILES.values():
+        assert (public_dir / name).is_file(), name
 
 
 async def test_check_playable_direct_contract() -> None:
@@ -473,14 +486,27 @@ async def test_check_playable_direct_contract() -> None:
     from companion.services.repos import MediaRepo
 
     actor = AuthContext(actor_id="stream-anon", role="operator", identity_mode="generic")
-    port = ServicesPort(repo=MediaRepo(seed_media(), revoked_licenses={"lic_demo_03"}))
+    port = ServicesPort(
+        repo=MediaRepo(
+            seed_media(),
+            revoked_licenses={"lic_demo_03"},
+            asset_refs={
+                "media_opera_01": "01_京剧武生亮相_16x9_10s.mp4",
+                "media_movie_01": "04_横屏老电影_16x9_10s.mp4",
+                "media_movie_02": "03_竖屏老电影_9x16_10s.mp4",
+            },
+        )
+    )
     ok = await port.execute("check_playable", actor, {"media_id": "media_opera_01"})
     assert isinstance(ok, dict)
     assert set(ok) == {"media_id", "status", "license_ref", "asset_ref", "content_type"}
     assert ok["status"] == "published"
+    assert ok["asset_ref"] == "01_京剧武生亮相_16x9_10s.mp4"
     # 授权撤销（lic_demo_03 → media_movie_01）与 draft（media_movie_02）→ None
     assert await port.execute("check_playable", actor, {"media_id": "media_movie_01"}) is None
     assert await port.execute("check_playable", actor, {"media_id": "media_movie_02"}) is None
+    # 资产缺失（media_opera_02 已发布但无 asset_ref）→ None（不可播任意原因收口）
+    assert await port.execute("check_playable", actor, {"media_id": "media_opera_02"}) is None
     assert await port.execute("check_playable", actor, {"media_id": "media_nope"}) is None
     # 跨域双侧守卫：mock 与真实现返回键集全等（任一侧漂移即红）
     mock_result = await _MockServicesPort().execute(
