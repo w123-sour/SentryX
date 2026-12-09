@@ -41,14 +41,22 @@ export function mockDialogue(text) {
     } else if (lower.includes('头晕') || lower.includes('难受')) {
         reply = '奶奶您先坐好，我马上通知护工过来看看！';
         route = 'handoff';
+    } else if (lower.includes('什么') && lower.length < 6) {
+        // S1 低置信 / 澄清：话太短没听清
+        reply = '奶奶，您刚才说的我没太听清，能再说一遍吗？';
+        route = 'clarify';
+    } else if (lower.includes('不知道') || lower.includes('随便')) {
+        reply = '没关系，那咱们就随便聊聊～';
+        route = 'fallback';
     } else {
         reply = '嗯嗯，奶奶说的我都听着呢。您今天心情怎么样呀？';
         route = 'agent';
     }
 
+    const needsClarification = route === 'clarify';
     return {
         reply_text: reply, route,
-        needs_clarification: false,
+        needs_clarification: needsClarification,
         client_action: mediaAction,
     };
 }
