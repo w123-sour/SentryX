@@ -33,22 +33,21 @@ uv sync
 Copy-Item .env.example .env
 ```
 
-**打开 `.env`，只改这 1 行，其余一律不动（语音 token 模板已填 dev 默认值）：**
+**打开 `.env`，只改这 5 行，其余一律不动：**
 
 ```dotenv
 # 🔴 必须改：JWT 签名密钥（32 字节以上，跑下面命令生成）
 #    python -c "import secrets; print(secrets.token_urlsafe(48))"
 SECRET_KEY=（你的随机串）
+
+# 🟡 Day03 语音链路要用（成员 4 Day03 交付的自建信令服务）
+SPEECH_SIGNALING_URL=ws://127.0.0.1:8765
+SPEECH_INTERNAL_TOKEN=dev-token
+
+# 🟢 已在模板里补好，不用你改
+STREAM_JWT_SECRET=dev-only-stream-secret-change-me
+DIALOGUE_PORT=real
 ```
-
-其余字段已在模板里写好开发默认值：
-
-| 变量 | 模板值 | 说明 |
-| --- | --- | --- |
-| `SPEECH_SIGNALING_URL` | `ws://127.0.0.1:8765` | 成员 4 Day03 自建信令服务地址 |
-| `SPEECH_INTERNAL_TOKEN` | `dev-token` | 信令服务默认 token；生产换成随机串，留空=语音关闭 |
-| `STREAM_JWT_SECRET` | `dev-only-stream-secret-change-me` | /stream 端点 JWT；生产要换 |
-| `DIALOGUE_PORT` | `real` | 对话链路完整模式 |
 
 > ⚠️ **不要把真实 Key 提交到 Git**。`.env` 已在 `.gitignore`，永远不会被 track。
 
