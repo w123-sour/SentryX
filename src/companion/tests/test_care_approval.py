@@ -101,7 +101,10 @@ class RecordingApprovalPort:
     async def execute(
         self, operation: str, actor: AuthContext, arguments: dict[str, object]
     ) -> object:
-        self.calls.append((operation, actor, arguments))
+        # pop 掉平台层注入的运行时元字段（trace_id），不属于业务参数校验范畴；
+        # 测试只关心业务参数（body/idempotency_key 等），trace_id 由 http.py endpoint 注入
+        _clean_args = {k: v for k, v in arguments.items() if k != "trace_id"}
+        self.calls.append((operation, actor, _clean_args))
         return {
             "request_plan_change": self.pending,
             "review_plan_change": self.approved,

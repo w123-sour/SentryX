@@ -89,6 +89,8 @@ class DialoguePort:
 
         started = time.perf_counter()
         trace = TraceRecord(
+            # 平台层 http.py endpoint 统一注入 arguments["trace_id"]（请求级 uuid），
+            # 直接调 execute() 的测试路径 arguments 里没有，fallback 自己生成
             trace_id=str(arguments.get("trace_id") or uuid4().hex),
             request_id=body.request_id,
             thread_id=body.thread_id,

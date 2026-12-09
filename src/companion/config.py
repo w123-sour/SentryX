@@ -39,6 +39,9 @@ class Settings(BaseSettings):
     staff_token_ttl_seconds: int = 28800
     family_token_ttl_seconds: int = 604800
 
+    # Dialogue Port：real=Day02 完整链路（默认，成员 2 Day03 入口测试用），mock=无依赖演示模式
+    dialogue_port: Literal["real", "mock"] = "real"
+
     # System One
     system_one_provider: Literal["mock", "chinese-jev", "laya"] = "mock"
     system_one_confidence_threshold: float = Field(default=0.85, ge=0.0, le=1.0)

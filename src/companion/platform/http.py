@@ -130,6 +130,9 @@ def expose(
         if roles and actor.role not in roles:
             raise HTTPException(403, "当前角色无权执行此操作。")
         await require_access(request, actor, operation, arguments)
+        # 注入 request.state.trace_id 到 arguments —— 供 DomainPort 内部 trace 记录对齐响应 header；
+        # 同时也注入到 actor（AuthContext.trace_id Optional），两处都能消费
+        arguments["trace_id"] = request.state.trace_id
         provider: DomainPort | None = request.app.state.domain_ports.get(domain)
         if provider is None:
             raise unavailable()
