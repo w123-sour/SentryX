@@ -34,3 +34,4 @@ htmlcov/
 scripts/fixtures/*.tmp
 docs/acceptance/voice-day02/raw/
 docs/acceptance/voice-day02/*.log
+.trae-html-share-packages/

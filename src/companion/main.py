@@ -114,6 +114,7 @@ class _MockCarePort:
                 "elder_id": "elder_demo_a",
                 "thread_id": "thread_hr_001",
                 "recorded_at": now,
+                "source": "self_report",
                 "systolic": 142,
                 "diastolic": 88,
                 "sleep_hours": 7.5,
@@ -129,6 +130,7 @@ class _MockCarePort:
                 "elder_id": "elder_demo_a",
                 "thread_id": "thread_hr_002",
                 "recorded_at": now,
+                "source": "self_report",
                 "systolic": 178,
                 "diastolic": 105,
                 "sleep_hours": 5,
@@ -144,6 +146,7 @@ class _MockCarePort:
                 "elder_id": "elder_demo_a",
                 "thread_id": "thread_hr_003",
                 "recorded_at": now,
+                "source": "self_report",
                 "systolic": 138,
                 "diastolic": 82,
                 "sleep_hours": 8,
@@ -155,7 +158,23 @@ class _MockCarePort:
                 "matched_rules": [],
             },
         ]
-        self._changes: list[dict] = []
+        # seed 一条 plan change 让 doctor 审批测试能跑
+        self._changes: list[dict] = [
+            {
+                "change_id": "change_001",
+                "elder_id": "elder_demo_a",
+                "plan_id": "plan_001",
+                "base_plan_version": 2,
+                "requested_by": "staff_demo_a",
+                "changes": {"medication_label": "阿司匹林 100mg", "schedule_times": ["08:00"]},
+                "reason": "血压偏高，原药剂量调整",
+                "status": "pending",
+                "requested_at": now.isoformat(),
+                "reviewed_by": None,
+                "reviewed_at": None,
+                "review_note": None,
+            },
+        ]
 
     async def execute(self, operation: str, actor: AuthContext, arguments: dict) -> object:
         elder_id = arguments.get("elder_id")
@@ -248,6 +267,7 @@ class _MockCarePort:
                     "elder_id": elder,
                     "thread_id": body.thread_id or f"thread_mock_{len(self._healths) + 1}",
                     "recorded_at": _now_utc(),
+                    "source": "self_report",
                     "systolic": body.systolic,
                     "diastolic": body.diastolic,
                     "sleep_hours": body.sleep_hours,
@@ -266,8 +286,15 @@ class _MockCarePort:
                 return {"items": items, "total": len(items), "limit": 50, "offset": 0}
             case "review_health":
                 body = arguments["body"]
-                h = next(x for x in self._healths if x["record_id"] == body.record_id)
-                h["review_state"] = "resolved"
+                # HealthReview schema: thread_id + decision (confirm|dismiss|follow_up|escalate) + note
+                h = next(x for x in self._healths if x["thread_id"] == body.thread_id)
+                state_map = {
+                    "confirm": "resolved",
+                    "dismiss": "resolved",
+                    "follow_up": "pending_staff",
+                    "escalate": "pending_doctor",
+                }
+                h["review_state"] = state_map.get(body.decision, "resolved")
                 return h
             case "list_plan_changes":
                 return {
@@ -282,11 +309,11 @@ class _MockCarePort:
                     "change_id": f"change_mock_{len(self._changes) + 1}",
                     "elder_id": body.elder_id,
                     "plan_id": body.plan_id,
+                    "base_plan_version": body.base_plan_version,
                     "requested_by": actor.actor_id,
                     "reason": body.reason,
-                    "proposed_changes": body.changes,
+                    "changes": body.changes,
                     "status": "pending",
-                    "version": 1,
                     "requested_at": _now_utc(),
                     "reviewed_by": None,
                     "reviewed_at": None,
@@ -298,10 +325,11 @@ class _MockCarePort:
                 change_id = arguments["change_id"]
                 body = arguments["body"]
                 c = next(x for x in self._changes if x["change_id"] == change_id)
-                c["status"] = body.decision
+                # ChangeReview.decision = "approve"/"reject" → Change.status = "approved"/"rejected"
+                c["status"] = "approved" if body.decision == "approve" else "rejected"
                 c["reviewed_by"] = actor.actor_id
                 c["reviewed_at"] = _now_utc()
-                c["review_note"] = body.note or ""
+                c["review_note"] = body.note
                 return c
             case _:
                 raise ContractError(503, "DEPENDENCY_UNAVAILABLE", f"care.{operation} 未实现")

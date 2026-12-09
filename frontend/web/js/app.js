@@ -12,15 +12,19 @@ function token() { return localStorage.getItem('token') || ''; }
 function setToken(t) { localStorage.setItem('token', t); }
 
 async function api(path, options = {}) {
+    // POST/PATCH/PUT 幂等端点后端强制要求 Idempotency-Key header
+    const method = (options.method || 'GET').toUpperCase();
+    const needsIdempotency = ['POST', 'PATCH', 'PUT'].includes(method);
     const headers = {
         'Content-Type': 'application/json',
         ...(token() ? { Authorization: `Bearer ${token()}` } : {}),
+        ...(needsIdempotency ? { 'Idempotency-Key': `${method}-${path}-${Date.now()}-${Math.random().toString(36).slice(2,8)}` } : {}),
         ...(options.headers || {}),
     };
     const res = await fetch(API_BASE + path, { ...options, headers });
     if (res.status === 401) { localStorage.clear(); location.hash = '#/login'; throw new Error('未授权'); }
     const json = await res.json().catch(() => ({}));
-    if (!res.ok) throw new Error(json.detail || `HTTP ${res.status}`);
+    if (!res.ok) throw new Error(json.error?.message || json.detail || `HTTP ${res.status}`);
     return json.data ?? json;
 }
 const http = {
@@ -108,13 +112,13 @@ const ROUTES = {
     // 护工
     'nurse/orders':   [['staff'],            renderNurseOrders,   '工单看板'],
     'nurse/meds':     [['staff'],            renderNurseMeds,     '用药计划'],
-    'nurse/health':   [['staff'],            ()=>underConstr('健康异常告警列表'), '健康异常'],
-    'nurse/profile':  [['staff'],            ()=>underConstr('个人设置 / 工牌信息'), '我的'],
+    'nurse/health':   [['staff'],            renderNurseHealth,   '健康异常'],
+    'nurse/profile':  [['staff'],            renderNurseProfile,  '我的'],
     // 医生
     'doctor/health':  [['doctor'],           renderDoctorHealth,  '健康趋势'],
     'doctor/meds':    [['doctor'],           renderDoctorMeds,    '用药管理'],
-    'doctor/review':  [['doctor'],           ()=>underConstr('护工变更申请审批'), '变更审批'],
-    'doctor/hitl':    [['doctor'],           ()=>underConstr('健康异常人工复核 HITL'), '健康复核'],
+    'doctor/review':  [['doctor'],           renderDoctorReview,  '变更审批'],
+    'doctor/hitl':    [['doctor'],           renderDoctorHITL,    '健康复核'],
     // 运营
     'operator/elders':   [['operator'],  renderOperatorElders,   '长者'],
     'operator/rooms':    [['operator'],  renderOperatorRooms,    '房间'],
@@ -155,6 +159,14 @@ async function route() {
 }
 
 window.addEventListener('hashchange', route);
+
+// ES module 作用域：onclick 内联处理函数必须显式挂 window
+// 否则 `onclick="claimOrder()"` 会报 ReferenceError
+Object.assign(window, {
+    claimOrder, closeOrder,          // 护工：健康异常 认领/关闭工单
+    reviewChange, doctorRequestChange, // 医生：变更审批 审批通过/发起申请
+    resolveHealthRecord,             // 医生：健康复核 HITL
+});
 
 // ===================== Shell 布局 =====================
 function renderShell(pageTitle, currentHash, contentFn) {
@@ -404,6 +416,220 @@ window.requestChange = async (elderId, planId, ver) => {
     try { await http.post('/api/v1/medication-plan-changes', { elder_id:elderId, plan_id:planId, base_plan_version:ver, changes:{ medication_label:'调整中' }, reason }); alert('已提交变更申请'); }
     catch { alert('🔧开发中：变更申请接口联调'); }
 };
+
+// ===================== 护工：健康异常 =====================
+function renderNurseHealth() {
+    const pc = document.getElementById('page-content');
+    pc.innerHTML = `
+<div class="stats-grid">
+    <div class="stat-card"><div class="stat-label">待处理告警</div><div class="stat-value danger" id="h-open">0</div></div>
+    <div class="stat-card"><div class="stat-label">敏感事件</div><div class="stat-value warning" id="h-sens">0</div></div>
+    <div class="stat-card"><div class="stat-label">健康告警</div><div class="stat-value" id="h-hAlert">0</div></div>
+    <div class="stat-card"><div class="stat-label">今日已关闭</div><div class="stat-value success" id="h-close">0</div></div>
+</div>
+<div class="card">
+    <div class="card-header"><div class="card-title">健康异常告警列表（真 API work-orders）</div>
+        <select class="form-input select" style="width:160px;" id="f-kind">
+            <option value="">全部类型</option>
+            <option value="health_alert">健康告警</option>
+            <option value="sensitive_event">敏感事件</option>
+        </select>
+        <select class="form-input select" style="width:140px;" id="f-status">
+            <option value="">全部状态</option>
+            <option value="open">待处理</option>
+            <option value="in_progress">处理中</option>
+            <option value="closed">已关闭</option>
+        </select>
+    </div>
+    <table><thead><tr><th>类型</th><th>长者</th><th>详情</th><th>状态</th><th>创建时间</th><th>操作</th></tr></thead>
+    <tbody id="h-body"></tbody></table>
+</div>`;
+    loadNurseHealth();
+    ['f-kind','f-status'].forEach(id => document.getElementById(id).onchange = loadNurseHealth);
+}
+async function loadNurseHealth() {
+    let orders = [];
+    try {
+        const page = await http.get('/api/v1/work-orders');
+        orders = (page.items || []).filter(o => o.kind === 'health_alert' || o.kind === 'sensitive_event');
+    } catch {}
+    const kf = document.getElementById('f-kind')?.value || '';
+    const sf = document.getElementById('f-status')?.value || '';
+    let filtered = orders;
+    if (kf) filtered = filtered.filter(o => o.kind === kf);
+    if (sf) filtered = filtered.filter(o => o.status === sf);
+
+    document.getElementById('h-open').textContent = orders.filter(o => o.status === 'open').length;
+    document.getElementById('h-sens').textContent = orders.filter(o => o.kind === 'sensitive_event' && o.status !== 'closed').length;
+    document.getElementById('h-hAlert').textContent = orders.filter(o => o.kind === 'health_alert' && o.status !== 'closed').length;
+    document.getElementById('h-close').textContent = orders.filter(o => o.status === 'closed').length;
+
+    const tbody = document.getElementById('h-body');
+    if (!filtered.length) { tbody.innerHTML = `<tr><td colspan="6" style="text-align:center;color:var(--text-muted);padding:40px;">暂无健康异常告警</td></tr>`; return; }
+    tbody.innerHTML = filtered.map(o => `
+        <tr>
+            <td><span class="badge ${o.kind==='sensitive_event'?'badge-danger':'badge-warning'}">${KIND_LABEL[o.kind]||o.kind}</span></td>
+            <td>${o.elder_id||'—'}</td>
+            <td style="max-width:300px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;" title="${o.detail||''}">${o.detail||'—'}</td>
+            <td><span class="badge ${o.status==='open'?'badge-danger':o.status==='in_progress'?'badge-warning':'badge-success'}">${o.status}</span></td>
+            <td style="color:var(--text-muted);">${fmtTime(o.created_at)}</td>
+            <td>
+                ${o.status==='open'?`<button class="btn btn-sm btn-success" onclick="claimOrder('${o.order_id}',${o.version||1})">认领处理</button>`:'—'}
+                ${o.status!=='closed'?`<button class="btn btn-sm btn-outline" onclick="closeOrder('${o.order_id}',${o.version||1})">标记关闭</button>`:'—'}
+            </td>
+        </tr>`).join('');
+}
+async function claimOrder(id, ver) {
+    // POST /api/v1/work-orders/{order_id}/claim  body: {expected_version}
+    try { await http.post(`/api/v1/work-orders/${id}/claim`, { expected_version: ver }); }
+    catch(e) { alert('认领失败: ' + (e.message||e)); return; }
+    await loadNurseHealth();
+}
+async function closeOrder(id, ver) {
+    const resolution = prompt('关闭原因：', '已前往核对，正常');
+    if (!resolution) return;
+    // POST /api/v1/work-orders/{order_id}/close  body: {expected_version, resolution}
+    try { await http.post(`/api/v1/work-orders/${id}/close`, { expected_version: ver, resolution }); }
+    catch(e) { alert('关闭失败: ' + (e.message||e)); return; }
+    await loadNurseHealth();
+}
+
+// ===================== 护工：我的 =====================
+function renderNurseProfile() {
+    const pc = document.getElementById('page-content');
+    const me = state;
+    pc.innerHTML = `
+<div class="card">
+    <div class="card-header"><div class="card-title">工牌信息（auth/me 真 API）</div></div>
+    <table>
+        <tr><th style="width:160px;">字段</th><th>值</th></tr>
+        <tr><td>Actor ID</td><td><code>${me.actorId||'—'}</code></td></tr>
+        <tr><td>角色</td><td><span class="badge badge-info">${me.role||'—'}</span></td></tr>
+        <tr><td>显示名</td><td>${me.displayName||'—'}</td></tr>
+        <tr><td>身份状态</td><td><span class="badge badge-success">${me.identityMode||'generic'}</span></td></tr>
+    </table>
+    <p style="margin-top:20px;color:var(--text-muted);font-size:12px;">⚠️ 护工绑定 building 范围查询（PlatformStore.get_active_binding_for），后端已返回但前端未展示 scope 字段。</p>
+</div>
+<div class="card">
+    <div class="card-header"><div class="card-title">快速入口</div></div>
+    <div style="display:flex;gap:12px;flex-wrap:wrap;">
+        <button class="btn btn-primary" onclick="location.hash='#/nurse/orders'">📋 查看工单</button>
+        <button class="btn btn-outline" onclick="location.hash='#/nurse/meds'">💊 用药计划</button>
+        <button class="btn btn-outline" onclick="location.hash='#/nurse/health'">❤️ 健康异常</button>
+    </div>
+</div>`;
+}
+
+// ===================== 医生：变更审批 =====================
+function renderDoctorReview() {
+    const pc = document.getElementById('page-content');
+    pc.innerHTML = `
+<div class="card">
+    <div class="card-header"><div class="card-title">护工变更申请审批（真 API medication-plan-changes）</div></div>
+    <table><thead><tr><th>变更 ID</th><th>长者</th><th>药品</th><th>申请</th><th>申请原因</th><th>状态</th><th>时间</th><th>操作</th></tr></thead>
+    <tbody id="review-body">加载中...</tbody></table>
+    <div style="margin-top:16px;">
+        <button class="btn btn-outline btn-sm" onclick="doctorRequestChange()">🔧 发起一条测试申请（request_plan_change API）</button>
+    </div>
+</div>`;
+    loadDoctorReview();
+}
+async function loadDoctorReview() {
+    let items = [];
+    try {
+        const page = await http.get('/api/v1/medication-plan-changes');
+        items = page.items || page || [];
+    } catch {}
+    const tbody = document.getElementById('review-body');
+    if (!items.length) { tbody.innerHTML = `<tr><td colspan="8" style="text-align:center;color:var(--text-muted);padding:40px;">暂无变更申请（点下方按钮可发起测试）</td></tr>`; return; }
+    tbody.innerHTML = items.map(c => `
+        <tr>
+            <td style="color:var(--text-muted);font-size:12px;">${c.change_id}</td>
+            <td>${c.elder_id||'—'}</td>
+            <td>${c.plan_id||'—'}</td>
+            <td style="max-width:160px;">${formatChange(c.proposed_changes)}</td>
+            <td>${c.reason||'—'}</td>
+            <td><span class="badge ${c.status==='approved'?'badge-success':c.status==='rejected'?'badge-danger':'badge-warning'}">${c.status}</span></td>
+            <td style="color:var(--text-muted);">${fmtTime(c.requested_at)}</td>
+            <td>${c.status==='pending'?`
+                <button class="btn btn-sm btn-success" onclick="reviewChange('${c.change_id}','approved')">通过</button>
+                <button class="btn btn-sm btn-outline" onclick="reviewChange('${c.change_id}','rejected')">驳回</button>`:'—'}
+            </td>
+        </tr>`).join('');
+}
+function formatChange(c) {
+    if (!c) return '—';
+    try { return Object.entries(c).map(([k,v]) => `${k}=${v}`).join(', '); }
+    catch { return JSON.stringify(c).slice(0,40); }
+}
+async function reviewChange(id, decision) {
+    const apiDecision = decision === 'approved' ? 'approve' : 'reject';
+    const note = prompt(apiDecision === 'approve'
+        ? '审批备注（可选）：'
+        : '驳回理由：',
+        apiDecision === 'approve' ? '同意，药剂量调整合理' : '建议先观察再调整');
+    if (note === null) return;
+    // POST /api/v1/medication-plan-changes/{change_id}/review  body: {decision:"approve|reject", note}
+    try { await http.post(`/api/v1/medication-plan-changes/${id}/review`, { decision: apiDecision, note });
+        await loadDoctorReview();
+    } catch(e) { alert(e.message); }
+}
+async function doctorRequestChange() {
+    // 后端 request_plan_change roles=("staff",) — 医生无权发起，只能审批
+    alert('🔒 后端权限约束：变更申请只能由护工（staff）发起，医生（doctor）仅负责审批。\n\n请切换 staff 账号测试此功能。');
+}
+
+// ===================== 医生：健康复核 HITL =====================
+function renderDoctorHITL() {
+    const elderId = state.elderId || 'elder_demo_a';
+    const pc = document.getElementById('page-content');
+    pc.innerHTML = `
+<div class="card">
+    <div class="card-header"><div class="card-title">健康异常人工复核 HITL（真 API health-records）</div>
+        <div style="color:var(--text-muted);font-size:12px;">elder_id = ${elderId}</div>
+    </div>
+    <table><thead><tr><th>时间</th><th>血压</th><th>睡眠</th><th>情绪</th><th>主诉</th><th>grade</th><th>review_state</th><th>操作</th></tr></thead>
+    <tbody id="hitl-body">加载中...</tbody></table>
+    <p style="margin-top:12px;color:var(--text-muted);font-size:12px;">⚠️ review_state=pending_staff 由护工处理，pending_doctor 由医生处理，resolved=已解决。</p>
+</div>`;
+    loadDoctorHITL();
+}
+async function loadDoctorHITL() {
+    const elderId = state.elderId || 'elder_demo_a';
+    let recs = [];
+    try {
+        const page = await http.get(`/api/v1/elders/${elderId}/health-records`);
+        recs = page.items || page || [];
+    } catch {}
+    // 只显示 pending 状态需要人工复核的
+    const pending = recs.filter(r => r.review_state && r.review_state !== 'none' && r.review_state !== 'resolved');
+    const tbody = document.getElementById('hitl-body');
+    if (!pending.length) { tbody.innerHTML = `<tr><td colspan="8" style="text-align:center;color:var(--text-muted);padding:40px;">当前无待人工复核的健康记录 ✅</td></tr>`; return; }
+    const gradeBadge = { green:'badge-success', yellow:'badge-warning', red:'badge-danger' };
+    const reviewBadge = { pending_staff:'badge-warning', pending_doctor:'badge-danger' };
+    tbody.innerHTML = pending.map(r => `
+        <tr>
+            <td style="color:var(--text-muted);">${fmtTime(r.recorded_at)}</td>
+            <td>${r.systolic??'—'}/${r.diastolic??'—'}</td>
+            <td>${r.sleep_hours??'—'}h</td>
+            <td>${r.mood||'—'}</td>
+            <td>${r.chief_complaint||'—'}</td>
+            <td><span class="badge ${gradeBadge[r.grade]||'badge-muted'}">${r.grade}</span></td>
+            <td><span class="badge ${reviewBadge[r.review_state]||'badge-muted'}">${r.review_state}</span></td>
+            <td>
+                <button class="btn btn-sm btn-success" onclick="resolveHealthRecord('${r.thread_id}')">复核通过</button>
+            </td>
+        </tr>`).join('');
+}
+// 健康复核表格里每行要有 thread_id（从 r.thread_id 取）+ record_id
+// POST /api/v1/health/hitl/resume  body: {thread_id, decision:"confirm|dismiss|follow_up|escalate", note}
+async function resolveHealthRecord(threadId) {
+    const note = prompt('复核备注：', '已确认异常，处理完成');
+    if (note === null) return;
+    try { await http.post('/api/v1/health/hitl/resume', { thread_id: threadId, decision: 'confirm', note });
+        await loadDoctorHITL();
+    } catch(e) { alert(e.message); }
+}
 
 // ===================== 医生：健康趋势 =====================
 function renderDoctorHealth() {
