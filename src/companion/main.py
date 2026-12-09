@@ -20,7 +20,7 @@ from companion.infra.redis import create_redis
 from companion.platform.api import router as platform_router
 from companion.platform.authorizer import PlatformAuthorizer
 from companion.platform.db_store import SqlPlatformRepository
-from companion.platform.http import install_http, ops
+from companion.platform.http import ContractError, install_http, ops
 from companion.platform.port import PlatformPort
 from companion.platform.store import PlatformStore
 from companion.services.api import router as services_router
@@ -304,8 +304,6 @@ class _MockCarePort:
                 c["review_note"] = body.note or ""
                 return c
             case _:
-                from companion.contracts.errors import ContractError
-
                 raise ContractError(503, "DEPENDENCY_UNAVAILABLE", f"care.{operation} 未实现")
 
 
@@ -394,8 +392,6 @@ class _MockServicesPort:
                     "updated_at": _now_utc().isoformat(),
                 }
             case _:
-                from companion.contracts.errors import ContractError
-
                 raise ContractError(503, "DEPENDENCY_UNAVAILABLE", f"services.{operation} 未实现")
 
 
@@ -404,8 +400,6 @@ class _MockDialoguePort:
 
     async def execute(self, operation: str, actor: AuthContext, arguments: dict) -> object:
         if operation != "create_dialogue":
-            from companion.contracts.errors import ContractError
-
             raise ContractError(503, "DEPENDENCY_UNAVAILABLE", f"dialogue.{operation} 未实现")
         body = arguments["body"]
         text = (
