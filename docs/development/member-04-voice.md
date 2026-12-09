@@ -623,3 +623,19 @@ Day01 契约已于 `f8b17b5` 冻结，v3 只改第 5 行的版本登记内容，
 - 建议分支：`feat/voice-port-adapter`、`feat/voice-signaling-proxy`、`feat/voice-playback-metrics`、`feat/voice-cam-verification`。短 PR 按同伴评审、CI 与 squash 规则合入。跨真实设备与 Mock 的日志包含运行模式、版本和遮罩后的关联标识。
 - 提交信息登记 FR/E 编号，并注明"真实语音服务 / Mock 样例 / 课堂工程版本"三者中的哪一种。
 - 最终交付：运行配置与校验清单、语音时序表、M-02/M-10 报告、E27 阈值表、RTC/WS 会话及 E01–E03/E21–E23 证据、版本清单（含课堂工程 commit、FunASR 镜像、CAMPPlus 权重、Edge-TTS 条款）。音频样本按授权使用，临时录音遵守 PRD 72 小时上限，报告保留统计而非原声。
+
+---
+
+## 14. Day03 遗留问题（转入 Day04）
+
+| # | 遗留项 | 现状 | Day04 处理 |
+| --- | --- | --- | --- |
+| L1 | AC7 证据 PR 未合入 `dev` | 本地 `fix/day03-closeout` 已携带 `ac7-segmentation-evidence.md` | 由成员 4 合入或与 Day04 首个 PR 一并提交 |
+| L2 | 平板局域网 HTTPS 未执行 | 计划 v1.1 待审核；Android 可优先 `adb reverse`，iPad 走 mkcert + 8443 | 审核后执行 H1–H9，并回填证据 |
+| L3 | 前端 partial/final 断句 | 已在本地修复：partial 按 `turn_id` 累积，final 700 ms 合并；尚未真机验证 | Day04 真机复验，并确认 700 ms 窗口不引入明显延迟 |
+| L4 | `dist` 不自动重建 | `build_pad.py` 可重建；`dev.ps1` 未内置 | 建议把重建写入启动脚本，归成员 1 签收 |
+| L5 | 8000 默认语音关闭 | `.env` 无 `SPEECH_INTERNAL_TOKEN`；`dev.ps1` 启动时 `/rtc/*` 503 | 决定是否在 `.env.example` 标注演示 token，或统一走 8443 |
+| L6 | 8765 暴露面 | Compose 映射 `0.0.0.0:8765` | 请成员 1 评估改 `127.0.0.1:8765:8765`，或文档注明演示偏差 |
+| L7 | TTS / 语音播报缺失 | 只有 ASR 与文字回复，没有 `speech.playback.v1` 实现 | Day04 评估 Edge-TTS 或本地 TTS，先做播放状态契约 |
+| L8 | AC7 800 ms 结论 | 实测 800/1000 ms 都切句，合并阈值 >1000 ms | 若验收要求 800 ms 合并，需调 FunASR VAD 或前端合并窗口 |
+| L9 | `/audio/upload` 仍 503 | 按 Day03 边界设计 | Day04 决定是否做 multipart ASR 兜底 |
