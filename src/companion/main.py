@@ -15,6 +15,7 @@ from companion.care.api import router as care_router
 from companion.config import get_settings
 from companion.contracts.ports import AuthContext, Authorizer, DomainPort
 from companion.dialogue.api import router as dialogue_router
+from companion.dialogue.defaults import build_dialogue_port
 from companion.infra.db import create_engine, create_session_factory
 from companion.infra.redis import create_redis
 from companion.platform.api import router as platform_router
@@ -527,13 +528,19 @@ pad_build = Path("frontend/pad/dist")
 
 _default_store = PlatformStore()
 _default_authorizer = PlatformAuthorizer(_default_store)
+
+# Dialogue Port 按 settings 切换：real=Day02 完整链路（默认），mock=无依赖演示
+# 成员 2 Day03 E05 入口测试需要 real 模式，所以默认 real
+_settings = get_settings()
+_dialogue_port = build_dialogue_port() if _settings.dialogue_port == "real" else _MockDialoguePort()
+
 app = create_app(
     authorizer=_default_authorizer,
     domain_ports={
         "platform": PlatformPort(_default_store),
         "care": _MockCarePort(),
         "services": _MockServicesPort(),
-        "dialogue": _MockDialoguePort(),
+        "dialogue": _dialogue_port,
     },
     web_dist=web_build if web_build.is_dir() else None,
     pad_dist=pad_build if pad_build.is_dir() else None,
