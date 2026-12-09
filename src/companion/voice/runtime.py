@@ -169,7 +169,7 @@ class SpeechRuntime:
             return channel
 
     async def _read(self, channel: DeviceChannel) -> None:
-        """读课堂帧：应答 future、转写归一、转发给平板。"""
+        """读上游帧：应答 future、转写归一、按需透传控制帧。"""
         try:
             async for raw in channel.ws:
                 msg = json.loads(raw)
@@ -177,8 +177,11 @@ class SpeechRuntime:
                     channel.answer.set_result(str(msg.get("sdp") or ""))
                 if msg.get("type") == "error" and channel.answer and not channel.answer.done():
                     channel.answer.set_exception(self._classify_error(msg))
-                await self._emit_transcript(channel, msg)
-                if channel.client is not None:
+                # 转写帧已归一为项目契约事件下发，不再透传上游原始帧
+                if await self._emit_transcript(channel, msg):
+                    continue
+                # answer 已通过 HTTP 响应返回；candidate/error 仍需透传给平板
+                if channel.client is not None and msg.get("type") != "answer":
                     with suppress(RuntimeError):
                         await channel.client.send_text(raw)
         except Exception:
@@ -203,13 +206,17 @@ class SpeechRuntime:
         }.get(reason, "RTC_NEGOTIATION")
         return SpeechError(code, f"课堂信令错误：{reason}")
 
-    async def _emit_transcript(self, channel: DeviceChannel, msg: dict[str, Any]) -> None:
-        """把课堂 call_text 归一为 speech.transcript.v1；partial 不产生写操作。"""
-        if msg.get("type") != "call_text" or self.on_transcript is None:
-            return
+    async def _emit_transcript(self, channel: DeviceChannel, msg: dict[str, Any]) -> bool:
+        """把上游 call_text 归一为 speech.transcript.v1 并下发平板。
+
+        partial 只更新界面，不产生写操作；final 才允许消费方写库。
+        返回 True 表示该帧已作为项目契约事件下发，调用方不再透传原始帧。
+        """
+        if msg.get("type") != "call_text":
+            return False
         kind = str(msg.get("kind") or "")
         if kind not in ("asr_partial", "asr_final"):
-            return
+            return False
         # partial 开启新的一句；final 复用当前句的 turn_id，然后关闭该句。
         if kind == "asr_partial":
             if channel.turn_closed or not channel.turn_id:
@@ -234,7 +241,14 @@ class SpeechRuntime:
                 "confidence": None,
             },
         }
-        await self.on_transcript(event)
+        if channel.client is not None:
+            with suppress(RuntimeError):
+                await channel.client.send_text(json.dumps(event, ensure_ascii=False))
+        if self.on_transcript is not None:
+            # 业务回调失败不应打断读循环，否则一条日志就能拖死整条会话
+            with suppress(Exception):
+                await self.on_transcript(event)
+        return True
 
     # ---------- RTC ----------
 

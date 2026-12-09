@@ -380,42 +380,56 @@ class _MockServicesPort:
     def __init__(self) -> None:
         # 三个越界键 artist/media_url/copyright_status 已删（PR #30）
         # asset_ref 对应 public/ 下真实文件名（PR #35 钉板：services 域单一事实源）
+        # asset_ref 严格对齐 public/ 下真实文件（member-05-asset-manifest.md）
+        # 标题也按文件内容对齐，避免"越剧片名配昆曲视频"的语义错位
         self._media = [
             {
                 "media_id": "media_opera_01",
-                "title": "红楼梦·天上掉下个林妹妹",
+                "title": "京剧·武生亮相",
                 "media_type": "opera",
-                "genre": "越剧",
-                "era": "1980s",
-                "duration_seconds": 280,
-                "license_ref": "public_domain",
+                "genre": "京剧",
+                "era": None,
+                "duration_seconds": 10,
+                "license_ref": "lic_ai_teaching_01",
+                "status": "published",
+                "version": 1,
+                "asset_ref": "01_京剧武生亮相_16x9_10s.mp4",
+            },
+            {
+                "media_id": "media_opera_02",
+                "title": "昆曲·水袖",
+                "media_type": "opera",
+                "genre": "昆曲",
+                "era": None,
+                "duration_seconds": 10,
+                "license_ref": "lic_ai_teaching_01",
                 "status": "published",
                 "version": 1,
                 "asset_ref": "02_昆曲水袖_9x16_10s.mp4",
             },
             {
                 "media_id": "media_movie_01",
-                "title": "地道战",
+                "title": "老电影·竖屏胶片风格",
                 "media_type": "movie",
-                "genre": "抗战",
-                "era": "1965",
-                "duration_seconds": 5820,
-                "license_ref": "public_domain",
+                "genre": None,
+                "era": "老电影风格",
+                "duration_seconds": 10,
+                "license_ref": "lic_ai_teaching_01",
+                "status": "published",
+                "version": 1,
+                "asset_ref": "03_竖屏老电影_9x16_10s.mp4",
+            },
+            {
+                "media_id": "media_movie_02",
+                "title": "老电影·横屏胶片风格",
+                "media_type": "movie",
+                "genre": None,
+                "era": "老电影风格",
+                "duration_seconds": 10,
+                "license_ref": "lic_ai_teaching_01",
                 "status": "published",
                 "version": 1,
                 "asset_ref": "04_横屏老电影_16x9_10s.mp4",
-            },
-            {
-                "media_id": "media_opera_02",
-                "title": "穆桂英挂帅",
-                "media_type": "opera",
-                "genre": "豫剧",
-                "era": "1959",
-                "duration_seconds": 3600,
-                "license_ref": "public_domain",
-                "status": "published",
-                "version": 1,
-                "asset_ref": "01_京剧武生亮相_16x9_10s.mp4",
             },
         ]
         self._progress_state: dict[str, dict] = {}
@@ -652,20 +666,26 @@ def create_app(
             if not asset_ref:
                 raise HTTPException(404, "ASSET_REF_MISSING")
 
-            asset_path = Path("public") / f"{asset_ref}.mp4"
+            # 锚定项目根（Path("public") 依赖 CWD，dev.ps1 / pytest 下可能漂移）
+            _PROJECT_ROOT = Path(__file__).resolve().parent.parent.parent
+            _PUBLIC_DIR = _PROJECT_ROOT / "public"
+
+            asset_path = _PUBLIC_DIR / f"{asset_ref}.mp4"
             if not asset_path.exists():
                 # 兼容 services 域 asset_ref 直接存文件名的情况
-                asset_path = Path("public") / str(asset_ref)
+                asset_path = _PUBLIC_DIR / str(asset_ref)
             if not asset_path.exists():
                 raise HTTPException(404, "ASSET_NOT_FOUND")
 
+            # 安全红线：公开接口绝不返回服务器内部文件路径；
+            # X-Stream-Asset 同时踩 latin-1 编码红线（中文路径 UnicodeEncodeError），
+            # 按成员五钉板一并删除
             return Response(
                 content=asset_path.read_bytes(),
                 media_type=playable.get("content_type", "video/mp4"),
                 headers={
                     "X-Stream-Media": media_id,
                     "Cache-Control": "no-store",
-                    "X-Stream-Asset": str(asset_path),
                 },
             )
 
