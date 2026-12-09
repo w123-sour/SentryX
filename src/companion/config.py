@@ -45,6 +45,21 @@ class Settings(BaseSettings):
     # Dialogue Port：real=Day02 完整链路（默认，成员 2 Day03 入口测试用），mock=无依赖演示模式
     dialogue_port: Literal["real", "mock"] = "real"
 
+    # 语音信令上游（课堂语音进程，外部服务；companion 只做信令代理，不直连 ASR）
+    # 空 SPEECH_INTERNAL_TOKEN = 语音能力显式关闭：_speech=None、voice 端口不挂载、
+    # signaling_port=None → /rtc/* 503、/ws/signaling 1013。与 ASR_ADAPTER/TTS_ADAPTER 不重叠，
+    # 后两者是 dialogue 侧适配器开关。SPEECH_SIGNALING_URL 端口/路径以实际提供方为准。
+    speech_signaling_url: str = "wss://127.0.0.1:8765/ws"
+    speech_internal_token: str = ""
+    speech_agent_uid: str = "agent001"
+    # device_id → 课堂 uid 的 JSON 对象字符串；空=按 device_id 原样映射
+    speech_device_uids: str = ""
+    speech_tls_insecure: bool = True
+    speech_connect_timeout_ms: int = Field(default=3000, ge=1)
+    speech_request_timeout_ms: int = Field(default=8000, ge=1)
+    # /ws/signaling 允许的 Origin（逗号分隔）；局域网/反代按实际追加
+    signaling_origins: str = "http://127.0.0.1:8000"
+
     # System One
     system_one_provider: Literal["mock", "chinese-jev", "laya"] = "mock"
     system_one_confidence_threshold: float = Field(default=0.85, ge=0.0, le=1.0)
