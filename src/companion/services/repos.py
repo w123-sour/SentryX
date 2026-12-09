@@ -1,6 +1,6 @@
 """Day02 G1 内存仓储：只存本域数据，不触碰其他域的表。"""
 
-from collections.abc import Iterable
+from collections.abc import Iterable, Mapping
 from dataclasses import dataclass
 
 from companion.contracts.models import Page
@@ -8,17 +8,76 @@ from companion.services.api import Media, MediaList
 
 
 class MediaRepo:
-    """教学片库内存仓储：检索只回 published，先过滤再计数。"""
+    """教学片库内存仓储：检索只回 published 且授权有效，先过滤再计数。"""
 
-    def __init__(self, items: Iterable[Media] = ()) -> None:
+    def __init__(
+        self,
+        items: Iterable[Media] = (),
+        revoked_licenses: Iterable[str] = (),
+        assets: Mapping[str, bytes] | None = None,
+    ) -> None:
         self._items = list(items)
+        self._revoked = set(revoked_licenses)
+        self._assets = dict(assets or {})
+
+    def _playable(self, item: Media) -> bool:
+        """发布状态与授权双重过滤，缺一不可。"""
+        return item.status == "published" and item.license_ref not in self._revoked
+
+    def _matches(self, item: Media, filters: MediaList) -> bool:
+        return (
+            self._playable(item)
+            and (filters.media_type is None or item.media_type == filters.media_type)
+            and (filters.genre is None or item.genre == filters.genre)
+            and (filters.era is None or item.era == filters.era)
+            and (filters.q is None or filters.q in item.title)
+        )
 
     def find(self, filters: MediaList) -> Page[Media]:
-        published = [item for item in self._items if item.status == "published"]
-        total = len(published)
-        start = filters.offset
-        window = published[start : start + filters.limit]
+        matched = [item for item in self._items if self._matches(item, filters)]
+        total = len(matched)
+        window = matched[filters.offset : filters.offset + filters.limit]
         return Page[Media](items=window, limit=filters.limit, offset=filters.offset, total=total)
+
+    def get_playable(self, media_id: str) -> Media | None:
+        """取可播放素材；draft/disabled/授权失效一律取不到。"""
+        for item in self._items:
+            if item.media_id == media_id and self._playable(item):
+                return item
+        return None
+
+    def asset_bytes(self, media_id: str) -> bytes | None:
+        return self._assets.get(media_id)
+
+
+@dataclass
+class ProgressRecord:
+    """一条播放进度；按 (playback_session_id, media_id) 保最新序号。"""
+
+    playback_session_id: str
+    media_id: str
+    position_seconds: float
+    sequence: int
+
+
+class ProgressRepo:
+    """播放进度内存仓储：同序号同载荷幂等、逆序忽略、同序号异载荷冲突。"""
+
+    def __init__(self) -> None:
+        self._records: dict[tuple[str, str], ProgressRecord] = {}
+
+    def put(self, record: ProgressRecord) -> tuple[ProgressRecord, str]:
+        """返回 (生效记录, stored/idempotent/ignored/conflict)。"""
+        key = (record.playback_session_id, record.media_id)
+        current = self._records.get(key)
+        if current is None or record.sequence > current.sequence:
+            self._records[key] = record
+            return record, "stored"
+        if record.sequence == current.sequence:
+            if record.position_seconds == current.position_seconds:
+                return current, "idempotent"
+            return current, "conflict"
+        return current, "ignored"
 
 
 @dataclass
