@@ -5,8 +5,10 @@ from uuid import uuid4
 
 from fastapi import Response
 
+from companion.config import Settings
 from companion.contracts.ports import AuthContext
 from companion.platform.http import ContractError
+from companion.platform.stream import issue_stream_token
 from companion.services.api import MediaList, MediaProgress, OutputFormat, PlaybackGrant
 from companion.services.repos import MediaRepo, ProgressRecord, ProgressRepo
 
@@ -14,9 +16,15 @@ from companion.services.repos import MediaRepo, ProgressRecord, ProgressRepo
 class ServicesPort:
     """按公开 operation_id 分发；未实现的 operation 暂抛，由测试驱动逐日补。"""
 
-    def __init__(self, repo: MediaRepo, progress: ProgressRepo | None = None) -> None:
+    def __init__(
+        self,
+        repo: MediaRepo,
+        progress: ProgressRepo | None = None,
+        settings: Settings | None = None,
+    ) -> None:
         self._repo = repo
         self._progress = progress if progress is not None else ProgressRepo()
+        self._settings = settings if settings is not None else Settings()
 
     async def execute(
         self, operation: str, actor: AuthContext, arguments: dict[str, object]
@@ -27,13 +35,19 @@ class ServicesPort:
                 assert isinstance(filters, MediaList)
                 return self._repo.find(filters)
             case "get_playback":
-                return self._get_playback(arguments)
+                return self._get_playback(actor, arguments)
             case "update_media_progress":
                 return self._update_progress(actor, arguments)
+            case "check_playable":
+                media_id = arguments["media_id"]
+                assert isinstance(media_id, str)
+                return self._repo.check_playable(media_id)
             case _:
                 raise ContractError(503, "DEPENDENCY_UNAVAILABLE", "该功能的服务尚未接入。")
 
-    def _get_playback(self, arguments: dict[str, object]) -> Response | PlaybackGrant:
+    def _get_playback(
+        self, actor: AuthContext, arguments: dict[str, object]
+    ) -> Response | PlaybackGrant:
         media_id = arguments["media_id"]
         assert isinstance(media_id, str)
         filters = arguments["filters"]
@@ -47,10 +61,19 @@ class ServicesPort:
             if payload is None:
                 raise ContractError(404, "NOT_FOUND", "该素材暂无可播放的内容。")
             return Response(content=payload, media_type="audio/wav")
+        session_id = uuid4().hex
+        token = issue_stream_token(
+            item.media_id,
+            actor.device_id or actor.actor_id,
+            session_id,
+            stream_jwt_secret=self._settings.stream_jwt_secret,
+            stream_jwt_ttl_seconds=self._settings.stream_jwt_ttl_seconds,
+            jwt_algorithm=self._settings.jwt_algorithm,
+        )
         return PlaybackGrant(
             media_id=item.media_id,
-            playback_session_id=uuid4().hex,
-            playback_url=f"/api/v1/media/{item.media_id}/playback?format=audio",
+            playback_session_id=session_id,
+            playback_url=f"/stream/{item.media_id}?token={token}",
             expires_at=datetime.now(UTC) + timedelta(minutes=15),
             content_type="audio/wav",
         )

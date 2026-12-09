@@ -46,6 +46,21 @@ class MediaRepo:
                 return item
         return None
 
+    def check_playable(self, media_id: str) -> dict[str, object] | None:
+        """check_playable 直调合同（platform /stream 端点消费）：None = 当前不可播（任意原因，
+        含 draft/disabled/授权撤销），返回记录 = 当前可播。键封闭五个，与 mock 双侧守卫对齐。
+        """
+        item = self.get_playable(media_id)
+        if item is None:
+            return None
+        return {
+            "media_id": item.media_id,
+            "status": item.status,
+            "license_ref": item.license_ref,
+            "asset_ref": media_id if media_id in self._assets else None,
+            "content_type": "video/mp4",
+        }
+
     def asset_bytes(self, media_id: str) -> bytes | None:
         return self._assets.get(media_id)
 
