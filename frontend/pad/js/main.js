@@ -69,6 +69,7 @@ function addBubble(text, who = 'companion') {
     return div;
 }
 function setAvatarStatus(s) { $('avatar-status').textContent = s; }
+function setTalkLabel(text) { const el = $('talk-label'); if (el) el.textContent = text; }
 
 // 在 companion 气泡下方挂一个 S1 路由徽标；needs_clarification 时叠加"待澄清"
 function addRouteTag(route, needsClarification) {
@@ -160,7 +161,7 @@ function connectSignaling() {
         state.voice.signaling = ws;
         ws.onopen = () => {
             state.voice.connected = true;
-            setSpeechBanner('语音已就绪，按住说话', '');
+            setSpeechBanner('语音已就绪，点我说话', '');
             setTimeout(() => { $('speech-banner').hidden = true; }, 2200);
         };
         ws.onmessage = (ev) => {
@@ -173,6 +174,7 @@ function connectSignaling() {
             state.voice.connected = false;
             state.voice.listening = false;
             $('btn-talk')?.classList.remove('voice-on');
+            setTalkLabel('点我说话');
         };
     } catch (err) {
         console.warn('[voice] WS 连接失败:', err.message);
@@ -188,7 +190,7 @@ function setSpeechBanner(text, cls) {
     el.hidden = false;
 }
 
-/** 按住说话：先确保 WS 就绪 → RTC 协商音频通道 → 等待 WS 回传转写 */
+/** 点按说话：先确保 WS 就绪 → RTC 协商音频通道 → 等待 WS 回传转写 */
 async function startVoice() {
     if (!state.voice.connected || state.voice.signaling?.readyState !== WebSocket.OPEN) {
         connectSignaling();
@@ -214,6 +216,7 @@ async function startVoice() {
         await pc.setRemoteDescription({ type: 'answer', sdp: grant.sdp });
         state.voice.listening = true;
         $('btn-talk')?.classList.add('voice-on');
+        setTalkLabel('🔴 正在说话…');
         setSpeechBanner('正在听，说完即可～', 'active');
         setAvatarStatus('聆听中…');
     } catch (err) {
@@ -234,6 +237,7 @@ async function stopVoice() {
     }
     state.voice.listening = false;
     $('btn-talk')?.classList.remove('voice-on');
+    setTalkLabel('点我说话');
     if (state.voice.sessionId) {
         try { await rtcClose(state.voice.sessionId); }
         catch (err) { console.warn('[rtc close] 失败:', err.message); }
