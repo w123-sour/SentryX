@@ -1,0 +1,351 @@
+"""语音运行时：课堂信令代理与每设备控制通道（不直连 ASR）。
+
+边界：
+- companion 负责鉴权、会话归属与转发；不终结媒体、不改写 SDP。
+- 语音服务只返回文本与 SDP；elder_id 不进入本模块日志。
+"""
+
+from __future__ import annotations
+
+import asyncio
+import json
+import ssl
+import time
+import uuid
+from collections.abc import Awaitable, Callable
+from contextlib import suppress
+from dataclasses import dataclass, field
+from datetime import UTC, datetime
+from typing import Any
+
+import websockets
+from fastapi import WebSocket
+from starlette.websockets import WebSocketDisconnect
+
+from companion.contracts.ports import AuthContext
+
+
+class SpeechError(RuntimeError):
+    """带稳定错误码的语音域异常，由 DomainPort 映射为 HTTP 状态。"""
+
+    def __init__(self, code: str, message: str) -> None:
+        super().__init__(message)
+        self.code = code
+        self.message = message
+
+
+@dataclass(frozen=True)
+class SpeechConfig:
+    """语音服务连接参数；由 main.py 从 Settings 构造，测试可直接注入。"""
+
+    signaling_url: str
+    internal_token: str
+    agent_uid: str = "agent001"
+    device_uids: dict[str, str] = field(default_factory=dict)
+    tls_insecure: bool = True
+    connect_timeout_s: float = 3.0
+    request_timeout_s: float = 8.0
+
+    @classmethod
+    def from_settings(cls, settings: Any) -> SpeechConfig:
+        raw = getattr(settings, "speech_device_uids", "") or ""
+        try:
+            mapping = json.loads(raw) if raw.strip() else {}
+        except ValueError as exc:
+            raise SpeechError("SPEECH_CONFIG", "speech_device_uids 不是合法 JSON") from exc
+        if not isinstance(mapping, dict):
+            raise SpeechError("SPEECH_CONFIG", "speech_device_uids 必须是 JSON 对象")
+        return cls(
+            signaling_url=settings.speech_signaling_url,
+            internal_token=settings.speech_internal_token,
+            agent_uid=settings.speech_agent_uid,
+            device_uids={str(k): str(v) for k, v in mapping.items()},
+            tls_insecure=settings.speech_tls_insecure,
+            connect_timeout_s=settings.speech_connect_timeout_ms / 1000,
+            request_timeout_s=settings.speech_request_timeout_ms / 1000,
+        )
+
+
+@dataclass
+class DeviceChannel:
+    """一台设备到课堂信令的一条长连接；HTTP RTC 与 WS 共用。"""
+
+    device_id: str
+    uid: str
+    binding_version: int | None
+    session_id: str
+    ws: Any
+    trace_id: str = ""
+    turn_seq: int = 0
+    turn_closed: bool = False
+    turn_id: str = ""
+    client: WebSocket | None = None
+    answer: asyncio.Future[str] | None = None
+    reader: asyncio.Task[None] | None = None
+    closed: bool = False
+
+
+class SpeechRuntime:
+    """实现 SignalingPort，并提供 RTC 协商与信令代理所需的底层能力。"""
+
+    def __init__(
+        self,
+        config: SpeechConfig,
+        on_transcript: Callable[[dict[str, Any]], Awaitable[None]] | None = None,
+    ) -> None:
+        self.config = config
+        self.on_transcript = on_transcript
+        self._channels: dict[str, DeviceChannel] = {}
+        self._owners: dict[str, str] = {}
+        self._closed = False
+        self._lock = asyncio.Lock()
+
+    # ---------- 连接与会话 ----------
+
+    def _ssl(self, url: str) -> ssl.SSLContext | None:
+        if url.startswith("ws://"):
+            return None
+        ctx = ssl.create_default_context()
+        if self.config.tls_insecure:
+            ctx.check_hostname = False
+            ctx.verify_mode = ssl.CERT_NONE
+        return ctx
+
+    async def _connect(self, url: str) -> Any:
+        headers = {"Authorization": f"Bearer {self.config.internal_token}"}
+        try:
+            return await asyncio.wait_for(
+                websockets.connect(
+                    url,
+                    ssl=self._ssl(url),
+                    additional_headers=headers,
+                    open_timeout=self.config.connect_timeout_s,
+                ),
+                timeout=self.config.connect_timeout_s,
+            )
+        except (OSError, TimeoutError, ValueError) as exc:
+            raise SpeechError("SPEECH_UNAVAILABLE", f"语音服务不可用：{exc}") from exc
+
+    async def _login(self, ws: Any, uid: str) -> None:
+        await ws.send(json.dumps({"type": "login", "device_code": uid}))
+        deadline = time.monotonic() + self.config.connect_timeout_s
+        while (remaining := deadline - time.monotonic()) > 0:
+            try:
+                raw = await asyncio.wait_for(ws.recv(), timeout=remaining)
+            except TimeoutError as exc:
+                raise SpeechError("SPEECH_UNAVAILABLE", "课堂信令登录超时") from exc
+            msg = json.loads(raw)
+            if msg.get("type") == "login_ok":
+                return
+            if msg.get("type") == "error":
+                raise SpeechError("SPEECH_LOGIN", f"课堂拒绝登录：{msg.get('reason')}")
+        raise SpeechError("SPEECH_UNAVAILABLE", "课堂信令登录超时")
+
+    def uid_for(self, device_id: str) -> str:
+        return self.config.device_uids.get(device_id, device_id)
+
+    async def _ensure_channel(self, device_id: str, binding_version: int | None) -> DeviceChannel:
+        async with self._lock:
+            if self._closed:
+                raise SpeechError("SPEECH_UNAVAILABLE", "语音运行时已关闭")
+            current = self._channels.get(device_id)
+            if current and not current.closed:
+                if current.binding_version == binding_version:
+                    return current
+                await self._close_channel(current, "binding_changed")
+            uid = self.uid_for(device_id)
+            ws = await self._connect(self.config.signaling_url)
+            await self._login(ws, uid)
+            channel = DeviceChannel(
+                device_id=device_id,
+                uid=uid,
+                binding_version=binding_version,
+                session_id=f"sess_{uuid.uuid4().hex[:12]}",
+                ws=ws,
+            )
+            channel.trace_id = f"trace_{channel.session_id}"
+            channel.reader = asyncio.create_task(self._read(channel))
+            self._channels[device_id] = channel
+            return channel
+
+    async def _read(self, channel: DeviceChannel) -> None:
+        """读课堂帧：应答 future、转写归一、转发给平板。"""
+        try:
+            async for raw in channel.ws:
+                msg = json.loads(raw)
+                if msg.get("type") == "answer" and channel.answer and not channel.answer.done():
+                    channel.answer.set_result(str(msg.get("sdp") or ""))
+                if msg.get("type") == "error" and channel.answer and not channel.answer.done():
+                    channel.answer.set_exception(self._classify_error(msg))
+                await self._emit_transcript(channel, msg)
+                if channel.client is not None:
+                    with suppress(RuntimeError):
+                        await channel.client.send_text(raw)
+        except Exception:
+            if channel.answer and not channel.answer.done():
+                channel.answer.set_exception(SpeechError("SPEECH_UNAVAILABLE", "课堂信令连接断开"))
+            if channel.client is not None:
+                with suppress(RuntimeError):
+                    await channel.client.close(code=1011)
+        finally:
+            channel.closed = True
+            self._owners.pop(channel.session_id, None)
+
+    @staticmethod
+    def _classify_error(msg: dict[str, Any]) -> SpeechError:
+        """保留课堂 reason 语义，避免前端把忙线/离线都看成“请求无效”。"""
+        reason = str(msg.get("reason") or "error")
+        code = {
+            "busy": "RTC_BUSY",
+            "offline": "SPEECH_UNAVAILABLE",
+            "agent_offline": "SPEECH_UNAVAILABLE",
+            "unknown_device": "SPEECH_LOGIN",
+        }.get(reason, "RTC_NEGOTIATION")
+        return SpeechError(code, f"课堂信令错误：{reason}")
+
+    async def _emit_transcript(self, channel: DeviceChannel, msg: dict[str, Any]) -> None:
+        """把课堂 call_text 归一为 speech.transcript.v1；partial 不产生写操作。"""
+        if msg.get("type") != "call_text" or self.on_transcript is None:
+            return
+        kind = str(msg.get("kind") or "")
+        if kind not in ("asr_partial", "asr_final"):
+            return
+        # partial 开启新的一句；final 复用当前句的 turn_id，然后关闭该句。
+        if kind == "asr_partial":
+            if channel.turn_closed or not channel.turn_id:
+                channel.turn_seq += 1
+                channel.turn_id = f"{channel.session_id}-{channel.turn_seq}"
+                channel.turn_closed = False
+        else:
+            if channel.turn_closed or not channel.turn_id:
+                channel.turn_seq += 1
+                channel.turn_id = f"{channel.session_id}-{channel.turn_seq}"
+            channel.turn_closed = True
+        event = {
+            "event_id": f"evt_{uuid.uuid4().hex[:16]}",
+            "event_type": "speech.transcript.v1",
+            "version": 1,
+            "occurred_at": datetime.now(UTC).isoformat(),
+            "trace_id": channel.trace_id,
+            "payload": {
+                "turn_id": channel.turn_id,
+                "kind": "partial" if kind == "asr_partial" else "final",
+                "text": str(msg.get("text") or ""),
+                "confidence": None,
+            },
+        }
+        await self.on_transcript(event)
+
+    # ---------- RTC ----------
+
+    async def offer(
+        self, device_id: str, binding_version: int | None, sdp: str, session_id: str | None
+    ) -> tuple[str, str]:
+        channel = await self._ensure_channel(device_id, binding_version)
+        if session_id and session_id != channel.session_id:
+            owner = self._owners.get(session_id)
+            if owner and owner != device_id:
+                raise SpeechError("SESSION_FORBIDDEN", "会话不属于当前设备")
+        if channel.answer is not None and not channel.answer.done():
+            raise SpeechError("RTC_BUSY", "该设备已有待完成的协商")
+        channel.answer = asyncio.get_running_loop().create_future()
+        self._owners[channel.session_id] = device_id
+        await channel.ws.send(
+            json.dumps({"type": "invite", "from": channel.uid, "to": self.config.agent_uid})
+        )
+        await channel.ws.send(
+            json.dumps(
+                {
+                    "type": "offer",
+                    "from": channel.uid,
+                    "to": self.config.agent_uid,
+                    "device_id": channel.uid,
+                    "sdp": sdp,
+                }
+            )
+        )
+        try:
+            answer = await asyncio.wait_for(channel.answer, timeout=self.config.request_timeout_s)
+        except TimeoutError as exc:
+            raise SpeechError("RTC_TIMEOUT", "课堂 8 秒内未返回 answer") from exc
+        finally:
+            channel.answer = None
+        return channel.session_id, answer
+
+    async def ice(self, device_id: str, session_id: str, candidate: dict[str, Any]) -> None:
+        channel = self._channels.get(device_id)
+        if channel is None or channel.closed or channel.session_id != session_id:
+            raise SpeechError("SESSION_NOT_FOUND", "会话不存在或已结束")
+        await channel.ws.send(
+            json.dumps(
+                {
+                    "type": "candidate",
+                    "from": channel.uid,
+                    "to": self.config.agent_uid,
+                    "candidate": candidate,
+                }
+            )
+        )
+
+    async def close(self, device_id: str, session_id: str) -> bool:
+        channel = self._channels.get(device_id)
+        if channel is None or channel.session_id != session_id:
+            if self._owners.get(session_id) not in (None, device_id):
+                raise SpeechError("SESSION_FORBIDDEN", "会话不属于当前设备")
+            return True  # 幂等：目标状态已达成
+        await self._close_channel(channel, "closed")
+        return True
+
+    async def _close_channel(self, channel: DeviceChannel, reason: str) -> None:
+        if channel.closed:
+            return
+        channel.closed = True
+        self._channels.pop(channel.device_id, None)
+        self._owners.pop(channel.session_id, None)
+        with suppress(Exception):
+            await channel.ws.send(
+                json.dumps({"type": "hangup", "from": channel.uid, "to": self.config.agent_uid})
+            )
+        if channel.reader is not None:
+            channel.reader.cancel()
+        await channel.ws.close()
+        if channel.client is not None:
+            with suppress(RuntimeError):
+                await channel.client.close(code=1000)
+
+    async def close_device(self, device_id: str, reason: str = "binding_revoked") -> None:
+        channel = self._channels.get(device_id)
+        if channel is not None:
+            await self._close_channel(channel, reason)
+
+    # ---------- WebSocket 代理 ----------
+
+    async def serve(self, socket: WebSocket, actor: AuthContext) -> None:
+        if actor.device_id is None:
+            await socket.close(code=1008)
+            return
+        await socket.accept()
+        try:
+            channel = await self._ensure_channel(actor.device_id, actor.binding_version)
+        except SpeechError:
+            await socket.close(code=1013)
+            return
+        channel.client = socket
+        try:
+            while True:
+                text = await socket.receive_text()
+                await channel.ws.send(text)
+        except WebSocketDisconnect:
+            pass
+        finally:
+            channel.client = None
+            await self._close_channel(channel, "client_disconnected")
+
+    async def aclose(self) -> None:
+        """幂等关闭；构造后从未建连时也必须安全返回。"""
+        if self._closed:
+            return
+        self._closed = True
+        for channel in list(self._channels.values()):
+            with suppress(Exception):
+                await self._close_channel(channel, "shutdown")
