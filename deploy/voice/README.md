@@ -5,32 +5,27 @@
 companion 只连 `SPEECH_SIGNALING_URL`；`SPEECH_ASR_URL` 仅给 `scripts/voice_l3_probe.py` 做 L3 探针。
 不在此目录放业务代码。
 
-## 1. 准备模型
+## 1. 模型分发（路线 A）
 
-模型不入库，从课程提供的模型资源目录复制一次：
-
-```powershell
-$env:FUNASR_MODELS_SRC='<课程模型资源目录>'
-New-Item -ItemType Directory -Force deploy\voice\models | Out-Null
-Copy-Item "$env:FUNASR_MODELS_SRC\*" deploy\voice\models -Recurse
-```
-
-模型也可留在原目录，启动时用绝对路径：
+ASR 模型由成员 1 在构建期烤进 FunASR 镜像只读层（`/workspace/models`），新人不需要模型源文件，
+也不需要 `deploy/voice/models`。镜像以 tar 交付：
 
 ```powershell
-$env:FUNASR_MODELS_DIR='<课程模型资源目录>'
+docker load -i <funasr-asr-image>.tar
 ```
+
+声纹/VAD（`sherpa-onnx/`）不随镜像走，随外部语音服务目录分发；companion 仓库不存模型。
 
 ## 2. 启动
 
-Compose 服务定义与启动编排归成员 1；本目录 overlay 只是
-`docs/proposals/voice-deploy-proposal.md` 里的提案，不参与启动。
 成员 1 的 Compose 合入后，在仓库根目录启动 FunASR 服务：
 
 ```powershell
 docker compose up -d --wait
 docker compose ps
 ```
+
+就绪以第 3 节 L3 探针为准，不以容器 healthy 为准。
 
 ## 3. 验证
 

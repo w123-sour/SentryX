@@ -6,7 +6,8 @@
 | 组件 | 版本 / 标识 | 来源 | 校验值 | 许可 / 条款 | 状态 | 责任人 |
 | --- | --- | --- | --- | --- | --- | --- |
 | 课堂 asr 工程 | `5184adb`（2026-11-06，`feat: 3d数字人接入`） | 课程提供 `asr.zip` | `git rev-parse HEAD` | 课程教学使用 | 已解压；**工作区含 4 个修改 + 8 个未跟踪**，实际运行以本机副本为准 | 成员 4 |
-| FunASR 镜像 | `funasr-runtime-sdk-online-cpu-0.1.13` | 课堂离线包 `docker_images/funasr.tar` | `sha256:2a54c20f6b9e2fd253b24abd5c083545751485bcc26e038ed12eab3380c86d51`（本机导入后复核一致） | FunASR 开源许可 | 本机已导入，容器 healthy；L3 PASS 6142 ms | 成员 4 |
+| FunASR 镜像 | `funasr-runtime-sdk-online-cpu-0.1.13`（路线 A：含 ASR 模型只读层） | 课堂离线包 `docker_images/funasr.tar` | `sha256:2a54c20f6b9e2fd253b24abd5c083545751485bcc26e038ed12eab3380c86d51`（本机导入后复核一致） | FunASR 开源许可 | 本机已导入，容器 healthy；L3 PASS 6142 ms | 成员 4 |
+| ASR 模型层 | 10 个文件（`damo/` 7 + `thuduj12/` 2 + `hotwords.txt` 1） | 成员 1 构建期烤入镜像 `/workspace/models` | 文件级 SHA256 见 `docs/voice-models.md` | FunASR 开源许可 | 已本机 `Get-FileHash` 复核 | 成员 4 |
 | Edge-TTS | 云端服务 | 课堂工程默认 | 不适用 | 回复文本出网，需登记范围 | 待确认 | 成员 4 |
 | CAMPPlus ONNX | `3dspeaker_speech_campplus_sv_zh-cn_16k-common.onnx`（28,281,138 字节） | 课堂工程本地缓存 | `f682b514c05d947ee3fa91cd6ec6c5c7543479a128373fa29b1faedccd21fd11` | 仅课程评估使用 | 已本机 `Get-FileHash` 复核 | 成员 4 |
 | Python 运行时 | **3.12.8**（本仓库 `pyproject.toml` 锁定） | 项目规定 | 不适用 | 课堂 asr 的 3.13 仅作参考，不由我们执行 | 已确认 | 成员 4 |

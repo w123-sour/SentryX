@@ -17,8 +17,7 @@ services:
     restart: unless-stopped
     ports:
       - "${FUNASR_PORT:-10096}:10095"
-    volumes:
-      - "${FUNASR_MODELS_DIR:-./deploy/voice/models}:/workspace/models:ro"
+    # 路线 A：ASR 模型已烤进镜像只读层 /workspace/models，运行时无模型挂载
     working_dir: /workspace/FunASR/runtime/websocket/build/bin
     entrypoint: ["/workspace/FunASR/runtime/websocket/build/bin/funasr-wss-server-2pass"]
     command:
@@ -79,7 +78,8 @@ services:
 
 - `platform: linux/amd64`：课堂镜像只有 amd64。
 - `start_period: 600s`：模型加载慢，180 秒会在冷启动时误判 unhealthy。
-- `:ro` 挂载：容器只读模型。
+- 路线 A：`damo/`、`thuduj12/`、`hotwords.txt` 由 `Dockerfile.funasr` 在构建期 COPY 进镜像只读层；
+  镜像 tar 由成员 1 交付，新人 `docker load` 后直接 `compose up`。
 - 不写 Redis：课堂信令的 token 存储由课堂进程负责。
 
 ## 2. 启动与就绪门禁建议
@@ -113,4 +113,4 @@ throw "180 秒内 L3 未通过，查看 docker compose logs funasr"
 
 - 本文件不进入启动脚本，不改 `docker-compose.yml`、`scripts/dev.ps1`。
 - 10096 若已被课堂 FunASR 占用，只复用，不 `docker run` 另起容器。
-- 镜像 tag、模型挂载、健康检查、证书口径由成员 1 在 Compose 锁定。
+- 镜像 tag、模型只读层、健康检查、证书口径由成员 1 在 Compose 锁定。
