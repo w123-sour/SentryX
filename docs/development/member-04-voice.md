@@ -205,11 +205,11 @@ Authorization: Bearer <SPEECH_INTERNAL_TOKEN>
 
 **装配配置项（可直接写成环境变量）**
 
-| 变量 | 含义 | 初始值 | 备注 |
+| 变量 | 含义 | Day03 实际值 | 备注 |
 | --- | --- | --- | --- |
-| `SPEECH_BASE_URL` | 语音服务 HTTP 基址 | `http://127.0.0.1:<port>` | **端口 Day02 实测填入**，不猜 |
-| `SPEECH_SIGNALING_URL` | 信令端点 | `ws://127.0.0.1:<port>/<path>` | 同上，Day02 确认路径 |
-| `SPEECH_INTERNAL_TOKEN` | 服务间凭据 | 仅 env，不落库不入镜像 | 启动时校验非空，为空则拒绝启动 |
+| `SPEECH_BASE_URL` | 语音服务 HTTP 基址 | `ws://127.0.0.1:8765` | 成员 4 Day03 自建信令服务，无单独 HTTP |
+| `SPEECH_SIGNALING_URL` | 信令端点 | `ws://127.0.0.1:8765` | 明文 ws + 根路径（无 TLS、无 `/ws` 路径） |
+| `SPEECH_INTERNAL_TOKEN` | 服务间凭据 | `dev-token`（`.env.example` 已填） | 留空 = voice 域 fail-closed（应用能起，只是 `/rtc/*` 全部 503、WS close 1013） |
 | `SPEECH_CONNECT_TIMEOUT_MS` | 建连超时 | `3000` | 超时视为不可用，非业务失败 |
 | `SPEECH_REQUEST_TIMEOUT_MS` | 单次请求超时 | `8000` | 关闭接口用 `2000` |
 | `SPEECH_RETRY_MAX` | 重试次数 | `2` | 退避 200 ms / 800 ms，仅幂等接口可重试 |
