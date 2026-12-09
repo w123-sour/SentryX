@@ -1,0 +1,10 @@
+# 路线 A：ASR 模型在构建期烤进镜像只读层 /workspace/models，运行时无模型挂载。
+# 构建上下文 = 已校验的模型目录（含 damo/、thuduj12/、hotwords.txt），例如：
+#   docker build -f Dockerfile.funasr -t sentryx-funasr:0.1.13-routeA <models-dir>
+# 新人交付：docker save 成 tar → docker load → compose up，不需要模型源文件。
+# 声纹/VAD（sherpa-onnx/）不进镜像，随外部语音服务目录分发；残留 zip/temp 不 COPY。
+FROM registry.cn-hangzhou.aliyuncs.com/funasr_repo/funasr:funasr-runtime-sdk-online-cpu-0.1.13
+
+COPY damo/ /workspace/models/damo/
+COPY thuduj12/ /workspace/models/thuduj12/
+COPY hotwords.txt /workspace/models/hotwords.txt

@@ -43,3 +43,21 @@ uv run --extra dev mypy
 ```
 
 修改公共模型后用 `uv run --extra dev python scripts/export_contracts.py` 更新快照，并由提供方与消费方一起评审。业务 JSON 统一 `data/error/trace_id`；WS 使用独立版本化事件，不计入 OpenAPI 的 48 个 HTTP 操作。当前验证是骨架及契约验证，不能代替 G5 的实库、平板与模型验收。G5 覆盖率目标为 70%。
+
+## 语音部署（路线 A）
+
+ASR 采用路线 A：模型在构建期烤进镜像只读层，运行时无模型挂载。
+
+```powershell
+# 构建上下文 = 已校验模型目录（含 damo/、thuduj12/、hotwords.txt）
+docker build -f Dockerfile.funasr -t sentryx-funasr:0.1.13-routeA <models-dir>
+# 新人交付：save 成 tar → load → compose up，不需要模型源文件
+docker save sentryx-funasr:0.1.13-routeA -o sentryx-funasr-routeA.tar
+docker load -i sentryx-funasr-routeA.tar
+```
+
+`docker-compose.yml` 的 `funasr` 服务引用该镜像（10096→10095，无模型挂载）。`scripts/dev.ps1` 按三段启动：① FunASR 容器（10096 已被课堂 FunASR 占用时复用、不另起）→ L3 探针门禁 → ③ companion；迁移与建表在中间执行。声纹/VAD（sherpa-onnx/）不进镜像，随外部语音服务目录分发。
+
+**信令上游 8765 为外部服务**：复用课堂 asr 信令进程，由成员 1 在部署阶段提供，`dev.ps1` 不启动它。登记处（地址 / 执行人 / 时间）：**尚未提供，待部署阶段填写**；`SPEECH_SIGNALING_URL` 的端口与路径以实际提供方为准。
+
+**AC6/AC7 当前状态：部分达成 / 待部署验证。** 路线 A 镜像 L3 已 PASS（wss→ASR 非空转写）；AC6/AC7 的完整链路须待外部 8765 拉起并登记、L3 就绪后复验，在此之前不写“通过”。
