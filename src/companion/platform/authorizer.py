@@ -44,19 +44,33 @@ _OPERATOR_OPS = frozenset(
 #   这里放行让资源级判定不额外拦截；真正的 elder_id 级隔离在 _can_read_elder 完成。
 _CARE_OPS = frozenset(
     {
-        "list_plans", "create_plan", "update_plan", "confirm_reminder",
-        "list_plan_changes", "request_plan_change", "review_plan_change",
-        "record_health", "list_health_records", "review_health",
-        "list_work_orders", "create_work_order", "get_work_order",
-        "claim_work_order", "close_work_order",
+        "list_plans",
+        "create_plan",
+        "update_plan",
+        "confirm_reminder",
+        "list_plan_changes",
+        "request_plan_change",
+        "review_plan_change",
+        "record_health",
+        "list_health_records",
+        "review_health",
+        "list_work_orders",
+        "create_work_order",
+        "get_work_order",
+        "claim_work_order",
+        "close_work_order",
     }
 )
 _DIALOGUE_OPS = frozenset({"create_dialogue"})
 _VOICE_OPS = frozenset({"rtc_offer", "rtc_ice", "rtc_close", "upload_audio"})
 _SERVICES_OPS = frozenset(
     {
-        "search_media", "get_playback", "update_media_progress",
-        "create_media", "update_media", "get_daily_report",
+        "search_media",
+        "get_playback",
+        "update_media_progress",
+        "create_media",
+        "update_media",
+        "get_daily_report",
     }
 )
 
@@ -75,12 +89,11 @@ class PlatformAuthorizer:
             return None
         # ★ 从 access_binding 查角色关联的 elder_id，注入 AuthContext
         elder_id = None
-        building_id = None
         if hasattr(self._repo, "get_active_binding_for"):
             binding = await self._repo.get_active_binding_for(account["actor_id"])
             if binding is not None:
                 elder_id = binding.get("elder_id")
-                building_id = binding.get("building_id")
+                binding.get("building_id")
         context = AuthContext(
             actor_id=account["actor_id"],
             role=account["role"],
