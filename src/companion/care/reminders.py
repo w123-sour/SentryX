@@ -27,6 +27,10 @@ class PlanSnapshot:
 class ReminderInstance(Reminder, frozen=True):
     plan_snapshot: PlanSnapshot
 
+    @property
+    def escalation_deadline(self) -> datetime:
+        return self.scheduled_at + CALL_INTERVAL * CALL_ATTEMPTS
+
 
 class ReminderRepository(Protocol):
     async def get_or_create(self, candidate: ReminderInstance) -> ReminderInstance:
@@ -110,9 +114,7 @@ def next_reminder_action(
         return None
     slot = elapsed // CALL_INTERVAL
     if slot >= CALL_ATTEMPTS:
-        return EscalationDue(
-            reminder.reminder_id, reminder.scheduled_at + CALL_INTERVAL * CALL_ATTEMPTS
-        )
+        return EscalationDue(reminder.reminder_id, reminder.escalation_deadline)
 
     attempt_no = slot + 1
     due_at = reminder.scheduled_at + CALL_INTERVAL * slot

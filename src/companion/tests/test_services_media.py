@@ -6,8 +6,10 @@ from collections.abc import Iterable, Mapping
 from fastapi import FastAPI
 from httpx import ASGITransport, AsyncClient
 
+from companion.config import Settings
 from companion.contracts.ports import AuthContext, DeviceLoginIn, LoginIn, LoginOut
 from companion.main import create_app
+from companion.platform.stream import verify_stream_token
 from companion.services.api import Media
 
 
@@ -264,8 +266,11 @@ async def test_playback_returns_grant() -> None:
     }
     assert data["media_id"] == "media_opera_01"
     assert re.fullmatch(r"[A-Za-z0-9_-]{1,64}", data["playback_session_id"])
-    assert data["playback_url"].startswith("/api/v1/media/media_opera_01/playback")
-    assert "format=audio" in data["playback_url"]
+    assert data["playback_url"].startswith("/stream/media_opera_01?token=")
+    token = data["playback_url"].split("?token=")[1]
+    payload = verify_stream_token(token, stream_jwt_secret=Settings().stream_jwt_secret)
+    assert payload["media_id"] == "media_opera_01"
+    assert payload["device_id"] == "pad_demo_01"
     assert re.search(r"[A-Za-z]:[\\/]", result.text) is None
 
 
@@ -403,3 +408,83 @@ async def test_generic_mode_plays_without_saving_progress() -> None:
     assert play.status_code == 200
     assert progress.status_code == 403
     assert progress.json()["error"]["code"] == "FORBIDDEN"
+
+
+# ---------------------------------------------------------------------------
+# Day03 收尾补钉：check_playable 直调合同 + 授权素材清单守卫（口径变更三件套）
+# ---------------------------------------------------------------------------
+
+ASSET_MANIFEST: list[dict[str, object]] = [
+    {
+        "media_id": "media_opera_beijing_01",
+        "media_type": "opera",
+        "title": "京剧·武生亮相",
+        "genre": "京剧",
+        "duration_seconds": 10,
+        "license_ref": "lic_ai_teaching_01",
+        "status": "published",
+        "version": 1,
+    },
+    {
+        "media_id": "media_opera_kunqu_01",
+        "media_type": "opera",
+        "title": "昆曲·水袖",
+        "genre": "昆曲",
+        "duration_seconds": 10,
+        "license_ref": "lic_ai_teaching_01",
+        "status": "published",
+        "version": 1,
+    },
+    {
+        "media_id": "media_movie_old_01",
+        "media_type": "movie",
+        "title": "老电影·竖屏胶片风格",
+        "era": "老电影风格",
+        "duration_seconds": 10,
+        "license_ref": "lic_ai_teaching_01",
+        "status": "published",
+        "version": 1,
+    },
+    {
+        "media_id": "media_movie_old_02",
+        "media_type": "movie",
+        "title": "老电影·横屏胶片风格",
+        "era": "老电影风格",
+        "duration_seconds": 10,
+        "license_ref": "lic_ai_teaching_01",
+        "status": "published",
+        "version": 1,
+    },
+]
+
+
+def test_asset_manifest_validates_into_media() -> None:
+    """授权素材清单逐条过 Media DTO（清单即测试，清单与合同任一漂移即红）。"""
+    for raw in ASSET_MANIFEST:
+        item = Media.model_validate(raw)
+        assert item.duration_seconds == 10
+        assert item.license_ref == "lic_ai_teaching_01"
+
+
+async def test_check_playable_direct_contract() -> None:
+    """check_playable 直调：可播回五键记录，draft/撤销/不存在一律 None（红线在 services 收口）。"""
+    from companion.main import _MockServicesPort
+    from companion.services.port import ServicesPort
+    from companion.services.repos import MediaRepo
+
+    actor = AuthContext(actor_id="stream-anon", role="operator", identity_mode="generic")
+    port = ServicesPort(repo=MediaRepo(seed_media(), revoked_licenses={"lic_demo_03"}))
+    ok = await port.execute("check_playable", actor, {"media_id": "media_opera_01"})
+    assert isinstance(ok, dict)
+    assert set(ok) == {"media_id", "status", "license_ref", "asset_ref", "content_type"}
+    assert ok["status"] == "published"
+    # 授权撤销（lic_demo_03 → media_movie_01）与 draft（media_movie_02）→ None
+    assert await port.execute("check_playable", actor, {"media_id": "media_movie_01"}) is None
+    assert await port.execute("check_playable", actor, {"media_id": "media_movie_02"}) is None
+    assert await port.execute("check_playable", actor, {"media_id": "media_nope"}) is None
+    # 跨域双侧守卫：mock 与真实现返回键集全等（任一侧漂移即红）
+    mock_result = await _MockServicesPort().execute(
+        "check_playable", actor, {"media_id": "media_opera_01"}
+    )
+    assert isinstance(mock_result, dict)
+    assert set(mock_result) == set(ok)
