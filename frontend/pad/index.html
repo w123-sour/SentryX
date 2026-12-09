@@ -38,6 +38,9 @@
             <div class="avatar-status" id="avatar-status">静静陪伴中</div>
         </div>
 
+        <!-- 语音链路状态条（WS / RTC 连接中、听清、失败提示） -->
+        <div class="speech-banner" id="speech-banner" hidden></div>
+
         <!-- 对话气泡 -->
         <div class="bubble-area" id="bubble-area">
             <div class="bubble companion-bubble">奶奶，我在呢～</div>
@@ -92,9 +95,9 @@
 <section id="view-entertainment" class="view modal">
     <div class="modal-card ent-card">
         <div class="ent-media">
-            <!-- 🔧开发中：真正的 video/audio 元素等后端媒体服务就绪 -->
-            <div class="ent-placeholder">🎬</div>
+            <div class="ent-placeholder" id="ent-placeholder">🎬</div>
             <video id="ent-video" class="ent-video" controls hidden></video>
+            <div class="ent-status" id="ent-status" hidden></div>
         </div>
         <div class="ent-info">
             <div class="ent-title" id="ent-title">—</div>
