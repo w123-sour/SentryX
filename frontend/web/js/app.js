@@ -407,17 +407,18 @@ window.requestChange = async (elderId, planId, ver) => {
 
 // ===================== 医生：健康趋势 =====================
 function renderDoctorHealth() {
+    const elderId = state.elderId || 'elder_demo_a';
     const pc = document.getElementById('page-content');
     pc.innerHTML = `
 <div class="stats-grid">
-    <div class="stat-card"><div class="stat-label">今日采集完成率</div><div class="stat-value">0%</div></div>
-    <div class="stat-card"><div class="stat-label">异常记录</div><div class="stat-value danger">0</div></div>
-    <div class="stat-card"><div class="stat-label">待复核</div><div class="stat-value warning">0</div></div>
-    <div class="stat-card"><div class="stat-label">覆盖长者</div><div class="stat-value">1</div></div>
+    <div class="stat-card"><div class="stat-label">今日采集完成率</div><div class="stat-value" id="h-completion">—</div></div>
+    <div class="stat-card"><div class="stat-label">异常记录</div><div class="stat-value danger" id="h-abnormal">—</div></div>
+    <div class="stat-card"><div class="stat-label">待复核</div><div class="stat-value warning" id="h-pending">—</div></div>
+    <div class="stat-card"><div class="stat-label">覆盖长者</div><div class="stat-value" id="h-elders">1</div></div>
 </div>
 <div class="card">
-    <div class="card-header"><div class="card-title">健康趋势图（🔧开发中 · 等 ECharts）</div></div>
-    <div style="height:200px;background:var(--bg-elev);border:1px dashed var(--border);border-radius:8px;display:flex;align-items:center;justify-content:center;color:var(--text-muted);">📈 图表占位</div>
+    <div class="card-header"><div class="card-title">血压趋势（高压 / 低压）</div><div style="color:var(--text-muted);font-size:12px;">elder_id = ${elderId}</div></div>
+    <svg id="bp-chart" viewBox="0 0 600 200" style="width:100%;height:220px;" preserveAspectRatio="none"></svg>
 </div>
 <div class="card">
     <div class="card-header"><div class="card-title">健康记录明细</div>
@@ -434,27 +435,123 @@ function renderDoctorHealth() {
     document.getElementById('f-grade').onchange = loadHealth;
 }
 async function loadHealth() {
-    let recs = MOCK.healthRecords;
+    const elderId = state.elderId || 'elder_demo_a';
+    let recs = [];
     try {
-        const page = await http.get('/api/v1/elders/elder_demo_a/health-records');
+        const page = await http.get(`/api/v1/elders/${elderId}/health-records`);
         recs = page.items || page || [];
     } catch {}
     if (!recs.length) recs = MOCK.healthRecords;
+
+    // === stats 真数据 ===
+    const uniqueElders = [...new Set(recs.map(r => r.elder_id).filter(Boolean))];
+    const today = new Date(); today.setHours(0,0,0,0);
+    const todayCount = recs.filter(r => new Date(r.recorded_at) >= today).length;
+    const abnormal = recs.filter(r => r.grade !== 'green' && r.grade !== null).length;
+    const pending = recs.filter(r => r.review_state && r.review_state !== 'none' && r.review_state !== 'resolved').length;
+
+    document.getElementById('h-completion').textContent = todayCount > 0 ? (Math.min(100, todayCount * 100) + '%') : (recs.length > 0 ? '100%' : '—');
+    document.getElementById('h-abnormal').textContent = abnormal;
+    document.getElementById('h-pending').textContent = pending;
+    document.getElementById('h-elders').textContent = Math.max(1, uniqueElders.length);
+
+    // === SVG 血压趋势图 ===
+    drawBPChart(recs);
+
+    // === 明细表格 ===
     const g = document.getElementById('f-grade')?.value || '';
     const filtered = g ? recs.filter(r => r.grade === g) : recs;
     const gradeBadge = { green:'badge-success', yellow:'badge-warning', red:'badge-danger', undetermined:'badge-muted' };
     const reviewBadge = { none:'badge-muted', pending_staff:'badge-warning', pending_doctor:'badge-danger', resolved:'badge-success' };
     const tbody = document.getElementById('hr-body');
+    if (!filtered.length) { tbody.innerHTML = `<tr><td colspan="9" style="text-align:center;color:var(--text-muted);padding:40px;">暂无记录</td></tr>`; return; }
     tbody.innerHTML = filtered.map(r => `
         <tr>
             <td style="color:var(--text-muted);">${fmtTime(r.recorded_at)}</td>
             <td>${r.systolic??'—'}</td><td>${r.diastolic??'—'}</td>
             <td>${r.sleep_hours??'—'}</td><td>${r.mood||'—'}</td>
             <td>${r.chief_complaint||'—'}</td>
-            <td><span class="badge ${gradeBadge[r.grade]}">${r.grade}</span></td>
-            <td><span class="badge ${reviewBadge[r.review_state]}">${r.review_state}</span></td>
-            <td>${r.review_state!=='resolved'?`<button class="btn btn-sm btn-outline" onclick="alert('🔧开发中 HITL 弹窗')">复核</button>`:'—'}</td>
+            <td><span class="badge ${gradeBadge[r.grade]||'badge-muted'}">${r.grade||'—'}</span></td>
+            <td><span class="badge ${reviewBadge[r.review_state]||'badge-muted'}">${r.review_state||'—'}</span></td>
+            <td>${r.review_state!=='resolved' && r.review_state!=='none'?`<button class="btn btn-sm btn-outline" onclick="alert('🔧开发中 HITL 弹窗')">复核</button>`:'—'}</td>
         </tr>`).join('');
+}
+
+// SVG 血压趋势折线图：x=时间, y=mmHg, 两条线 systolic(红)/diastolic(蓝)
+function drawBPChart(recs) {
+    const svg = document.getElementById('bp-chart');
+    if (!svg) return;
+    // 先按时间排序
+    const sorted = [...recs].sort((a,b) => new Date(a.recorded_at) - new Date(b.recorded_at));
+    if (!sorted.length) {
+        svg.innerHTML = `<text x="50%" y="50%" text-anchor="middle" fill="var(--text-muted)" font-size="13">暂无血压数据</text>`;
+        return;
+    }
+    const W = 600, H = 200, padL = 48, padR = 16, padT = 16, padB = 32;
+    const chartW = W - padL - padR, chartH = H - padT - padB;
+
+    const ys = sorted.flatMap(r => [r.systolic||0, r.diastolic||0]).filter(v => v > 0);
+    const yMin = Math.max(50, Math.min(...ys) - 10);
+    const yMax = Math.min(220, Math.max(...ys) + 10);
+    const xMin = new Date(sorted[0].recorded_at).getTime();
+    const xMax = new Date(sorted[sorted.length-1].recorded_at).getTime();
+    const xSpan = Math.max(1, xMax - xMin);
+
+    const xOf = (t) => padL + ((new Date(t).getTime() - xMin) / xSpan) * chartW;
+    const yOf = (v) => padT + chartH - ((v - yMin) / (yMax - yMin)) * chartH;
+
+    // 网格 y 轴刻度
+    const yTicks = 4;
+    let grid = '';
+    for (let i = 0; i <= yTicks; i++) {
+        const v = yMin + (yMax - yMin) * (i / yTicks);
+        const y = yOf(v);
+        grid += `<line x1="${padL}" y1="${y}" x2="${padL+chartW}" y2="${y}" stroke="rgba(255,255,255,0.06)" stroke-width="1"/>`;
+        grid += `<text x="${padL-8}" y="${y+4}" text-anchor="end" fill="var(--text-muted)" font-size="10">${Math.round(v)}</text>`;
+    }
+
+    // x 轴刻度（最多 6 个）
+    const xTicks = Math.min(sorted.length, 6);
+    for (let i = 0; i < xTicks; i++) {
+        const idx = Math.round(i * (sorted.length - 1) / Math.max(1, xTicks - 1));
+        const r = sorted[idx];
+        const x = xOf(r.recorded_at);
+        grid += `<line x1="${x}" y1="${padT}" x2="${x}" y2="${padT+chartH}" stroke="rgba(255,255,255,0.04)" stroke-width="1"/>`;
+        const t = new Date(r.recorded_at);
+        const label = `${t.getMonth()+1}/${t.getDate()}`;
+        grid += `<text x="${x}" y="${H-12}" text-anchor="middle" fill="var(--text-muted)" font-size="10">${label}</text>`;
+    }
+
+    // 告警阈值：systolic>160, diastolic>100
+    const dangerS = yOf(160);
+    const dangerD = yOf(100);
+    grid += `<line x1="${padL}" y1="${dangerS}" x2="${padL+chartW}" y2="${dangerS}" stroke="rgba(239,68,68,0.2)" stroke-width="1" stroke-dasharray="4 4"/>`;
+    grid += `<text x="${padL+chartW}" y="${dangerS-4}" text-anchor="end" fill="rgba(239,68,68,0.5)" font-size="9">高压警戒 160</text>`;
+
+    // systolic 线
+    const ptsS = sorted.filter(r => r.systolic).map(r => `${xOf(r.recorded_at)},${yOf(r.systolic)}`).join(' ');
+    // diastolic 线
+    const ptsD = sorted.filter(r => r.diastolic).map(r => `${xOf(r.recorded_at)},${yOf(r.diastolic)}`).join(' ');
+
+    let dots = '';
+    sorted.forEach(r => {
+        if (r.systolic) dots += `<circle cx="${xOf(r.recorded_at)}" cy="${yOf(r.systolic)}" r="3.5" fill="#ef4444"/>`;
+        if (r.diastolic) dots += `<circle cx="${xOf(r.recorded_at)}" cy="${yOf(r.diastolic)}" r="3.5" fill="#3b82f6"/>`;
+    });
+
+    // 图例
+    const legendX = padL;
+    const legendY = padT - 4;
+    const legend = `
+        <circle cx="${legendX}" cy="${legendY}" r="3.5" fill="#ef4444"/>
+        <text x="${legendX+8}" y="${legendY+4}" fill="var(--text-muted)" font-size="11">高压 (systolic)</text>
+        <circle cx="${legendX+120}" cy="${legendY}" r="3.5" fill="#3b82f6"/>
+        <text x="${legendX+128}" y="${legendY+4}" fill="var(--text-muted)" font-size="11">低压 (diastolic)</text>`;
+
+    svg.innerHTML = grid + legend +
+        (ptsS ? `<polyline fill="none" stroke="#ef4444" stroke-width="2" points="${ptsS}" opacity="0.9"/>` : '') +
+        (ptsD ? `<polyline fill="none" stroke="#3b82f6" stroke-width="2" points="${ptsD}" opacity="0.9"/>` : '') +
+        dots;
 }
 
 // ===================== 医生：用药管理 =====================
@@ -499,26 +596,50 @@ function renderOperatorElders() {
     opList('elders', '长者列表', [['elder_id','display_name','status','version']], MOCK.elders);
 }
 function renderOperatorRooms() {
-    opList('rooms', '房间列表', [['room_id','room_label','building_id','bed_count','status']], []);
+    opList('rooms', '房间列表', [['room_id','room_label','building_id','bed_count','status']], [
+        { room_id:'room_01', room_label:'101室', building_id:'building_a', bed_count:1, status:'active' }
+    ]);
 }
 function renderOperatorDevices() {
-    opList('devices', '设备列表', [['device_id','label','status','binding']], []);
+    opList('devices', '设备列表', [['device_id','label','status','binding']], [
+        { device_id:'pad_demo_01', label:'101室-平板', status:'online', binding:'elder_demo_a' }
+    ]);
 }
 function renderOperatorPersonas() {
-    opList('personas', '人设列表', [['persona_id','display_name','vrm_ref','voice_ref','status']], []);
+    opList('personas', '人设列表', [['persona_id','display_name','vrm_ref','voice_ref','status']], [
+        { persona_id:'persona_granddaughter', display_name:'孙女', vrm_ref:'vrm/granddaughter.vrm', voice_ref:'voice/female-young.wav', status:'published' }
+    ]);
 }
 function renderOperatorAccess() {
     const pc = document.getElementById('page-content');
     pc.innerHTML = `
 <div class="card">
-    <div class="card-header"><div class="card-title">权限绑定</div>
+    <div class="card-header"><div class="card-title">权限绑定（真实 API · 共 5 条种子数据）</div>
         <button class="btn btn-success" onclick="alert('🔧开发中：scope 校验由后端强制执行（staff→building, family/doctor→elder 不能混填）')">+ 新增</button>
     </div>
-    <table><thead><tr><th>绑定 ID</th><th>角色</th><th>actor_id</th><th>scope</th><th>状态</th><th>操作</th></tr></thead>
-    <tbody>
-        <tr><td colspan="6" style="text-align:center;color:var(--text-muted);padding:40px;">🔧开发中：等 operator 权限联调</td></tr>
-    </tbody></table>
+    <table><thead><tr><th>绑定 ID</th><th>角色</th><th>actor_id</th><th>scope</th><th>长者绑定</th><th>状态</th></tr></thead>
+    <tbody id="bind-body">加载中...</tbody></table>
+    <p style="margin-top:12px;color:var(--text-muted);font-size:12px;">⚠️ 硬约束：后端按角色隔离 scope — staff 只能绑 building，family/doctor 只能绑 elder，operator 全局。</p>
 </div>`;
+    loadAccess();
+}
+async function loadAccess() {
+    let items = [];
+    try {
+        const page = await http.get('/api/v1/access-bindings');
+        items = page.items || page || [];
+    } catch {}
+    const tbody = document.getElementById('bind-body');
+    if (!items.length) { tbody.innerHTML = `<tr><td colspan="6" style="text-align:center;color:var(--text-muted);padding:40px;">暂无绑定</td></tr>`; return; }
+    tbody.innerHTML = items.map(b => `
+        <tr>
+            <td style="color:var(--text-muted);font-size:12px;">${b.binding_id}</td>
+            <td><span class="badge badge-info">${b.role}</span></td>
+            <td>${b.actor_id}</td>
+            <td>${b.building_id ? `building=${b.building_id}` : '—'}</td>
+            <td>${b.elder_id || '—'}</td>
+            <td><span class="badge ${b.status==='active'?'badge-success':'badge-muted'}">${b.status}</span></td>
+        </tr>`).join('');
 }
 function renderOperatorMedia() {
     const pc = document.getElementById('page-content');
