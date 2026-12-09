@@ -8,7 +8,7 @@ from datetime import UTC, datetime
 from pathlib import Path
 
 import uvicorn
-from fastapi import FastAPI
+from fastapi import FastAPI, HTTPException, Request, Response
 from fastapi.staticfiles import StaticFiles
 
 from companion.care.api import router as care_router
@@ -24,6 +24,7 @@ from companion.platform.db_store import SqlPlatformRepository
 from companion.platform.http import ContractError, install_http, ops
 from companion.platform.port import PlatformPort
 from companion.platform.store import PlatformStore
+from companion.platform.stream import verify_stream_token
 from companion.services.api import router as services_router
 from companion.voice.api import SignalingPort
 from companion.voice.api import router as voice_router
@@ -415,6 +416,20 @@ class _MockServicesPort:
 
     async def execute(self, operation: str, actor: AuthContext, arguments: dict) -> object:
         match operation:
+            case "check_playable":
+                # platform 域 /stream/{media_id} 端点调用：重查素材 publish 状态 + 授权有效性
+                # 成员 5 钉板 b：token 只证身份不授内容权，每次请求必重查
+                media_id = arguments["media_id"]
+                for m in self._media:
+                    if m["media_id"] == media_id:
+                        return {
+                            "media_id": media_id,
+                            "status": m["status"],
+                            "license_ref": m["license_ref"],
+                            "asset_ref": m.get("asset_ref", f"assets/{media_id}.mp4"),
+                            "content_type": "video/mp4",
+                        }
+                return None  # 不存在
             case "search_media":
                 filters = arguments.get("filters")
                 items = [{k: m[k] for k in self._ALLOWED_MEDIA_KEYS if k in m} for m in self._media]
@@ -438,10 +453,17 @@ class _MockServicesPort:
                     "content_type": "video/mp4",
                 }
             case "update_media_progress":
-                # 入参里已经带了 playback_session_id / position_seconds / sequence
-                pb = arguments.get("playback_session_id", "pbs_demo_01")
-                pos = arguments.get("position_seconds", 0.0)
-                seq = arguments.get("sequence", 0)
+                # echo bug 修：body 是 MediaProgress 模型（expose body=MediaProgress），
+                # 字段在 arguments["body"].playback_session_id / position_seconds / sequence，
+                # 之前错从 arguments 根键取（永远取不到，用了 fallback 默认值）
+                body = arguments.get("body")
+                pb = getattr(body, "playback_session_id", None) or arguments.get(
+                    "playback_session_id", "pbs_demo_01"
+                )
+                pos = getattr(body, "position_seconds", None) or arguments.get(
+                    "position_seconds", 0.0
+                )
+                seq = getattr(body, "sequence", None) or arguments.get("sequence", 0)
                 self._progress_state[pb] = {
                     "playback_session_id": pb,
                     "position_seconds": pos,
@@ -591,6 +613,58 @@ app = create_app(
     web_dist=web_build if web_build.is_dir() else None,
     pad_dist=pad_build if pad_build.is_dir() else None,
 )
+
+
+# ── 公开流式端点 GET /stream/{media_id}?token={jwt} ──────────────────────
+# 成员 5 钉板 a/b/d/e：
+#   a. 路径不跟 services 域 /api/v1/media/{id}/playback 撞车
+#   b. token 只证身份不授内容权——每次请求重查 check_playable
+#   d. JWT 自签发/自校验，不依赖 services 域
+#   e. 素材可读直调 DomainPort.execute("check_playable")
+# 注意：此端点不走 Bearer 鉴权，用 query param JWT；content_type 由 services 域决定
+
+
+@app.get("/stream/{media_id}")
+async def stream_media(
+    media_id: str,
+    token: str,  # query param，成员 5 钉板 a
+    request: Request,
+) -> Response:
+    # 1. 校验短寿命 JWT（成员 5 钉板 d）
+    payload = verify_stream_token(token, _settings)
+
+    # 2. token 绑定的 media_id 必须匹配路径（防 token 重用/偷梁换柱）
+    if payload["media_id"] != media_id:
+        raise HTTPException(403, "TOKEN_MEDIA_MISMATCH")
+
+    # 3. 重查素材可播状态 + 授权有效性（成员 5 钉板 b）
+    services_port = request.app.state.domain_ports.get("services")
+    if services_port is None:
+        raise HTTPException(503, "SERVICES_UNAVAILABLE")
+
+    playable = await services_port.execute(
+        "check_playable",
+        AuthContext(actor_id="stream-anon", role="device", identity_mode="generic"),
+        {"media_id": media_id},
+    )
+
+    if playable is None:
+        raise HTTPException(404, "MEDIA_NOT_FOUND")
+    if playable.get("status") != "published":
+        raise HTTPException(403, "MEDIA_NOT_PUBLISHED")
+    if not playable.get("license_ref"):
+        raise HTTPException(403, "LICENSE_MISSING")
+
+    # 4. 返回二进制流（当前 Mock 环境返回空流，真实实现从 asset_ref 读文件）
+    # 成员 5 钉板 e：此端点是 <video src> 场景，跟 services 域 get_playback?format=audio 并存不接管
+    return Response(
+        content=b"",
+        media_type=playable.get("content_type", "video/mp4"),
+        headers={
+            "X-Stream-Media": media_id,
+            "Cache-Control": "no-store",
+        },
+    )
 
 
 def run() -> None:
