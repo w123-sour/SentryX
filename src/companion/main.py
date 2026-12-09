@@ -336,9 +336,45 @@ class _MockCarePort:
 
 
 class _MockServicesPort:
-    """services 域内存 Mock —— media + daily report."""
+    """services 域内存 Mock —— media + daily report.
+
+    注意：所有返回 dict 必须严格白名单过滤，对应 services/api.py 的 Contract schema
+    （Contract 基类 extra="forbid"，多一个 schema 没有的键就 ResponseValidationError 500）。
+    修复历史：PR #30 — media seed 删 artist/media_url/copyright_status 三越界键；
+    get_playback 补齐 PlaybackGrant 5 键；update_media_progress 回显 MediaProgress 3 键。
+    """
+
+    # Media schema 精确 9 键（services/api.py L39-L41），一个不多一个不少
+    _ALLOWED_MEDIA_KEYS = frozenset(
+        {
+            "media_id",
+            "media_type",
+            "title",
+            "genre",
+            "era",
+            "duration_seconds",
+            "license_ref",
+            "status",
+            "version",
+        }
+    )
+
+    # PlaybackGrant schema 精确 5 键（services/api.py L76-L81）
+    _ALLOWED_PLAYBACK_KEYS = frozenset(
+        {
+            "media_id",
+            "playback_session_id",
+            "playback_url",
+            "expires_at",
+            "content_type",
+        }
+    )
+
+    # MediaProgress schema 精确 3 键（services/api.py L84-L87）
+    _ALLOWED_PROGRESS_KEYS = frozenset({"playback_session_id", "position_seconds", "sequence"})
 
     def __init__(self) -> None:
+        # 三个越界键 artist/media_url/copyright_status 已删（PR #30）
         self._media = [
             {
                 "media_id": "media_opera_01",
@@ -346,10 +382,7 @@ class _MockServicesPort:
                 "media_type": "opera",
                 "genre": "越剧",
                 "era": "1980s",
-                "artist": "",
                 "duration_seconds": 280,
-                "media_url": "/mock/opera_01.mp4",
-                "copyright_status": "public_domain",
                 "license_ref": "public_domain",
                 "status": "published",
                 "version": 1,
@@ -360,10 +393,7 @@ class _MockServicesPort:
                 "media_type": "movie",
                 "genre": "抗战",
                 "era": "1965",
-                "artist": "",
                 "duration_seconds": 5820,
-                "media_url": "/mock/movie_01.mp4",
-                "copyright_status": "public_domain",
                 "license_ref": "public_domain",
                 "status": "published",
                 "version": 1,
@@ -374,33 +404,49 @@ class _MockServicesPort:
                 "media_type": "opera",
                 "genre": "豫剧",
                 "era": "1959",
-                "artist": "",
                 "duration_seconds": 3600,
-                "media_url": "/mock/opera_02.mp4",
-                "copyright_status": "public_domain",
                 "license_ref": "public_domain",
                 "status": "published",
                 "version": 1,
             },
         ]
+        self._progress_state: dict[str, dict] = {}
 
     async def execute(self, operation: str, actor: AuthContext, arguments: dict) -> object:
         match operation:
             case "search_media":
                 filters = arguments.get("filters")
-                items = list(self._media)
+                items = [{k: m[k] for k in self._ALLOWED_MEDIA_KEYS if k in m} for m in self._media]
                 if filters and getattr(filters, "genre", None):
-                    items = [m for m in items if m["genre"] == filters.genre]
+                    items = [m for m in items if m.get("genre") == filters.genre]
                 if filters and getattr(filters, "media_type", None):
-                    items = [m for m in items if m["media_type"] == filters.media_type]
+                    items = [m for m in items if m.get("media_type") == filters.media_type]
                 return {"items": items, "total": len(items), "limit": 50, "offset": 0}
             case "get_playback":
+                media_id = arguments["media_id"]
+                # playback_url 指向 platform 域即将建的公开流式端点
+                # /stream/{media_id}?token={short_lived_jwt}（PR #30 预留形态）
+                playback_url = f"/stream/{media_id}?token=mock_token_{media_id}"
+                expires_at = _now_utc() + __import__("datetime").timedelta(minutes=10)
+                session_id = f"pbs_{media_id}"
                 return {
-                    "playback_url": f"/mock-media/{arguments['media_id']}.mp4",
-                    "expires_at": None,
+                    "media_id": media_id,
+                    "playback_session_id": session_id,
+                    "playback_url": playback_url,
+                    "expires_at": expires_at,
+                    "content_type": "video/mp4",
                 }
             case "update_media_progress":
-                return None
+                # 入参里已经带了 playback_session_id / position_seconds / sequence
+                pb = arguments.get("playback_session_id", "pbs_demo_01")
+                pos = arguments.get("position_seconds", 0.0)
+                seq = arguments.get("sequence", 0)
+                self._progress_state[pb] = {
+                    "playback_session_id": pb,
+                    "position_seconds": pos,
+                    "sequence": seq,
+                }
+                return self._progress_state[pb]
             case "create_media":
                 return {"media_id": f"media_mock_{len(self._media) + 1}"}
             case "update_media":
