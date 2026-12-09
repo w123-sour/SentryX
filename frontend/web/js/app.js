@@ -65,13 +65,16 @@ let state = { role: '', displayName: '', actorId: '' };
 async function doLogin(username, password) {
     const data = await http.post('/api/v1/auth/login', { username, password });
     setToken(data.access_token);
-    state.role = data.role;
-    state.displayName = data.display_name || username;
-    state.actorId = data.actor_id;
-    localStorage.setItem('role', data.role);
-    localStorage.setItem('name', state.displayName);
-    localStorage.setItem('actor', data.actor_id);
-    return roleHome(data.role);
+    // 登录接口只返回 token，再调 me 拿完整 actor（role/actor_id/elder_id）
+    const me = await http.get('/api/v1/auth/me');
+    state.role = me.role;
+    state.displayName = username;
+    state.actorId = me.actor_id;
+    state.elderId = me.elder_id || null;
+    localStorage.setItem('role', me.role);
+    localStorage.setItem('name', username);
+    localStorage.setItem('actor', me.actor_id);
+    return roleHome(me.role);
 }
 function roleHome(role) {
     return ({

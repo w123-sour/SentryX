@@ -26,8 +26,8 @@ class Settings(BaseSettings):
     # 数据库
     database_url: str = "postgresql+asyncpg://postgres:postgres@localhost:5432/companion"
     db_echo: bool = False
-    # ★ 平台仓储形态：db=真库（默认运行形态），memory=进程内（CI/快速调试）
-    platform_store: Literal["memory", "db"] = "db"
+    # ★ 平台仓储形态：memory=进程内（默认，教学/本地调试），db=真库（生产）
+    platform_store: Literal["memory", "db"] = "memory"
 
     # Redis
     redis_url: str = "redis://localhost:6379/0"

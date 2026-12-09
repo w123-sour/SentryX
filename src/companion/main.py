@@ -224,7 +224,8 @@ class _MockDialoguePort:
             from companion.contracts.errors import ContractError
             raise ContractError(503, "DEPENDENCY_UNAVAILABLE", f"dialogue.{operation} 未实现")
         body = arguments["body"]
-        text = body.text or ""
+        text = body.text if hasattr(body, "text") else (body.get("text") if isinstance(body, dict) else "")
+        text = text or ""
         lower = text.lower()
         route, reply, media_action = "agent", "嗯嗯，奶奶说的我都听着呢～您今天心情怎么样呀？", None
         if "越剧" in text or "红楼梦" in text:
