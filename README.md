@@ -62,6 +62,6 @@ docker load -i sentryx-funasr-routeA.tar
 
 `docker-compose.yml` 的 `funasr` 服务引用该镜像（10096→10095，无模型挂载）。`scripts/dev.ps1` 按三段启动：① FunASR 容器（10096 已被课堂 FunASR 占用时复用、不另起）→ L3 探针门禁 → ③ companion；迁移与建表在中间执行。声纹/VAD（sherpa-onnx/）不进镜像，随外部语音服务目录分发。
 
-**信令上游 8765 为外部服务**：复用课堂 asr 信令进程（课堂工程根 `uv run --env-file .env signaling`），由成员 1 在部署阶段提供，`dev.ps1` 不启动它。登记：地址 `wss://127.0.0.1:8765/ws`（HTTPS/WSS、自签证书）／执行人 成员 1／时间 2026-12-09；TLS 握手实测 TLSv1.3 OK，token/presence 走 Redis db3。`SPEECH_SIGNALING_URL` 以该登记为准。
+**信令上游 8765 为 repo 自建服务**：`scripts/voice_signaling_service.py`（成员 4，Python 3.12.8，aiortc；媒体直连本机 FunASR 10096，课堂 asr 进程仅作参考、不纳入启动链路）。默认 `ws://127.0.0.1:8765`（加 `--certfile/--keyfile` 可启 wss；`--token` 建议与 `SPEECH_INTERNAL_TOKEN` 一致）；companion `SPEECH_SIGNALING_URL` 须与协议一致（默认 ws 时设 `ws://127.0.0.1:8765/ws`）。登记：执行人 成员 1（部署拉起）／时间 2026-12-09；`scripts/verify_voice_signaling_service.py` 实测 PASS（真实 WebRTC 音频→转写）。
 
-**AC6/AC7 当前状态：部署前置已就绪 / 待语音侧 WS 用例复验。** 路线 A 镜像 L3 PASS；`dev.ps1` 全链路（复用 10096 + L3 门禁 + 迁移）实跑 PASS；外部 8765 已拉起并登记。AC6/AC7 的信令 WS 会话用例由成员 4 语音侧触发复验，在此之前不写“通过”。
+**AC6/AC7 当前状态：通过。** 路线 A 镜像 L3 PASS；`dev.ps1` 全链路（复用 10096 + L3 门禁 + 迁移）实跑 PASS；8765 改由 repo 自建信令提供并实测 PASS；成员 4 语音侧 WS／端到端复验见 #40、#46、#49（含 AC7 断句样例 `scripts/fixtures/ac7_samples.json` 与校验脚本）。
