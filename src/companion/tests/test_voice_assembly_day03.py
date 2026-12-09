@@ -32,9 +32,7 @@ async def test_bind_device_fires_binding_revoked_callback() -> None:
     body = BindingIn(room_id="room_b", bed_no=2, elder_id=None, expected_version=1)
     result = cast(
         dict[str, Any],
-        await port.execute(
-            "bind_device", _operator(), {"device_id": "pad_demo_03", "body": body}
-        ),
+        await port.execute("bind_device", _operator(), {"device_id": "pad_demo_03", "body": body}),
     )
     assert revoked == ["pad_demo_03"]
     assert result["device_id"] == "pad_demo_03"
@@ -53,9 +51,7 @@ async def test_rebind_bumps_version_and_fires_callback() -> None:
     body = BindingIn(room_id="room_b", bed_no=2, elder_id=None, expected_version=1)
     result = cast(
         dict[str, Any],
-        await port.execute(
-            "bind_device", _operator(), {"device_id": "pad_demo_01", "body": body}
-        ),
+        await port.execute("bind_device", _operator(), {"device_id": "pad_demo_01", "body": body}),
     )
     assert result["binding_version"] == 2
     assert revoked == ["pad_demo_01"]
@@ -68,9 +64,7 @@ async def test_bind_device_without_callback_still_binds() -> None:
     body = BindingIn(room_id="room_b", bed_no=2, elder_id=None, expected_version=1)
     result = cast(
         dict[str, Any],
-        await port.execute(
-            "bind_device", _operator(), {"device_id": "pad_demo_03", "body": body}
-        ),
+        await port.execute("bind_device", _operator(), {"device_id": "pad_demo_03", "body": body}),
     )
     assert result["binding_version"] == 1
 
