@@ -1,5 +1,9 @@
-"""Day02 G1 红测：媒体检索注入分发、角色拒绝与缺实现 fail-closed。"""
+"""媒体域红测：Day02 检索注入分发/角色拒绝/缺实现 fail-closed；Day03 过滤/播放授权/进度三态。"""
 
+import re
+from collections.abc import Iterable, Mapping
+
+from fastapi import FastAPI
 from httpx import ASGITransport, AsyncClient
 
 from companion.contracts.ports import AuthContext, DeviceLoginIn, LoginIn, LoginOut
@@ -16,6 +20,15 @@ class FakeAuth:
                 device_id="pad_demo_01",
                 room_id="room_a",
                 identity_mode="generic",
+            )
+        if token == "device-verified-fixture":
+            return AuthContext(
+                actor_id="pad_demo_01",
+                role="device",
+                device_id="pad_demo_01",
+                room_id="room_a",
+                elder_id="elder_demo_a",
+                identity_mode="verified",
             )
         if token == "family-fixture":
             return AuthContext(actor_id="family_demo_a", role="family", identity_mode="generic")
@@ -120,3 +133,273 @@ async def test_search_media_fail_closed_503() -> None:
         )
     assert result.status_code == 503
     assert result.json()["error"]["code"] == "DEPENDENCY_UNAVAILABLE"
+
+
+# ---------------------------------------------------------------------------
+# Day03 红测：检索过滤 / 播放授权 / 进度三态
+# ---------------------------------------------------------------------------
+
+PROGRESS_URL = "/api/v1/media/media_opera_01/progress"
+VERIFIED_HEADERS = {"Authorization": "Bearer device-verified-fixture"}
+GENERIC_HEADERS = {"Authorization": "Bearer device-fixture"}
+
+
+def media_app(
+    items: Iterable[Media],
+    revoked_licenses: Iterable[str] = (),
+    assets: Mapping[str, bytes] | None = None,
+) -> FastAPI:
+    """装配注入内存仓储的 app；revoked_licenses 模拟授权撤销/过期的素材。"""
+    from companion.services.port import ServicesPort
+    from companion.services.repos import MediaRepo
+
+    return create_app(
+        authorizer=FakeAuth(),
+        domain_ports={
+            "services": ServicesPort(
+                repo=MediaRepo(items, revoked_licenses=revoked_licenses, assets=assets)
+            )
+        },
+    )
+
+
+async def test_search_filters_by_genre_era_q() -> None:
+    """genre/era/q 过滤叠加 limit/offset 分页；total 在过滤之后计数。"""
+    app = media_app(seed_media())
+    async with AsyncClient(transport=ASGITransport(app=app), base_url="https://test") as client:
+        url = "/api/v1/media/search"
+        by_genre = await client.get(url, params={"genre": "黄梅戏"}, headers=GENERIC_HEADERS)
+        by_era = await client.get(url, params={"era": "1980s"}, headers=GENERIC_HEADERS)
+        by_q = await client.get(url, params={"q": "天仙配"}, headers=GENERIC_HEADERS)
+        paged = await client.get(url, params={"limit": 2, "offset": 1}, headers=GENERIC_HEADERS)
+    assert all(r.status_code == 200 for r in (by_genre, by_era, by_q, paged))
+    genre_data = by_genre.json()["data"]
+    assert {item["media_id"] for item in genre_data["items"]} == {
+        "media_opera_01",
+        "media_opera_02",
+    }
+    assert genre_data["total"] == 2
+    era_data = by_era.json()["data"]
+    assert {item["media_id"] for item in era_data["items"]} == {"media_movie_01"}
+    assert era_data["total"] == 1  # draft 的 1980s 影片先被过滤，不参与计数
+    q_data = by_q.json()["data"]
+    assert [item["media_id"] for item in q_data["items"]] == ["media_opera_01"]
+    assert q_data["total"] == 1
+    paged_data = paged.json()["data"]
+    assert [item["media_id"] for item in paged_data["items"]] == [
+        "media_opera_02",
+        "media_movie_01",
+    ]
+    assert (paged_data["total"], paged_data["limit"], paged_data["offset"]) == (3, 2, 1)
+
+
+async def test_search_excludes_disabled_and_unlicensed() -> None:
+    """disabled 与授权失效素材检索不可见；total 只计过滤后的结果。"""
+    items = [
+        *seed_media(),
+        Media(
+            media_id="media_opera_03",
+            media_type="opera",
+            title="窦娥冤",
+            genre="黄梅戏",
+            duration_seconds=3000,
+            license_ref="lic_demo_05",
+            status="disabled",
+            version=1,
+        ),
+        Media(
+            media_id="media_movie_03",
+            media_type="movie",
+            title="小城之春",
+            era="1940s",
+            duration_seconds=4800,
+            license_ref="lic_demo_06",
+            status="published",
+            version=1,
+        ),
+    ]
+    app = media_app(items, revoked_licenses={"lic_demo_06"})
+    async with AsyncClient(transport=ASGITransport(app=app), base_url="https://test") as client:
+        result = await client.get("/api/v1/media/search", headers=GENERIC_HEADERS)
+    assert result.status_code == 200
+    data = result.json()["data"]
+    assert {item["media_id"] for item in data["items"]} == {
+        "media_opera_01",
+        "media_opera_02",
+        "media_movie_01",
+    }
+    assert data["total"] == 3
+
+
+async def test_search_no_match_empty_page() -> None:
+    """无匹配返回空页而非报错；响应形状与冻结样例 media_search_empty 全等（样例即测试）。"""
+    from companion.tests.test_services_contract import HTTP_SAMPLES
+
+    app = media_app(seed_media())
+    async with AsyncClient(transport=ASGITransport(app=app), base_url="https://test") as client:
+        result = await client.get(
+            "/api/v1/media/search",
+            params={"q": "不存在的片名"},
+            headers=GENERIC_HEADERS,
+        )
+    assert result.status_code == 200
+    sample = HTTP_SAMPLES["media_search_empty"]["response"]
+    assert isinstance(sample, dict)
+    assert result.json()["data"] == sample["data"]
+
+
+async def test_playback_returns_grant() -> None:
+    """published 素材发播放授权：恰好五键，URL 指向本端点音频模式，不含服务器文件路径。"""
+    app = media_app(seed_media())
+    async with AsyncClient(transport=ASGITransport(app=app), base_url="https://test") as client:
+        result = await client.get("/api/v1/media/media_opera_01/playback", headers=GENERIC_HEADERS)
+    assert result.status_code == 200
+    data = result.json()["data"]
+    assert set(data) == {
+        "media_id",
+        "playback_session_id",
+        "playback_url",
+        "expires_at",
+        "content_type",
+    }
+    assert data["media_id"] == "media_opera_01"
+    assert re.fullmatch(r"[A-Za-z0-9_-]{1,64}", data["playback_session_id"])
+    assert data["playback_url"].startswith("/api/v1/media/media_opera_01/playback")
+    assert "format=audio" in data["playback_url"]
+    assert re.search(r"[A-Za-z]:[\\/]", result.text) is None
+
+
+async def test_playback_rejects_draft() -> None:
+    """draft 与授权失效素材不发授权：发布状态与授权双重过滤，缺一不可。"""
+    items = [
+        *seed_media(),
+        Media(
+            media_id="media_movie_03",
+            media_type="movie",
+            title="小城之春",
+            era="1940s",
+            duration_seconds=4800,
+            license_ref="lic_demo_06",
+            status="published",
+            version=1,
+        ),
+    ]
+    app = media_app(items, revoked_licenses={"lic_demo_06"})
+    async with AsyncClient(transport=ASGITransport(app=app), base_url="https://test") as client:
+        draft = await client.get("/api/v1/media/media_movie_02/playback", headers=GENERIC_HEADERS)
+        revoked = await client.get("/api/v1/media/media_movie_03/playback", headers=GENERIC_HEADERS)
+    assert draft.status_code == 404
+    assert draft.json()["error"]["code"] == "NOT_FOUND"
+    assert revoked.status_code == 404
+    assert revoked.json()["error"]["code"] == "NOT_FOUND"
+
+
+async def test_playback_format_audio_streams_asset() -> None:
+    """format=audio 走 binary 透传通道返回素材字节；没有素材内容就如实 404，不造假。"""
+    app = media_app(seed_media(), assets={"media_opera_01": b"RIFF-fixture-wav-bytes"})
+    async with AsyncClient(transport=ASGITransport(app=app), base_url="https://test") as client:
+        played = await client.get(
+            "/api/v1/media/media_opera_01/playback",
+            params={"format": "audio"},
+            headers=GENERIC_HEADERS,
+        )
+        missing = await client.get(
+            "/api/v1/media/media_movie_01/playback",
+            params={"format": "audio"},
+            headers=GENERIC_HEADERS,
+        )
+    assert played.status_code == 200
+    assert played.headers["content-type"].startswith("audio/wav")
+    assert played.content == b"RIFF-fixture-wav-bytes"
+    assert missing.status_code == 404
+    assert missing.json()["error"]["code"] == "NOT_FOUND"
+
+
+async def test_progress_sequence_idempotent() -> None:
+    """同 sequence 同载荷重放幂等：第二次原样返回第一次的结果。"""
+    payload = {"playback_session_id": "pbs_demo_01", "position_seconds": 120, "sequence": 2}
+    app = media_app(seed_media())
+    async with AsyncClient(transport=ASGITransport(app=app), base_url="https://test") as client:
+        first = await client.put(PROGRESS_URL, json=payload, headers=VERIFIED_HEADERS)
+        second = await client.put(PROGRESS_URL, json=payload, headers=VERIFIED_HEADERS)
+    assert first.status_code == 200
+    assert second.status_code == 200
+    data = first.json()["data"]
+    assert data == second.json()["data"]
+    assert data["playback_session_id"] == "pbs_demo_01"
+    assert data["position_seconds"] == 120
+    assert data["sequence"] == 2
+
+
+async def test_progress_out_of_order_ignored() -> None:
+    """旧 sequence 逆序到达直接忽略，返回已存的最新进度。"""
+    app = media_app(seed_media())
+    async with AsyncClient(transport=ASGITransport(app=app), base_url="https://test") as client:
+        stored = await client.put(
+            PROGRESS_URL,
+            json={"playback_session_id": "pbs_demo_01", "position_seconds": 300, "sequence": 3},
+            headers=VERIFIED_HEADERS,
+        )
+        late = await client.put(
+            PROGRESS_URL,
+            json={"playback_session_id": "pbs_demo_01", "position_seconds": 50, "sequence": 1},
+            headers=VERIFIED_HEADERS,
+        )
+    assert stored.status_code == 200
+    assert late.status_code == 200
+    assert late.json()["data"] == stored.json()["data"]
+    assert late.json()["data"]["sequence"] == 3
+
+
+async def test_progress_conflict_409() -> None:
+    """同 sequence 不同载荷是冲突不是幂等：409 + IDEMPOTENCY_CONFLICT。"""
+    app = media_app(seed_media())
+    async with AsyncClient(transport=ASGITransport(app=app), base_url="https://test") as client:
+        first = await client.put(
+            PROGRESS_URL,
+            json={"playback_session_id": "pbs_demo_01", "position_seconds": 100, "sequence": 5},
+            headers=VERIFIED_HEADERS,
+        )
+        clash = await client.put(
+            PROGRESS_URL,
+            json={"playback_session_id": "pbs_demo_01", "position_seconds": 200, "sequence": 5},
+            headers=VERIFIED_HEADERS,
+        )
+    assert first.status_code == 200
+    assert clash.status_code == 409
+    assert clash.json()["error"]["code"] == "IDEMPOTENCY_CONFLICT"
+
+
+async def test_progress_position_bounds() -> None:
+    """position_seconds 为负或超过素材时长（5400 秒）都校验拒绝。"""
+    app = media_app(seed_media())
+    async with AsyncClient(transport=ASGITransport(app=app), base_url="https://test") as client:
+        too_far = await client.put(
+            PROGRESS_URL,
+            json={"playback_session_id": "pbs_demo_01", "position_seconds": 99999, "sequence": 1},
+            headers=VERIFIED_HEADERS,
+        )
+        negative = await client.put(
+            PROGRESS_URL,
+            json={"playback_session_id": "pbs_demo_01", "position_seconds": -1, "sequence": 1},
+            headers=VERIFIED_HEADERS,
+        )
+    assert too_far.status_code == 422
+    assert too_far.json()["error"]["code"] == "VALIDATION_ERROR"
+    assert negative.status_code == 422
+    assert negative.json()["error"]["code"] == "VALIDATION_ERROR"
+
+
+async def test_generic_mode_plays_without_saving_progress() -> None:
+    """通用模式只保留公共点播：能拿播放授权，但不落个人进度（写进度被拒）。"""
+    app = media_app(seed_media())
+    async with AsyncClient(transport=ASGITransport(app=app), base_url="https://test") as client:
+        play = await client.get("/api/v1/media/media_opera_01/playback", headers=GENERIC_HEADERS)
+        progress = await client.put(
+            PROGRESS_URL,
+            json={"playback_session_id": "pbs_demo_01", "position_seconds": 60, "sequence": 1},
+            headers=GENERIC_HEADERS,
+        )
+    assert play.status_code == 200
+    assert progress.status_code == 403
+    assert progress.json()["error"]["code"] == "FORBIDDEN"
