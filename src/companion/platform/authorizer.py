@@ -163,6 +163,9 @@ class PlatformAuthorizer:
             return actor.role in ("staff", "doctor", "device")
         if operation in _DIALOGUE_OPS:
             return actor.role in ("device", "staff")
+        if operation == "signaling":
+            # 语音信令只允许设备本人：device_id 取自服务端会话，不采信路径参数
+            return actor.role == "device" and arguments.get("device_id") == actor.device_id
         if operation in _VOICE_OPS:
             return actor.role == "device"
         if operation in _SERVICES_OPS:
