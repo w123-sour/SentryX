@@ -12,15 +12,21 @@
 | Docker | `29.9.3` | `docker info --format '{{.ServerVersion}}'` |
 | 课堂 asr 工程 | `D:\2605\14.项目实战\kangban\asr`，HEAD `5184adb` | `git rev-parse HEAD` |
 | 课堂工程工作区 | **不干净**：4 个已修改、8 个未跟踪 | `git status --porcelain` |
-| FunASR 镜像 | 本机不存在 | `docker images` 无 funasr 条目 |
+| FunASR 镜像 | 已离线导入课堂包 `docker_images/funasr.tar`；容器 `funasr` healthy，宿主 10096 → 容器 10095 | `docker load` + `docker images --digests`（digest 与成员 1 提供值一致） |
 | 宿主端口 10095 / 10096 | 均未监听 | `Test-NetConnection` |
 | companion Python | 3.12.8 | `.venv\Scripts\python.exe --version` |
 | `websockets` | 17.4 | 由 `uvicorn[standard]` 传递引入 |
 | 探针音频 | `probe_l3_zh_16k.wav`，177572 字节，5.55 秒 | `Get-FileHash` + `wave` |
 
-## 2. 启动步骤（待现场补全）
+## 2. 启动步骤（2026-12-09 补全）
 
-课堂工程与镜像到位后按 Day02 计划第 6 节步骤 1 执行，并在此补实际命令、截图与端口映射。
+```powershell
+docker load -i 'D:\2605\14.项目实战\kangban\asr\funasr-runtime-resources\docker_images\funasr.tar'
+docker compose -f 'D:\2605\14.项目实战\kangban\asr\compose.yaml' up -d --wait
+```
+
+结果：`kangban-redis Healthy`、`funasr Healthy`；端口映射 `0.0.0.0:10096->10095/tcp`。
+课堂信令 8765 与网页 18765 属 Python 3.13 进程，尚未启动；D1 待这两段起来后补。
 
 ## 3. 唤醒词「小伴」
 
@@ -73,11 +79,13 @@
 
 帧结构断言：初始化帧 10 个字段；收尾帧 `{"is_speaking": false, "is_end": true}`。
 
-### 8.2 真实 FunASR（待现场）
+### 8.2 真实 FunASR（2026-12-09 已完成）
 
 ```text
-<镜像落地后补 PASS 输出与耗时>
+PASS 6142 ms text=欢迎大家来体验达摩院推出的语音识别模型。
 ```
+
+命令：`uv run --frozen --extra dev python scripts/voice_l3_probe.py --url wss://127.0.0.1:10096 --insecure --realtime --expect-text 欢迎大家`
 
 预期文本：`欢迎大家来体验达摩院推出的语音识别模型`；探针用 `--expect-text 欢迎大家`。
 
@@ -101,11 +109,11 @@
 
 | # | 任务 | 命令 / 判据 | 完成标志 |
 | --- | --- | --- | --- |
-| 1 | 拉取 FunASR 镜像 | `docker pull registry.cn-hangzhou.aliyuncs.com/funasr_repo/funasr:funasr-runtime-sdk-online-cpu-0.1.13` | `docker images` 可见 |
-| 2 | 起三个进程 | FunASR 容器（宿主 10096）、信令 8765、网页 18765；Redis 冲突时 `REDIS_PORT=6380` | 三端口可连 |
+| 1 | 镜像落地 | `docker load -i 'D:\2605\14.项目实战\kangban\asr\funasr-runtime-resources\docker_images\funasr.tar'` | **已完成**：`docker images` 可见，digest 一致 |
+| 2 | 起三个进程 | FunASR 容器（宿主 10096）、信令 8765、网页 18765；Redis 冲突时 `REDIS_PORT=6380` | **部分完成**：funasr + redis healthy；8765/18765 待起 |
 | 3 | D1 双向呼叫 | 浏览器开 `http://127.0.0.1:18765`，完成一轮双向语音 | 截图 + 记录耗时 |
-| 4 | 真实 L3 | `uv run --frozen --extra dev python scripts/voice_l3_probe.py --url wss://127.0.0.1:10096 --insecure --expect-text 欢迎大家` | `PASS` 且文本含预期 |
-| 5 | 回填清单 | 镜像 digest、Python 补丁号、CAMPPlus/ten-vad 哈希 | 清单状态改“已实测” |
+| 4 | 真实 L3 | `uv run --frozen --extra dev python scripts/voice_l3_probe.py --url wss://127.0.0.1:10096 --insecure --realtime --expect-text 欢迎大家` | **已完成**：`PASS 6142 ms`，文本含预期 |
+| 5 | 回填清单 | 镜像 digest、Python 补丁号、CAMPPlus/ten-vad 哈希 | 镜像与模型哈希已回填；Python 补丁号待起课堂进程时记录 |
 | 6 | 口径同步 | E01 改为“直接说话触发”；`confidence=0.0` 告知成员 2 | 书面确认 |
 | 7 | 门禁 1 取证 | D1 + 真实 L3 + 版本清单 | 本文件第 2、8.2 节补实测值 |
 
