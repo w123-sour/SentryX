@@ -460,7 +460,7 @@ docker compose up -d voice-signaling
 uv run python scripts/verify_voice_signaling_service.py --url ws://127.0.0.1:8765
 ```
 
-> ⚠️ `.env.example` 已写好语音默认值（`SPEECH_SIGNALING_URL=ws://127.0.0.1:8765`、`SPEECH_INTERNAL_TOKEN=dev-token`），队友 clone 后**只需改 SECRET_KEY**。如果手动把 token 改空，voice 域 fail-closed，全部 `/rtc/*` 503、WS close 1013（应用其他功能不受影响）。
+> ⚠️ 语音链路需要 `.env` 里 `SPEECH_INTERNAL_TOKEN` 非空 + `SPEECH_SIGNALING_URL=ws://127.0.0.1:8765`。空 token 时 voice 域 fail-closed，全部 `/rtc/*` 503、WS close 1013。
 
 ### 13.5 固定种子账号
 
