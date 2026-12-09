@@ -377,6 +377,7 @@ class _MockServicesPort:
 
     def __init__(self) -> None:
         # 三个越界键 artist/media_url/copyright_status 已删（PR #30）
+        # asset_ref 对应 public/ 下真实文件名（PR #35 钉板：services 域单一事实源）
         self._media = [
             {
                 "media_id": "media_opera_01",
@@ -388,6 +389,7 @@ class _MockServicesPort:
                 "license_ref": "public_domain",
                 "status": "published",
                 "version": 1,
+                "asset_ref": "02_昆曲水袖_9x16_10s.mp4",
             },
             {
                 "media_id": "media_movie_01",
@@ -399,6 +401,7 @@ class _MockServicesPort:
                 "license_ref": "public_domain",
                 "status": "published",
                 "version": 1,
+                "asset_ref": "04_横屏老电影_16x9_10s.mp4",
             },
             {
                 "media_id": "media_opera_02",
@@ -410,6 +413,7 @@ class _MockServicesPort:
                 "license_ref": "public_domain",
                 "status": "published",
                 "version": 1,
+                "asset_ref": "01_京剧武生亮相_16x9_10s.mp4",
             },
         ]
         self._progress_state: dict[str, dict] = {}
@@ -418,18 +422,24 @@ class _MockServicesPort:
         match operation:
             case "check_playable":
                 # platform 域 /stream/{media_id} 端点调用：重查素材 publish 状态 + 授权有效性
-                # 成员 5 钉板 b：token 只证身份不授内容权，每次请求必重查
+                # PR #35 钉板 b：token 只证身份不授内容权，每次请求必重查
+                # PR #35 钉板语义：None=不可播任意原因（未发布/授权撤销/不存在）
                 media_id = arguments["media_id"]
                 for m in self._media:
                     if m["media_id"] == media_id:
+                        # 钉板：asset_ref 无 fallback——services 域单一事实源
+                        # （PR #35 真实现 self._assets 字典 key 不存在时 asset_ref=None）
+                        asset_ref = m.get("asset_ref")
+                        if not asset_ref:
+                            return None
                         return {
                             "media_id": media_id,
                             "status": m["status"],
                             "license_ref": m["license_ref"],
-                            "asset_ref": m.get("asset_ref", f"assets/{media_id}.mp4"),
+                            "asset_ref": asset_ref,
                             "content_type": "video/mp4",
                         }
-                return None  # 不存在
+                return None  # 不存在 → 钉板统一：不可播
             case "search_media":
                 filters = arguments.get("filters")
                 items = [{k: m[k] for k in self._ALLOWED_MEDIA_KEYS if k in m} for m in self._media]
@@ -623,17 +633,33 @@ def create_app(
                 {"media_id": media_id},
             )
 
+            # 钉板①：None = 不可播任意原因（未发布/授权撤销/不存在），
+            # services 域单一事实源收口，platform 不再重复查 status/license_ref
             if playable is None:
-                raise HTTPException(404, "MEDIA_NOT_FOUND")
-            if playable.get("status") != "published":
-                raise HTTPException(403, "MEDIA_NOT_PUBLISHED")
-            if not playable.get("license_ref"):
-                raise HTTPException(403, "LICENSE_MISSING")
+                raise HTTPException(403, "MEDIA_UNPLAYABLE")
+
+            # 钉板③：补真流式——从 public/{asset_ref} 读文件字节
+            # services 域真实现：asset_ref 为 media_id 字符串（self._assets 字典 key）
+            # 实际文件路径在 public/ 下（素材清单登记）；Mock 也按同规则映射
+            asset_ref = playable.get("asset_ref")
+            if not asset_ref:
+                raise HTTPException(404, "ASSET_REF_MISSING")
+
+            asset_path = Path("public") / f"{asset_ref}.mp4"
+            if not asset_path.exists():
+                # 兼容 services 域 asset_ref 直接存文件名的情况
+                asset_path = Path("public") / str(asset_ref)
+            if not asset_path.exists():
+                raise HTTPException(404, "ASSET_NOT_FOUND")
 
             return Response(
-                content=b"",
+                content=asset_path.read_bytes(),
                 media_type=playable.get("content_type", "video/mp4"),
-                headers={"X-Stream-Media": media_id, "Cache-Control": "no-store"},
+                headers={
+                    "X-Stream-Media": media_id,
+                    "Cache-Control": "no-store",
+                    "X-Stream-Asset": str(asset_path),
+                },
             )
 
     if pad_dist is not None:
