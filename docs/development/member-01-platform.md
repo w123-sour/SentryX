@@ -384,3 +384,81 @@
 - 已有合同优先使用固定夹具。需要新增可选字段时由合同所有者提交兼容 PR；可能破坏消费者时提供旧、新样例并请相关消费方评审。各域不等待整套平台完工即可跑 Mock，联调时替换注入实现。
 - 建议分支按能力拆为 `feat/platform-baseline`、`feat/platform-auth-context`、`feat/platform-resource-access`、`feat/platform-db-store` 等。公共注册和迁移 PR 先合，相互独立的模块及时合入；每个 PR 按手册经同伴评审与 CI 后 squash 到 `dev`，不集中等到收工合并。
 - 最终交给团队的材料包括开工与启动步骤、OpenAPI/权限样例、初始迁移与验证记录、权限矩阵、候选提交与 CI 链接、回滚记录、`SECURITY.md`。标明尚未通过的用例、运行模式和需要负责人裁决的事项。
+
+---
+
+## 13. 合并记录与当前基线（2026-12-09）
+
+> 本节据实登记 Day03 结束后（`04369fd` 之后）成员 1 已合入的全部 PR 与代码范围，以及仍未完成的事项。其他成员读本节即可判断当前 dev 基线能消费什么、哪些还在 Mock。
+>
+> 注：Day01–Day10 为预先排好的开发日程（见第 9 节），本节标题不对应任何"DayN 完成了"——只是在 dev 合入若干 PR 后，统一收口一次方便查账。Day04 日程的核心项（SpeechPort 装配、三段启动）**尚未开始**，见 13.3。
+
+### 13.1 dev 当前基线
+
+- 迁移链 head：`0007_platform_room_status`（`alembic heads` 单头）
+- revision 链：`0001_initial → 0002_add_room_no → 0003_platform_contract → 0004_platform_legacy_relax → 0005_voiceprint_embedding_optional → 0006_services_ledger_tables → 0007_platform_room_status`
+- ORM 表：`22 张`（`domain/models.py`），含成员 5 提案的 `preferences / daily_reports / simulated_notifications`（`0006` 建），成员 1 补的 `rooms.status`（`0007` 补）
+- CI：`.github/workflows/ci.yml` 4 job（lint / typecheck / test / migrations），PR 合入前必须全绿
+
+### 13.2 已合 PR 清单（成员 1 主责或关键合入）
+
+| PR | merge commit | 主题 | 改动要点 |
+| --- | --- | --- | --- |
+| **#10** | `420f945` | `feat(platform): 0004 兼容迁移放宽旧表 NOT NULL` | `devices.room_id`、`devices.device_jwt`、`elders.name`、`personas.name` 四列放宽可空；解决"设备先建后绑"、"旧列不写新凭证"两条路径 |
+| **#16** | `00f2362` | `docs: 补 AGENTS.md 高风险文件清单与三条硬规则` | 第九节新增：7 类高风险对象（含应用装配、鉴权、迁移、契约、夹具、构建、安全说明）+ 三条硬规则（语音进程边界、`partial` 不触发写操作、语音服务不授权）+ 迁移硬门禁 |
+| **#17** | `59f693a` | `feat(platform): 0005 声纹向量列放宽为可空` | `voiceprints.embedding` 从非空 → `Mapped[bytes | None]`；真实向量留语音侧不落业务库；解决 CI 无本地 ASR 导致迁移失败 |
+| **#19** | `4b3987d` | `feat: 0006 偏好/日报/模拟推送三表与 ORM 落库` | 建 `preferences`（长者偏好）、`daily_reports`（家属日报，含 `CHECK` 约束：`status='ready'` 必须有 `summary + report_version>=1`，`status='empty'` 不许带内容）、`simulated_notifications`（模拟推送事实）；补 `domain/models.py` 三个 ORM；版本列扩宽 VARCHAR(64) 以防 revision ID 超 32 字符 |
+| **#21** | `3b816c9` | `feat(platform): 真库仓储与接口化 + 0007` | `PlatformRepository` Protocol + 内存/真库双实现；`rooms.status` 补列（`0003` 漏加的契约字段）；真库路径：会话 token SHA-256、密码 PBKDF2、CAS + 换绑单事务 `FOR UPDATE`、撞唯一约束转 409、库不可达转 503；`Settings.platform_store` 默认 `db` |
+| **#23** | `1494726` | `feat(platform): Day03 收尾——种子入库、默认切真库、边界回归` | `scripts/seed_teaching.py` 幂等灌真库；`main.py` lifespan 换仓库（只在导入期内存默认时换，保护测试注入的 Fake）；边界回归：设备停用 401、缩容影响占用 409、撤销护工楼栋 403、过期会话 401；`tests/platform_fakes.py` 供跨域复用；回退取证（`0006→0007→0006→0007` 成功） |
+| **#25** | `73412f9` | `Feat/platform day03 seeds boundaries` | 把 `04369fd` 之后 Day03 遗留的 seeds/boundaries 整包合入（与 #23 同主题，分两次合入以满足 CI 通过） |
+| **#26** | `c17a1a5` | `fix(care): MockPort seed dict 对齐 Pydantic Contract schema` | `main.py` `_MockCarePort` 的 seed 与 execute dict 严格对齐 `care/api.py` Contract schema；根因：Contract 基类 `extra="forbid"`，dict 多一个 schema 没有的字段就 `ResponseValidationError 500` |
+| **#27** | `14d857b` | `feat(web): 运营后台 + 工单看板全面接真 API` | 前端 SPA 四个运营后台页面 elders/rooms/devices/personas、护工工单看板、医生健康趋势页全部从 prompt 弹窗 / mock 文本替换为真 API 调用；去掉 `catch{} 静默吞错` 模式，改为 API 优先 + `console.warn` + 显式 fallback；医生健康趋势加血压 SVG 图；后端 `_MockCarePort._healths/_changes` seed 补全 `version` 字段 |
+
+**成员 1 改动范围小结。** 合入 PR 10 / 16 / 17 / 19 / 21 / 23 / 25 / 26 / 27 共 9 个；其中 10/17/19/21 四条迁移链（`0004`–`0007`）全部落地，真库仓储 + 种子 + 边界回归 + 前端 SPA 接真 API 全部完成。
+
+### 13.3 仍未完成（按 Day01–Day10 原计划对照）
+
+| Day04–Day07 原计划 | 当前状态 | 阻塞原因 / 下一步 |
+| --- | --- | --- |
+| **SpeechPort 装配**（Day04 第 ④ 条） | `create_app()` 未注入 `SpeechPort`，`domain_ports` 只有 platform/care/services/dialogue 四个 | **等成员 4** 提供语音服务的 HTTP 端口签名 + 健康检查端点后装配；AGENTS.md 硬规则 1 已写明 companion 进程内不得启动 FunASR，必须通过独立服务调用 |
+| **三段启动**（Day04） | `dev.ps1` 只起 companion + db；`docker-compose.yml` 只有 db + redis | 与 SpeechPort 装配绑定；FunASR 容器 → 课堂语音进程 → companion，逐段轮询 `/health` 与端口 |
+| **SECURITY.md**（Day09） | **不存在** | 需单独开 PR；内容：威胁模型、降级矩阵、保留规则（72 小时删原始音频）、人工确认点（工单升级、审批越权） |
+| **真库 CAS / 换绑 / 撤销边界（E12/E13/E14/E20/E25）** | `store.py` 有 CAS 事务，但撤销绑定后语音侧会话关闭（E13 语音半边）**未实现** | 撤销换绑 → companion 通知语音服务 `DELETE /rtc/session/{id}`；失败进重试队列；与成员 4 联调 |
+| **迁移回滚演练（Day09）** | 已做 `0006↔0007` 回退升级取证；`0004` 四列 NULL 计数非零不可真降 | 列入 Day09 演练清单；记录现状即可，不回改已应用的迁移 |
+| **coverage 门禁升到 70%（Day10）** | CI 未挂 coverage 阈值 | 列入 Day10 |
+| **`rtc_close` 撤销联动**（Day04） | 未实现 | 撤销换绑 → companion 调用语音服务关闭旧会话；与 SpeechPort 装配 + 成员 4 联调 |
+
+**各域 Mock / 真实现对照。**
+
+| 域 | 状态 | 证据 |
+| --- | --- | --- |
+| **platform** | ✅ 真实现 | `SqlPlatformRepository` + 种子脚本 + 边界回归测试 |
+| **care**（工单、审批、健康采集） | 🔶 MockPort | `_MockCarePort` 提供 seed 数据 + 对齐 `care/api.py` Contract schema，前后端能跑，但数据不落库；成员 3 接真库时替换 |
+| **services**（SupportGateway、日报） | 🔶 骨架 | `SupportGateway` 事件分发 + 内存仓储；成员 5 接 |
+| **dialogue** | 🔶 Mock + 冻结断言 | Day01 样例冻结；成员 2 接 |
+| **voice** | ❌ 未接 | 只有 SignalingPort 占位；成员 4 落地语音服务后成员 1 装配 SpeechPort |
+
+### 13.4 启动方式（dev.ps1 当前能力）
+
+```powershell
+# 前置：compose 起 db + redis
+docker compose up -d db redis
+
+# 种子入库（幂等）
+uv run python scripts/seed_teaching.py
+
+# 起 companion（reload 模式）
+uv run uvicorn companion.main:app --host 127.0.0.1 --port 8000 --reload
+```
+
+> ⚠️ 当前 dev.ps1 **不**包含 FunASR / 语音进程 / 三段启动。语音链路全接好之前，所有身份识别走 `identity_mode=generic`（通用模式，`elder_id` 为空）。
+
+### 13.5 固定种子账号
+
+| 账号 | 密码 | 角色 | 备注 |
+| --- | --- | --- | --- |
+| `operator_demo_a` | `teach-operator` | operator | 运营后台全部页面 |
+| `staff_demo_a` | `teach-staff-a` | staff | 工单看板、认领、关闭、发起用药变更 |
+| `doctor_demo_a` | `teach-doctor` | doctor | 健康趋势、审批用药变更 |
+| `family_demo_a` | `teach-family` | family | 家属 H5（日报） |
+| `pad_demo_01` | `reg-pad-01` | device | 平板设备登录（种子未绑定房间，模拟未绑定设备路径） |
