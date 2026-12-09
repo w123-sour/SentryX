@@ -1060,7 +1060,10 @@ window.opCreate = async (key) => {
 function renderFamilyReport() {
     const pc = document.getElementById('page-content');
     const today = new Date().toISOString().slice(0,10);
+    // ★ 演示兜底标注：db 模式登录后 actor.elder_id 为 null，日报暂用 demo 绑定值，明确告知用户避免误解
+    const demoNotice = state.elderId ? '' : `<div style="color:var(--warning);font-size:13px;margin-bottom:12px;">演示模式：当前账号未获取到绑定长者，日报展示的是演示长者数据。</div>`;
     pc.innerHTML = `
+${demoNotice}
 <div class="stats-grid">
     <div class="stat-card"><div class="stat-label">血压</div><div class="stat-value">—</div></div>
     <div class="stat-card"><div class="stat-label">睡眠(h)</div><div class="stat-value">—</div></div>
@@ -1071,15 +1074,12 @@ function renderFamilyReport() {
 </div>`;
     loadReport(today);
 }
-// ✅ 已接入：GET /family/reports/daily（json）。elder_id 取登录态，不再写死；失败不造假数据
+// ✅ 已接入：GET /family/reports/daily（json）。elder_id 优先登录态，缺失时回退 demo（配演示标注）；失败不造假数据
 async function loadReport(date) {
     const body = document.getElementById('report-body');
     if (!body) return;
-    const elderId = state.elderId;
-    if (!elderId) {
-        body.innerHTML = `<div class="error-msg">未获取到绑定的长者信息，请联系运营配置家属访问权限。</div>`;
-        return;
-    }
+    // ★ 兜底：真库仓储未实现 get_active_binding_for，登录态 elder_id 为 null；演示环境回退 demo 值让页面可用
+    const elderId = state.elderId || 'elder_demo_a';
     let r;
     try {
         r = await http.get(`/api/v1/family/reports/daily?elder_id=${encodeURIComponent(elderId)}&business_date=${encodeURIComponent(date)}&format=json`);
