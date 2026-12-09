@@ -15,7 +15,7 @@ def test_sample_set_is_valid_and_versioned() -> None:
     samples = load_dialogue_samples()
     assert isinstance(samples, DialogueSampleSet)
     assert samples.version == 1
-    assert samples.frozen_at.isoformat() == "2026-12-08"
+    assert samples.frozen_at.isoformat() == "2026-12-09"
     assert len(samples.samples) >= 13
     sample_ids = [sample.sample_id for sample in samples.samples]
     assert len(sample_ids) == len(set(sample_ids))
@@ -128,13 +128,12 @@ def test_replay_reuses_original_request_without_duplicate_side_effect() -> None:
     assert replay.expected.work_order_created is False
 
 
-def test_turn_alignment_freezes_final_only() -> None:
+def test_turn_alignment_freezes_speech_contract() -> None:
     alignment = load_dialogue_samples().turn_alignment
-    assert alignment.accepted_event == "asr.final.v1"
-    assert alignment.ignored_event == "asr.partial.v1"
-    assert alignment.one_final_per_turn is True
+    assert alignment.accepted_event == "speech.transcript.v1"
+    assert alignment.ignored_event == "speech.transcript.v1"
+    assert alignment.one_final_per_turn is False
     assert alignment.partial_triggers_write is False
-    assert alignment.superseded_trace_field == "superseded"
 
 
 def test_sample_inputs_fit_dialogue_contract() -> None:

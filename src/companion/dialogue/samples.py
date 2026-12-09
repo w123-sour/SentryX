@@ -29,13 +29,12 @@ DEFAULT_SAMPLES_PATH = (
 
 
 class TurnAlignment(Contract):
-    """最终转写与轮次的冻结约束，对应方案 A 修订说明第 6 节。"""
+    """最终转写与轮次的冻结约束，对应成员 4 Day03 语音接口口径。"""
 
-    accepted_event: Literal["asr.final.v1"] = "asr.final.v1"
-    ignored_event: Literal["asr.partial.v1"] = "asr.partial.v1"
-    one_final_per_turn: Literal[True] = True
+    accepted_event: Literal["speech.transcript.v1"] = "speech.transcript.v1"
+    ignored_event: Literal["speech.transcript.v1"] = "speech.transcript.v1"
+    one_final_per_turn: Literal[False] = False
     partial_triggers_write: Literal[False] = False
-    superseded_trace_field: Literal["superseded"] = "superseded"
 
 
 class SampleIdentity(Contract):
@@ -62,7 +61,6 @@ class TraceExpectation(Contract):
     rule_id: str | None = None
     s1_status: S1Status = "ok"
     escalated_to_s2: bool = False
-    superseded: int = Field(default=0, ge=0)
 
 
 class SampleExpected(Contract):

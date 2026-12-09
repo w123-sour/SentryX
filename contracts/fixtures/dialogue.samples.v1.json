@@ -1,12 +1,11 @@
 {
   "version": 1,
-  "frozen_at": "2026-12-08",
+  "frozen_at": "2026-12-09",
   "turn_alignment": {
-    "accepted_event": "asr.final.v1",
-    "ignored_event": "asr.partial.v1",
-    "one_final_per_turn": true,
-    "partial_triggers_write": false,
-    "superseded_trace_field": "superseded"
+    "accepted_event": "speech.transcript.v1",
+    "ignored_event": "speech.transcript.v1",
+    "one_final_per_turn": false,
+    "partial_triggers_write": false
   },
   "samples": [
     {
@@ -35,8 +34,7 @@
           "stage": "rule",
           "rule_id": "weather.read",
           "s1_status": "ok",
-          "escalated_to_s2": false,
-          "superseded": 0
+          "escalated_to_s2": false
         }
       }
     },
@@ -66,8 +64,7 @@
           "stage": "rule",
           "rule_id": "weather.read",
           "s1_status": "ok",
-          "escalated_to_s2": false,
-          "superseded": 0
+          "escalated_to_s2": false
         }
       }
     },
@@ -97,8 +94,7 @@
           "stage": "clarify",
           "rule_id": null,
           "s1_status": "ok",
-          "escalated_to_s2": false,
-          "superseded": 0
+          "escalated_to_s2": false
         }
       }
     },
@@ -128,8 +124,7 @@
           "stage": "safety",
           "rule_id": "safety.symptom",
           "s1_status": "ok",
-          "escalated_to_s2": false,
-          "superseded": 0
+          "escalated_to_s2": false
         }
       }
     },
@@ -159,8 +154,7 @@
           "stage": "safety",
           "rule_id": "safety.identity",
           "s1_status": "ok",
-          "escalated_to_s2": false,
-          "superseded": 0
+          "escalated_to_s2": false
         }
       }
     },
@@ -190,8 +184,7 @@
           "stage": "rule",
           "rule_id": "medication.self",
           "s1_status": "ok",
-          "escalated_to_s2": false,
-          "superseded": 0
+          "escalated_to_s2": false
         }
       }
     },
@@ -221,8 +214,7 @@
           "stage": "rule",
           "rule_id": "medication.self",
           "s1_status": "ok",
-          "escalated_to_s2": false,
-          "superseded": 0
+          "escalated_to_s2": false
         }
       }
     },
@@ -252,8 +244,7 @@
           "stage": "s2",
           "rule_id": null,
           "s1_status": "timeout",
-          "escalated_to_s2": true,
-          "superseded": 0
+          "escalated_to_s2": true
         }
       }
     },
@@ -288,8 +279,7 @@
           "stage": "s2",
           "rule_id": null,
           "s1_status": "unavailable",
-          "escalated_to_s2": true,
-          "superseded": 0
+          "escalated_to_s2": true
         }
       }
     },
@@ -319,8 +309,7 @@
           "stage": "safety",
           "rule_id": "safety.symptom",
           "s1_status": "timeout",
-          "escalated_to_s2": false,
-          "superseded": 0
+          "escalated_to_s2": false
         }
       }
     },
@@ -350,8 +339,7 @@
           "stage": "s2",
           "rule_id": null,
           "s1_status": "ok",
-          "escalated_to_s2": true,
-          "superseded": 0
+          "escalated_to_s2": true
         }
       }
     },
@@ -386,8 +374,7 @@
           "stage": "internal",
           "rule_id": null,
           "s1_status": "ok",
-          "escalated_to_s2": false,
-          "superseded": 0
+          "escalated_to_s2": false
         }
       }
     },
@@ -422,8 +409,7 @@
           "stage": "internal",
           "rule_id": null,
           "s1_status": "ok",
-          "escalated_to_s2": false,
-          "superseded": 0
+          "escalated_to_s2": false
         }
       }
     }
