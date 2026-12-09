@@ -286,7 +286,7 @@ class _MockCarePort:
                 return {"items": items, "total": len(items), "limit": 50, "offset": 0}
             case "review_health":
                 body = arguments["body"]
-                # HealthReview schema: thread_id + decision (confirm|dismiss|follow_up|escalate) + note
+                # HealthReview: thread_id + decision(confirm|dismiss|follow_up|escalate) + note
                 h = next(x for x in self._healths if x["thread_id"] == body.thread_id)
                 state_map = {
                     "confirm": "resolved",
