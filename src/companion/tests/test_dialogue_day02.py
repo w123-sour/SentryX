@@ -7,6 +7,7 @@ from fastapi import FastAPI
 from httpx import ASGITransport, AsyncClient, Response
 from pydantic import ValidationError
 
+from companion.config import Settings
 from companion.contracts.ports import (
     AuthContext,
     DeviceLoginIn,
@@ -453,6 +454,6 @@ async def test_work_order_tool_rejects_family_role() -> None:
 
 
 def test_default_factory_builds_a_fail_closed_port() -> None:
-    port = build_dialogue_port()
+    port = build_dialogue_port(settings=Settings(s2_provider=""))
     assert isinstance(port, DialoguePort)
     assert isinstance(port._s2, UnavailableS2)

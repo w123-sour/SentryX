@@ -1,10 +1,11 @@
-"""Day02 default wiring: mock S1/S2 and in-memory tools for a runnable demo."""
+"""Default wiring: mock S1, fail-closed S2 and in-memory tools for a runnable demo."""
 
 from __future__ import annotations
 
+from companion.config import Settings, get_settings
 from companion.dialogue.port import DialoguePort
 from companion.dialogue.rules import RuleEngine
-from companion.dialogue.s2 import S2Responder, UnavailableS2
+from companion.dialogue.s2 import OpenAICompatibleS2, S2Responder, UnavailableS2
 from companion.dialogue.safety import SafetyGate
 from companion.dialogue.tools import (
     InMemoryMedicationReader,
@@ -17,6 +18,23 @@ from companion.dialogue.trace import InMemoryTraceSink, TraceSink
 from companion.system_one.base import SystemOneClassifier
 from companion.system_one.mock import MockClassifier
 
+_S2_PROVIDERS = frozenset({"openai-compatible", "deepseek", "qwen"})
+
+
+def build_s2(settings: Settings | None = None) -> S2Responder:
+    """Build the real S2 only when provider and all credentials are configured."""
+
+    actual = settings or get_settings()
+    provider = actual.s2_provider
+    if provider in _S2_PROVIDERS and actual.s2_api_key and actual.s2_base_url and actual.s2_model:
+        return OpenAICompatibleS2(
+            api_key=actual.s2_api_key,
+            base_url=actual.s2_base_url,
+            model=actual.s2_model,
+            timeout_ms=actual.s2_timeout_ms,
+        )
+    return UnavailableS2()
+
 
 def build_dialogue_port(
     *,
@@ -24,12 +42,13 @@ def build_dialogue_port(
     traces: TraceSink | None = None,
     work_orders: WorkOrderTool | None = None,
     s2: S2Responder | None = None,
+    settings: Settings | None = None,
 ) -> DialoguePort:
-    """Build a fail-closed Day02 dialogue port.
+    """Build a fail-closed dialogue port.
 
-    S2 is unavailable by default; callers that have an approved provider inject
-    it explicitly. Tools are teaching fakes until the corresponding MCP client
-    is signed off.
+    S2 defaults to the configured provider; incomplete credentials keep it
+    unavailable so complex requests return UX-04 instead of calling out.
+    Tools are teaching fakes until the corresponding MCP client is signed off.
     """
 
     actual_traces = traces or InMemoryTraceSink()
@@ -44,7 +63,7 @@ def build_dialogue_port(
         classifier=classifier or MockClassifier(),
         safety=SafetyGate(),
         rules=rules,
-        s2=s2 or UnavailableS2(),
+        s2=s2 if s2 is not None else build_s2(settings),
         traces=actual_traces,
         work_orders=actual_work_orders,
     )
