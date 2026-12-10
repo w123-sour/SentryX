@@ -1,0 +1,71 @@
+"""Run one scheduling pass for medication reminders."""
+
+from collections.abc import Awaitable, Callable, Sequence
+from datetime import date, datetime, timedelta
+from typing import Protocol
+
+from companion.care.api import Plan
+from companion.care.call_dispatch import CallOutbox, CallPublisher, dispatch_reminder
+from companion.care.missed_dose import MissedDoseRepository, escalate_missed_dose
+from companion.care.reminders import (
+    BUSINESS_TIMEZONE,
+    EscalationDue,
+    ReminderInstance,
+    ReminderRepository,
+    ensure_due_reminders,
+)
+
+
+class SchedulerRepository(ReminderRepository, MissedDoseRepository, Protocol):
+    async def list_plans_for_date(self, business_date: date) -> Sequence[Plan]: ...
+
+    async def list_waiting_reminders(self) -> Sequence[ReminderInstance]:
+        """Return waiting reminders across all business dates."""
+        ...
+
+
+async def run_once(
+    *,
+    clock: Callable[[], datetime],
+    repository: SchedulerRepository,
+    resolve_device: Callable[[str], Awaitable[str | None]],
+    resolve_building: Callable[[str], Awaitable[str | None]],
+    call_validity: timedelta,
+    outbox: CallOutbox,
+    publisher: CallPublisher,
+    trace_id: str,
+) -> None:
+    """Materialize today's due plans and process the outstanding reminders."""
+    now = clock()
+    if now.utcoffset() is None:
+        raise ValueError("clock must include a timezone")
+    if call_validity <= timedelta(0):
+        raise ValueError("call_validity must be positive")
+
+    business_date = now.astimezone(BUSINESS_TIMEZONE).date()
+    for plan in await repository.list_plans_for_date(business_date):
+        await ensure_due_reminders(plan, business_date, now=now, repository=repository)
+
+    for reminder in await repository.list_waiting_reminders():
+        deadline = reminder.escalation_deadline
+        due = None
+        if clock() < deadline:
+            device_id = await resolve_device(reminder.elder_id)
+            if device_id is not None:
+                due = await dispatch_reminder(
+                    reminder,
+                    device_id=device_id,
+                    trace_id=trace_id,
+                    clock=clock,
+                    call_validity=call_validity,
+                    outbox=outbox,
+                    publisher=publisher,
+                )
+
+        # A missing device must not block escalation, even if lookup straddled the deadline.
+        if due is None and clock() >= deadline:
+            due = EscalationDue(reminder.reminder_id, deadline)
+        if due is not None:
+            await escalate_missed_dose(
+                due, clock=clock, repository=repository, resolve_building=resolve_building
+            )
