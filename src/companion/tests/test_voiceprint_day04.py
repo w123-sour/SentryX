@@ -50,25 +50,25 @@ def _match_body(pcm: bytes, ref: str) -> dict[str, object]:
 
 
 def test_lock_threshold() -> None:
-    decision = decide_identity(SpeakerMatch("cnd_a", 0.90), TOKENS)
+    decision = decide_identity(SpeakerMatch("cnd_a", 0.75), TOKENS)
     assert decision.mode == "verified"
     assert decision.elder_id == "elder_a"
 
 
 def test_confirm_threshold() -> None:
-    decision = decide_identity(SpeakerMatch("cnd_a", 0.85), TOKENS)
+    decision = decide_identity(SpeakerMatch("cnd_a", 0.70), TOKENS)
     assert decision.mode == "confirm"
     assert decision.elder_id == "elder_a"
 
 
 def test_candidate_does_not_expose_elder() -> None:
-    decision = decide_identity(SpeakerMatch("cnd_a", 0.80), TOKENS)
+    decision = decide_identity(SpeakerMatch("cnd_a", 0.65), TOKENS)
     assert decision.mode == "candidate"
     assert decision.elder_id is None
 
 
 def test_below_threshold_is_generic() -> None:
-    assert decide_identity(SpeakerMatch("cnd_a", 0.7999), TOKENS).mode == "generic"
+    assert decide_identity(SpeakerMatch("cnd_a", 0.6499), TOKENS).mode == "generic"
 
 
 def test_unknown_token_is_generic() -> None:
@@ -121,7 +121,8 @@ async def test_service_round_trip() -> None:
     transport = httpx.ASGITransport(app=app)
     async with httpx.AsyncClient(transport=transport, base_url="http://vpr") as client:
         health = await client.get("/health")
-        assert health.json()["model_version"] == "fixed-sha256-192"
+        # 门禁只认 status；模型版本在 enroll/match 响应里
+        assert health.json() == {"status": "ok"}
         enrolled = await client.post(
             "/internal/speaker/enroll",
             json={"pcm_b64": _b64(PCM_A), "voiceprint_ref": ref},

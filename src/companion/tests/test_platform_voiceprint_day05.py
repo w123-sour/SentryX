@@ -110,8 +110,8 @@ async def test_voiceprint_candidates_fail_closed_without_secret() -> None:
     ("similarity", "expected_mode", "expect_promotion"),
     [
         (0.95, "verified", True),
-        (0.86, "confirm", True),
-        (0.82, "candidate", False),
+        (0.72, "confirm", True),
+        (0.66, "candidate", False),
         (0.5, "generic", False),
     ],
 )
