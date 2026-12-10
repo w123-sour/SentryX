@@ -18,7 +18,7 @@ powershell -ExecutionPolicy ByPass -c "irm https://astral.sh/uv/install.ps1 | ie
 
 ## 四步启动
 
-### 第 1 步：clone + 装依赖 + 配 `.env`
+### 第 1 步：clone 即可，环境交给 `dev.ps1` 自检
 
 ```powershell
 # clone + 切主干
@@ -26,17 +26,15 @@ git clone https://github.com/w123-sour/SentryX.git
 cd SentryX
 git switch dev
 
-# 装 Python 依赖（严格按 uv.lock 锁文件）
-uv sync
-
-# 模板 → 自己的 .env
-Copy-Item .env.example .env
+# 可选：想提前装依赖就手动跑（第 3 步的 dev.ps1 也会自动补）
+# --extra tts 让 8765 可用云端合成；不加则回复走浏览器本地合成，功能不中断
+uv sync --extra dev --extra tts
 ```
 
-**打开 `.env`，只改这 1 行，其余一律不动（语音 token 模板已填 dev 默认值）：**
+**`.env` 不用手工复制**：`dev.ps1` 发现缺失会自动生成并随机 `SECRET_KEY`；沿用旧 `.env` 的成员，缺 `SPEECH_*` 四项也会被自动补全。想自己控制时才执行 `Copy-Item .env.example .env`，然后按下表改密钥：
 
 ```dotenv
-# 🔴 必须改：JWT 签名密钥（32 字节以上，跑下面命令生成）
+# 只有手工复制模板时才需要改：JWT 签名密钥（32 字节以上）
 #    python -c "import secrets; print(secrets.token_urlsafe(48))"
 SECRET_KEY=（你的随机串）
 ```
@@ -76,10 +74,12 @@ docker ps --format "table {{.Names}}\t{{.Status}}"
 输出顺序：
 
 ```
+→ 环境自检（.env / 语音变量 / dev+tts 依赖） ✅
 → docker compose up -d db redis      ✅
 → 数据库 L3 门禁                     ✅
-→ FunASR L3 门禁                     ✅
+→ FunASR L3 门禁（拉不到镜像时自动尝试 deploy 镜像包） ✅
 → 段② 自建信令 8765（成员 4 交付）     ✅
+→ 平板 dist 自动构建（源码比产物新时）  ✅
 → Alembic 迁移 + 种子入库             ✅
 → 起 FastAPI http://127.0.0.1:8000    ✅
 ```
@@ -132,6 +132,9 @@ uv run python scripts/seed_teaching.py
 | `/ws/signaling` 返回 403 | `Origin` 没匹配 | `.env` 里 `SIGNALING_ORIGINS` 默认 `http://127.0.0.1:8000`；只有 companion 跑在其他端口时才改 |
 | PowerShell 拦 `dev.ps1` | 执行策略 | 见第 3 步的临时绕过 |
 | Windows 容器首次 build voice-signaling 失败 | aiortc 需要 ffmpeg 系统库 | Dockerfile.voice_signaling 已写好 apt-get ffmpeg，等镜像构建完即可 |
+| 点「说话」提示「语音不可用，已切换为文字输入」 | 多数不是麦克风问题，是语音链路未就绪 | 按下方「语音不可用三步排查」定位 |
+| `/pad` 返回 JSON 404 | companion 启动时 `frontend/pad/dist` 不存在 | 重跑 `dev.ps1`（已自动构建），或手动 `python scripts/build_pad.py` 后重启 |
+| 前端改了页面没变化 | 看的是旧 dist 产物 | `dev.ps1` 会自动检测重建；手动启动时先跑 `scripts/build_pad.py` |
 
 ---
 
@@ -166,3 +169,43 @@ voice 域是**条件挂载**的：
 | `SPEECH_INTERNAL_TOKEN` **空** | ❌ 不挂载 | `/rtc/*` 全部 503、WS close code 1013 |
 
 fail-closed 设计（AGENTS.md 硬规则 1）：companion 进程内绝对不启动 FunASR，必须通过独立信令服务调用。
+
+---
+
+## 语音不可用三步排查
+
+「语音不可用，已切换为文字输入」是前端的兜底提示，**所有失败都长这样**，不能据此判断是麦克风坏了。按顺序查：
+
+**第 1 步：查配置**（最常见）
+
+```powershell
+Select-String -Path .env -Pattern "SPEECH_|SIGNALING_ORIGINS"
+```
+
+`:8000` 的 companion 必须读到 `SPEECH_INTERNAL_TOKEN`（非空）和 `SPEECH_SIGNALING_URL`，改完 `.env` 必须重启 companion。
+
+**第 2 步：查进程**
+
+```powershell
+foreach ($p in 8765,10096) { Get-NetTCPConnection -LocalPort $p -State Listen -ErrorAction SilentlyContinue }
+```
+
+两个端口都要有 LISTEN；8765 没起时 `dev.ps1` 会自动拉起，FunASR 没起则先 `docker compose up -d funasr`。
+
+**第 3 步：查浏览器**
+
+F12 → Console，找 `[voice]` 开头的报错，对照处理：
+
+| 报错关键词 | 含义 | 处理 |
+| --- | --- | --- |
+| `NotAllowedError` / `Permission denied` | 浏览器拒绝麦克风 | 地址栏权限图标里允许麦克风；必须用 `localhost` 或 HTTPS 访问 |
+| `NotFoundError` | 没有可用输入设备 | 插麦克风或换默认输入设备 |
+| `SPEECH_UNAVAILABLE` / 503 | companion 未挂载 voice 域 | 回到第 1 步查 token，重启 companion |
+| `RTC_BUSY` | 上一次会话没关干净 | 刷新页面重试 |
+| WS 403 | Origin 未放行 | 把当前访问地址加进 `SIGNALING_ORIGINS` |
+
+顺带确认 8765 是否真的在工作：
+
+```powershell
+uv run python scripts/verify_voice_signaling_service.py --url ws://127.0.0.1:8765
+```

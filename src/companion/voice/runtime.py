@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import logging
 import ssl
 import time
 import uuid
@@ -20,9 +21,13 @@ from typing import Any
 
 import websockets
 from fastapi import WebSocket
+from pydantic import ValidationError
 from starlette.websockets import WebSocketDisconnect
 
+from companion.contracts.events import SpeechPlayback
 from companion.contracts.ports import AuthContext
+
+LOG = logging.getLogger("companion.voice")
 
 
 class SpeechError(RuntimeError):
@@ -83,6 +88,8 @@ class DeviceChannel:
     answer: asyncio.Future[str] | None = None
     reader: asyncio.Task[None] | None = None
     closed: bool = False
+    # 已被平板取消的 turn：晚到的 partial/final 一律丢弃，不进入对话
+    cancelled: set[str] = field(default_factory=set)
 
 
 class SpeechRuntime:
@@ -92,9 +99,12 @@ class SpeechRuntime:
         self,
         config: SpeechConfig,
         on_transcript: Callable[[dict[str, Any]], Awaitable[None]] | None = None,
+        on_playback: Callable[[dict[str, Any]], Awaitable[None]] | None = None,
     ) -> None:
         self.config = config
         self.on_transcript = on_transcript
+        # 播放回执钩子：骨架阶段只记 Trace，M-02 取证时由上层接走
+        self.on_playback = on_playback
         self._channels: dict[str, DeviceChannel] = {}
         self._owners: dict[str, str] = {}
         self._closed = False
@@ -228,6 +238,9 @@ class SpeechRuntime:
                 channel.turn_seq += 1
                 channel.turn_id = f"{channel.session_id}-{channel.turn_seq}"
             channel.turn_closed = True
+        # 已取消的 turn 不再下发，也不进入对话（契约 §7.2 第 6 条）
+        if channel.turn_id in channel.cancelled:
+            return True
         event = {
             "event_id": f"evt_{uuid.uuid4().hex[:16]}",
             "event_type": "speech.transcript.v1",
@@ -348,12 +361,57 @@ class SpeechRuntime:
         try:
             while True:
                 text = await socket.receive_text()
+                # 播放回执与取消由 companion 就地处理，不转发给语音上游
+                if await self._handle_client_event(channel, text):
+                    continue
                 await channel.ws.send(text)
         except WebSocketDisconnect:
             pass
         finally:
             channel.client = None
             await self._close_channel(channel, "client_disconnected")
+
+    async def _handle_client_event(self, channel: DeviceChannel, text: str) -> bool:
+        """处理平板上报的控制事件；返回 True 表示已消费，不再透传上游。"""
+        try:
+            event = json.loads(text)
+        except ValueError:
+            return False
+        if not isinstance(event, dict):
+            return False
+        event_type = event.get("event_type")
+        payload = event.get("payload")
+        if not isinstance(payload, dict):
+            payload = {}
+        if event_type == "speech.cancel.v1":
+            turn_id = str(payload.get("turn_id") or "")
+            if turn_id:
+                channel.cancelled.add(turn_id)
+            LOG.info(
+                "收到取消 turn_id=%s reason=%s session=%s",
+                turn_id,
+                payload.get("reason"),
+                channel.session_id,
+            )
+            return True
+        if event_type == "speech.playback.v1":
+            try:
+                SpeechPlayback.model_validate(event)
+            except ValidationError:
+                LOG.warning("播放回执不符合契约，已丢弃 session=%s", channel.session_id)
+                return True
+            LOG.info(
+                "播放回执 turn_id=%s played_ms=%s completed=%s session=%s",
+                payload.get("turn_id"),
+                payload.get("played_ms"),
+                payload.get("completed"),
+                channel.session_id,
+            )
+            if self.on_playback is not None:
+                with suppress(Exception):
+                    await self.on_playback(event)
+            return True
+        return False
 
     async def aclose(self) -> None:
         """幂等关闭；构造后从未建连时也必须安全返回。"""
