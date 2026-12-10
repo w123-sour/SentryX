@@ -18,6 +18,7 @@ from httpx import ASGITransport, AsyncClient, Response
 from sqlalchemy import delete
 from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
 
+from companion.contracts.ports import AuthContext
 from companion.domain.models import (
     AccessBinding,
     Device,
@@ -29,7 +30,6 @@ from companion.domain.models import (
     PlatformSession,
     Room,
 )
-from companion.contracts.ports import AuthContext
 from companion.main import create_app
 from companion.platform.authorizer import PlatformAuthorizer
 from companion.platform.db_store import SqlPlatformRepository
@@ -299,9 +299,7 @@ async def test_concurrent_bind_same_bed_single_winner(repo: PlatformRepository) 
 
 
 @pytest.mark.parametrize("operation", ["get_preferences", "remember_preference"])
-async def test_preference_op_authorization(
-    repo: PlatformRepository, operation: str
-) -> None:
+async def test_preference_op_authorization(repo: PlatformRepository, operation: str) -> None:
     """偏好 HTTP op 登记：device 本人放行，跨人路径与 generic 身份一律 403。"""
     authorizer = PlatformAuthorizer(repo)
     verified = AuthContext(
