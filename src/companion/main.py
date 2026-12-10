@@ -501,10 +501,22 @@ class _MockServicesPort:
             case "update_media":
                 return {"media_id": arguments["media_id"]}
             case "get_daily_report":
-                elder_id = arguments.get("elder_id") or actor.elder_id
+                # 端点声明的是 filters=ReportFilters，elder_id / business_date / format 全在
+                # arguments["filters"] 里，根键永远取不到 —— 旧写法回退到 actor.elder_id，
+                # 而家属会话的 elder_id 必为 None（家属身份不带个人上下文），
+                # 结果 elder_id=None 触发 DailyReport 校验 → 500（PR #55 家属日报打不开的根因）。
+                # 资源级授权已由 require_access → Authorizer.authorize 完成（按 filters.elder_id
+                # 查绑定关系），这里只负责取对参数，不再用 actor 冒充请求方身份。
+                filters = arguments.get("filters")
+                elder_id = getattr(filters, "elder_id", None)
+                if not isinstance(elder_id, str):
+                    raise ContractError(422, "INVALID_REQUEST", "日报请求缺少长者标识。")
+                if getattr(filters, "format", "json") == "audio":
+                    # 与 services/port.py 对齐：语音日报 Day05 才落地，Mock 不冒充能出声
+                    raise ContractError(503, "DEPENDENCY_UNAVAILABLE", "日报语音合成尚未接入。")
                 return {
                     "elder_id": elder_id,
-                    "business_date": arguments.get("business_date", _now_utc().date().isoformat()),
+                    "business_date": getattr(filters, "business_date", None) or _now_utc().date(),
                     "status": "ready",
                     "report_version": 1,
                     "summary": (
