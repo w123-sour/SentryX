@@ -32,6 +32,8 @@ ROOMS: list[dict[str, Any]] = [
         "building_id": "building_a",
         "room_label": "1号楼101",
         "bed_count": 1,
+        # ★ 住客列表是声纹候选的来源：单人间一名住客，登录即锁定本人
+        "occupant_ids": ["elder_demo_a"],
         "status": "active",
         "version": 1,
     },
@@ -40,6 +42,8 @@ ROOMS: list[dict[str, Any]] = [
         "building_id": "building_b",
         "room_label": "2号楼201",
         "bed_count": 2,
+        # ★ 双人间两名住客：设备登录只能拿 generic，等声纹在两人中比对后才提升
+        "occupant_ids": ["elder_demo_b", "elder_demo_c"],
         "status": "active",
         "version": 1,
     },
@@ -236,7 +240,7 @@ async def seed_sql(factory: async_sessionmaker[AsyncSession]) -> None:
     """幂等灌真库：按主键 merge，重跑不产生重复行；密码落哈希不落明文。"""
     async with factory() as session, session.begin():
         for room in ROOMS:
-            await session.merge(Room(**room, occupant_ids=[]))
+            await session.merge(Room(**room))
         for elder in ELDERS:
             await session.merge(Elder(**elder, name=None))
         for device in DEVICES:
