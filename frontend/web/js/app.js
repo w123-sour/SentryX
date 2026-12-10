@@ -127,7 +127,7 @@ const ROUTES = {
     'operator/personas': [['operator'],  renderOperatorPersonas, '人设'],
     'operator/access':   [['operator'],  renderOperatorAccess,   '权限绑定'],
     'operator/media':    [['operator'],  renderOperatorMedia,    '媒体资源'],
-    'operator/voiceprints':[['operator','staff'], renderOperatorVoiceprints, '声纹管理'],
+    'operator/voiceprints':[['staff'], renderOperatorVoiceprints, '声纹管理'],
     // 家属
     'family/report': [['family'],            renderFamilyReport,    '每日日报'],
 };
@@ -207,7 +207,6 @@ function renderShell(pageTitle, currentHash, contentFn) {
             { g:'配置', items:[
                 { t:'权限绑定', h:'operator/access', i:'🔐' },
                 { t:'媒体资源', h:'operator/media', i:'🎬' },
-                { t:'声纹管理', h:'operator/voiceprints', i:'🎤' },
             ]},
         ],
         family: [
@@ -1239,30 +1238,27 @@ function fmtTime(v) {
 
 // ===================== 声纹管理 =====================
 // ✅ 已接入：POST /api/v1/voiceprints（roles=operator+staff）
-// 🔧 录音链路：MediaRecorder 录 44.1kHz → decodeAudioData → 降采样 16kHz → Int16 PCM → base64
-
-let _voiceprintRecorder = null;   // MediaRecorder 实例
-let _voiceprintChunks = [];       // 录音片段
-let _voiceprintTimer = null;      // 录音计时
-let _voiceprintStartMs = 0;
+// 🔧 录音链路：MediaRecorder → decodeAudioData → OfflineAudioContext 重采样 → Int16 PCM → base64
 
 /** 从 AudioBuffer 降采样到目标采样率并提取单声道 Int16 PCM */
-function _audioBufferTo16kPcm(buffer, targetSampleRate = 16000) {
+async function _audioBufferTo16kPcm(buffer, targetSampleRate = 16000) {
     if (buffer.sampleRate === targetSampleRate) {
-        // 已经是目标采样率，直接取单声道
         const float = buffer.getChannelData(0);
         return _floatToInt16(float);
     }
-    // OfflineAudioContext 重采样
+    // OfflineAudioContext.startRendering() — Web Audio 标准 API
+    // Chrome 39+, Safari 10.1+, Android WebView 51+ 全覆盖
     const ctx = new OfflineAudioContext(1, Math.ceil(buffer.length * targetSampleRate / buffer.sampleRate), targetSampleRate);
     const src = ctx.createBufferSource();
     src.buffer = buffer;
     src.connect(ctx.destination);
     src.start(0);
-    const resampled = ctx.startRenderingSync ? ctx.startRenderingSync() : null;
-    if (!resampled) {
-        // 降级：手动线性插值
-        return _resampleLinear(buffer.getChannelData(0), buffer.sampleRate, targetSampleRate);
+    let resampled = null;
+    try {
+        resampled = await ctx.startRendering();
+    } catch (e) {
+        console.warn('[voiceprint] OfflineAudioContext 重采样失败，降级手动线性插值:', e.message);
+        return _floatToInt16(_resampleLinear(buffer.getChannelData(0), buffer.sampleRate, targetSampleRate));
     }
     return _floatToInt16(resampled.getChannelData(0));
 }
@@ -1297,7 +1293,7 @@ function _floatToInt16(float32) {
 function _int16ToBase64(int16) {
     const bytes = new Uint8Array(int16.buffer);
     let binary = '';
-    const chunk = 0x8000; // 32K 一次避免 call stack 爆
+    const chunk = 0x800; // 2KB 一次：Safari call stack limit ~8K，2KB 留够余量
     for (let i = 0; i < bytes.length; i += chunk) {
         binary += String.fromCharCode.apply(null, bytes.subarray(i, Math.min(i + chunk, bytes.length)));
     }
@@ -1331,7 +1327,7 @@ async function record16kPcm(maxMs = 30000) {
         clearTimeout(timer);
         const blob = new Blob(chunks, { type: mr.mimeType });
         const audioBuf = await _blobToAudioBuffer(blob);
-        const pcm = _audioBufferTo16kPcm(audioBuf, 16000);
+        const pcm = await _audioBufferTo16kPcm(audioBuf, 16000);
         const pcmB64 = _int16ToBase64(pcm);
         return { pcm_b64: pcmB64, sample_ms: Math.round(pcm.length / 16), bytes: pcm.length * 2 };
     } finally {
