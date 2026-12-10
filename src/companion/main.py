@@ -24,9 +24,13 @@ from companion.platform.authorizer import PlatformAuthorizer
 from companion.platform.db_store import SqlPlatformRepository
 from companion.platform.evidence import SpeechEvidenceWriter
 from companion.platform.http import ContractError, install_http, ops
+from companion.platform.idempotency import InMemoryIdempotencyStore, SqlIdempotencyStore
 from companion.platform.port import PlatformPort
+from companion.platform.speaker_port import HttpSpeakerPort, UnavailableSpeakerPort
 from companion.platform.store import PlatformStore
 from companion.platform.stream import verify_stream_token
+from companion.platform.voiceprint_api import InMemoryVoiceprintStore, VoiceprintService
+from companion.platform.voiceprint_registry import SqlVoiceprintRegistry
 from companion.services.api import router as services_router
 from companion.voice.api import SignalingPort
 from companion.voice.api import router as voice_router
@@ -597,7 +601,14 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
             repo, voiceprint_ref_secret=settings.voiceprint_ref_secret
         )
         app.state.domain_ports["platform"] = PlatformPort(
-            repo, on_binding_revoked=_on_binding_revoked
+            repo,
+            on_binding_revoked=_on_binding_revoked,
+            voiceprints=VoiceprintService(
+                store=SqlVoiceprintRegistry(app.state.session_factory),
+                speaker=_speaker_port,
+                secret=settings.voiceprint_ref_secret,
+                idempotency=SqlIdempotencyStore(app.state.session_factory),
+            ),
         )
     try:
         yield
@@ -779,8 +790,25 @@ _speech = (
 _signaling_origins = tuple(
     origin.strip() for origin in _settings.signaling_origins.split(",") if origin.strip()
 )
+
+
+# 声纹服务端口：未配内部 token = 显式关闭（一律 503），不假装成功
+_speaker_port = (
+    HttpSpeakerPort(_settings.voiceprint_base_url, _settings.voiceprint_internal_token)
+    if _settings.voiceprint_internal_token
+    else UnavailableSpeakerPort()
+)
+# 内存形态的默认装配；platform_store=db 时 lifespan 换成 Sql 版（回执表 + 声纹表）
+_voiceprints = VoiceprintService(
+    store=InMemoryVoiceprintStore(),
+    speaker=_speaker_port,
+    secret=_settings.voiceprint_ref_secret,
+    idempotency=InMemoryIdempotencyStore(),
+)
 _domain_ports: dict[str, DomainPort] = {
-    "platform": PlatformPort(_default_store, on_binding_revoked=_on_binding_revoked),
+    "platform": PlatformPort(
+        _default_store, on_binding_revoked=_on_binding_revoked, voiceprints=_voiceprints
+    ),
     "care": _MockCarePort(),
     "services": _MockServicesPort(),
     "dialogue": _dialogue_port,

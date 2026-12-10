@@ -82,6 +82,8 @@ _CARE_OPS = frozenset(
 )
 _DIALOGUE_OPS = frozenset({"create_dialogue"})
 _VOICE_OPS = frozenset({"rtc_offer", "rtc_ice", "rtc_close", "upload_audio"})
+# 声纹注册/撤销：设备只动本人（verified），护工按楼栋关系判定，医生/家属一律不行
+_VOICEPRINT_OPS = frozenset({"enroll_voiceprint", "revoke_voiceprint"})
 _SERVICES_OPS = frozenset(
     {
         "search_media",
@@ -223,6 +225,17 @@ class PlatformAuthorizer:
             return actor.role == "device" and arguments.get("device_id") == actor.device_id
         if operation in _VOICE_OPS:
             return actor.role == "device"
+        if operation in _VOICEPRINT_OPS:
+            if actor.role == "device":
+                # 设备只动本人：必须已识别，且不用 path/body 里的 elder_id 做依据
+                return actor.identity_mode == "verified" and actor.elder_id is not None
+            if actor.role != "staff":
+                return False
+            body = arguments.get("body")
+            elder_id = arguments.get("elder_id")
+            if not isinstance(elder_id, str):
+                elder_id = getattr(body, "elder_id", None)
+            return await self._can_read_elder(actor, elder_id)
         if operation in _SERVICES_OPS:
             if operation == "get_daily_report":
                 # 家属日报：elder_id 可能在 path、query filters、或 actor 绑定里
