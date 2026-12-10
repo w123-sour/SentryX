@@ -64,6 +64,13 @@ class Settings(BaseSettings):
     system_one_provider: Literal["mock", "chinese-jev", "laya"] = "mock"
     system_one_confidence_threshold: float = Field(default=0.85, ge=0.0, le=1.0)
 
+    # System Two：OpenAI 兼容 Chat Completions；provider 为空或凭证不全 = 未接通（回退 UX-04）
+    s2_provider: Literal["", "openai-compatible", "deepseek", "qwen"] = ""
+    s2_api_key: str = ""
+    s2_base_url: str = ""
+    s2_model: str = ""
+    s2_timeout_ms: int = Field(default=1500, ge=1)
+
     # 外部依赖适配器
     asr_adapter: Literal["mock", "real"] = "mock"
     tts_adapter: Literal["mock", "real"] = "mock"
