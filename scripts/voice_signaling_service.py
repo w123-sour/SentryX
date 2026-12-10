@@ -45,6 +45,73 @@ PCM_TAIL_BYTES = SAMPLE_RATE * 2 * 3
 MIN_MATCH_BYTES = PCM_TAIL_BYTES // 2
 MAX_CANDIDATES = 8
 
+# 唤醒词：说话人无关的流式 KWS；待机音频只进这里，不进 ASR、不落盘
+DEFAULT_KWS_DIR = ".cache/audio-models/kws"
+DEFAULT_KWS_KEYWORDS = "scripts/fixtures/kws_keywords.txt"
+KWS_ENCODER = "encoder-epoch-12-avg-2-chunk-16-left-64.onnx"
+KWS_DECODER = "decoder-epoch-12-avg-2-chunk-16-left-64.onnx"
+KWS_JOINER = "joiner-epoch-12-avg-2-chunk-16-left-64.onnx"
+
+
+class WakeWordEngine:
+    """中文关键词检测；模型只在语音进程加载，companion 不接触。"""
+
+    def __init__(self, model_dir: Path, keywords: Path, threshold: float) -> None:
+        import importlib
+
+        self._sherpa = importlib.import_module("sherpa_onnx")
+        self._numpy = importlib.import_module("numpy")
+        self._kws = self._sherpa.KeywordSpotter(
+            tokens=str(model_dir / "tokens.txt"),
+            encoder=str(model_dir / KWS_ENCODER),
+            decoder=str(model_dir / KWS_DECODER),
+            joiner=str(model_dir / KWS_JOINER),
+            num_threads=1,
+            keywords_file=str(keywords),
+            keywords_score=1.0,
+            keywords_threshold=threshold,
+            provider="cpu",
+        )
+
+    @property
+    def keyword(self) -> str:
+        return "小伴小伴"
+
+    def new_stream(self) -> Any:
+        return self._kws.create_stream()
+
+    def accept(self, stream: Any, chunk: bytes) -> bool:
+        """喂 60 ms 16k int16；命中返回 True 并复位该流，避免连续重复触发。"""
+        samples = self._numpy.frombuffer(chunk, dtype="<i2").astype("float32") / 32768.0
+        stream.accept_waveform(SAMPLE_RATE, samples)
+        while self._kws.is_ready(stream):
+            self._kws.decode_stream(stream)
+        text = self._kws.get_result(stream)
+        if not text:
+            return False
+        LOG.info("唤醒命中：%s", text)
+        self._kws.reset_stream(stream)
+        return True
+
+
+def build_wake_engine(model_dir: str, keywords: str, threshold: float) -> WakeWordEngine | None:
+    """模型或词表缺失时关闭语音唤醒（按键唤醒不受影响），不阻塞服务启动。"""
+    if not model_dir:
+        return None
+    path = Path(model_dir)
+    keyword_path = Path(keywords)
+    if not (path / "tokens.txt").is_file() or not keyword_path.is_file():
+        LOG.warning("唤醒模型或词表缺失，语音唤醒关闭：%s / %s", path, keyword_path)
+        return None
+    try:
+        engine = WakeWordEngine(path, keyword_path.resolve(), threshold)
+        LOG.info("语音唤醒已启用：%s", keyword_path.name)
+        return engine
+    except Exception:
+        LOG.warning("唤醒模型初始化失败，语音唤醒关闭", exc_info=True)
+        return None
+
+
 # FunASR 2pass-offline 可能把一句话切成碎片（"还没" + "吃"）。
 # 按文档 §7.2：少于 2 个字且与上一句间隔 <800ms 的离线句并入上一句。
 MIN_MERGE_CHARS = 2
@@ -244,12 +311,17 @@ class Session:
     # 最近 3 秒 PCM：声纹比对的输入，只存内存、会话结束即清
     pcm_tail: bytearray = field(default_factory=bytearray)
     matched: bool = False
+    # 待机唤醒：未命中唤醒词前音频只进 KWS，不进 ASR
+    ws: Any = None
+    awake: bool = True
+    wake_stream: Any = None
 
     async def close(self) -> None:
         for task in self.tasks:
             task.cancel()
         self.tasks.clear()
         self.pcm_tail.clear()
+        self.wake_stream = None
         await self.asr.close()
         with contextlib.suppress(Exception):
             await self.pc.close()
@@ -274,11 +346,13 @@ class SignalingService:
         voiceprint_url: str = "",
         voiceprint_token: str = "",
         voiceprint_timeout_s: float = 0.6,
+        wake: WakeWordEngine | None = None,
     ) -> None:
         self._funasr_url = funasr_url
         self._insecure = insecure
         self._token = token
         self._devices = devices
+        self._wake = wake
         self._tts_voice = tts_voice
         self._tts_cache_dir = tts_cache_dir
         self._tts_max_chars = tts_max_chars
@@ -454,7 +528,11 @@ class SignalingService:
             asr=asr,
             candidates=dict(candidates or {}),
             device_id=device_id,
+            ws=ws,
         )
+        if self._wake is not None:
+            session.wake_stream = self._wake.new_stream()
+            session.awake = False
 
         @pc.on("track")
         def on_track(track: MediaStreamTrack) -> None:
@@ -568,6 +646,25 @@ class SignalingService:
             },
         )
 
+    async def _gate_wake(self, session: Session, chunk: bytes) -> bool:
+        """待机阶段音频只进 KWS：未命中返回 False，不进 ASR、不做声纹、不落盘。"""
+        if session.awake or self._wake is None or session.wake_stream is None:
+            return True
+        if not self._wake.accept(session.wake_stream, chunk):
+            return False
+        session.awake = True
+        # 唤醒词本身那一块不进 ASR，避免「小伴小伴」被当成用户发言
+        await self._send(
+            session.ws,
+            {
+                "type": "wake",
+                "device_id": session.device_id,
+                "keyword": self._wake.keyword,
+            },
+        )
+        LOG.info("设备已唤醒：%s", session.device_code)
+        return False
+
     @staticmethod
     def _remember_pcm(session: Session, chunk: bytes) -> None:
         """保留最近 3 秒 PCM 作为声纹输入；只存内存，会话结束即清。"""
@@ -607,6 +704,8 @@ class SignalingService:
                     while len(buffer) >= CHUNK_BYTES:
                         chunk = bytes(buffer[:CHUNK_BYTES])
                         del buffer[:CHUNK_BYTES]
+                        if not await self._gate_wake(session, chunk):
+                            continue
                         self._remember_pcm(session, chunk)
                         await session.asr.send_audio(chunk)
         except (MediaStreamError, asyncio.CancelledError):
@@ -649,6 +748,16 @@ async def main() -> None:
     parser.add_argument(
         "--voiceprint-timeout", type=float, default=0.6, help="声纹比对超时（秒），超时即通用模式"
     )
+    parser.add_argument(
+        "--wake-model-dir",
+        default=DEFAULT_KWS_DIR,
+        help="KWS 模型目录；不存在则关闭语音唤醒",
+    )
+    parser.add_argument(
+        "--wake-keywords", default=DEFAULT_KWS_KEYWORDS, help="唤醒词表（拼音 token + @中文）"
+    )
+    parser.add_argument("--wake-threshold", type=float, default=0.25, help="唤醒阈值，越低越灵敏")
+    parser.add_argument("--no-wake", action="store_true", help="关闭语音唤醒，只保留按键唤醒")
     parser.add_argument("--certfile", default="")
     parser.add_argument("--keyfile", default="")
     args = parser.parse_args()
@@ -665,6 +774,9 @@ async def main() -> None:
         voiceprint_url=args.voiceprint_url,
         voiceprint_token=args.voiceprint_token,
         voiceprint_timeout_s=args.voiceprint_timeout,
+        wake=None
+        if args.no_wake
+        else build_wake_engine(args.wake_model_dir, args.wake_keywords, args.wake_threshold),
     )
     async with serve(
         service.handle,

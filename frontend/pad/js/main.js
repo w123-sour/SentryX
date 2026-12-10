@@ -38,6 +38,8 @@ const state = {
         turnId: null, partialText: '', pendingFinal: '', finalTimer: null,
         // 播报状态：playback={turnId, startedAt, startedAtMs, utterance|audio}
         speaking: false, playback: null, ttsPending: null,
+        // 待机唤醒：常开麦但只等“小伴小伴”，未命中不进对话
+        wakeEnabled: localStorage.getItem('pad.wake') !== 'off', standby: false,
     },
     // 播放进度：session_id / position_seconds / sequence 由 playback 授权返回
     playback: { mediaId: null, sessionId: null, sequence: 0, position: 0, timer: null },
@@ -221,6 +223,8 @@ function connectSignaling() {
             state.voice.connected = true;
             setSpeechBanner('语音已就绪，点我说话', '');
             setTimeout(() => { $('speech-banner').hidden = true; }, 2200);
+            // 语音唤醒：连上信令即进入待机（只等唤醒词，未命中不进入对话）
+            if (state.voice.wakeEnabled) startStandby();
         };
         ws.onmessage = (ev) => {
             let msg;
@@ -228,6 +232,7 @@ function connectSignaling() {
             if (msg.event_type === 'speech.transcript.v1') handleTranscript(msg.payload || {});
             else if (msg.type === 'tts_audio') handleTtsAudio(msg);
             else if (msg.type === 'tts_error') handleTtsError(msg);
+            else if (msg.type === 'wake') handleWake();
         };
         ws.onerror = () => setSpeechBanner('语音连接异常，可继续用文字输入', 'error');
         ws.onclose = () => {
@@ -480,6 +485,7 @@ async function stopVoice() {
         state.voice.pc = null;
     }
     state.voice.listening = false;
+    state.voice.standby = false;
     $('btn-talk')?.classList.remove('voice-on');
     setTalkLabel('点我说话');
     if (state.voice.sessionId) {
@@ -489,6 +495,40 @@ async function stopVoice() {
     }
     setSpeechBanner('已结束本次说话', '');
     setTimeout(() => { $('speech-banner').hidden = true; }, 1800);
+}
+
+/** 待机监听：常开麦，只等“小伴小伴”；说其他话不会进入对话 */
+async function startStandby() {
+    if (state.voice.listening || state.voice.standby || !state.voice.wakeEnabled) return;
+    state.voice.standby = true;
+    await startVoice();
+    if (!state.voice.listening) { state.voice.standby = false; return; }
+    setTalkLabel('待机中·喊“小伴小伴”');
+    setSpeechBanner('说“小伴小伴”或点按钮唤醒', '');
+    setAvatarStatus('待机中');
+}
+
+/** 收到唤醒：打招呼并直接进入聆听 */
+function handleWake() {
+    if (!state.voice.listening) { startVoice(); return; }
+    state.voice.standby = false;
+    setTalkLabel('🔴 正在说话…');
+    setSpeechBanner('我在呢，您说～', 'active');
+    setAvatarStatus('聆听中…');
+    speakReply('诶，我在呢', 'wake');
+}
+
+/** 语音唤醒开关：关掉即释放麦克风，只保留按键唤醒 */
+function toggleWake() {
+    state.voice.wakeEnabled = !state.voice.wakeEnabled;
+    localStorage.setItem('pad.wake', state.voice.wakeEnabled ? 'on' : 'off');
+    const btn = $('btn-wake');
+    if (btn) {
+        btn.textContent = state.voice.wakeEnabled ? '🎙 唤醒：开' : '🎙 唤醒：关';
+        btn.classList.toggle('off', !state.voice.wakeEnabled);
+    }
+    if (state.voice.wakeEnabled) startStandby();
+    else if (state.voice.standby) stopVoice();
 }
 
 function greet() {
@@ -547,12 +587,21 @@ async function handleUserInput(text) {
 // ========== 对话按钮 ==========
 // ✅ 已接入：点按走语音（WS + RTC），失败或语音未连接时降级文字输入
 $('btn-talk')?.addEventListener('click', () => {
-    if (state.voice.listening) {
+    if (state.voice.standby) {
+        handleWake();
+    } else if (state.voice.listening) {
         stopVoice();
     } else {
         startVoice();
     }
 });
+
+// 语音唤醒开关（默认开；关掉后只保留按键唤醒）
+$('btn-wake')?.addEventListener('click', toggleWake);
+if ($('btn-wake')) {
+    $('btn-wake').textContent = state.voice.wakeEnabled ? '🎙 唤醒：开' : '🎙 唤醒：关';
+    $('btn-wake').classList.toggle('off', !state.voice.wakeEnabled);
+}
 
 // ========== SOS ==========
 $('btn-sos')?.addEventListener('click', () => {

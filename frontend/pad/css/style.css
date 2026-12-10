@@ -142,6 +142,8 @@ html, body {
     cursor: pointer; transition: transform 0.1s, background 0.2s;
 }
 .talk-btn:active { transform: scale(0.96); }
+.wake-btn { font-size: 14px; padding: 6px 10px; }
+.wake-btn.off { opacity: 0.45; }
 .talk-btn .mic-icon { font-size: 48px; margin-bottom: 6px; }
 .talk-btn.voice-on {
     background: linear-gradient(135deg, var(--warm-green), #6f9f7d);
