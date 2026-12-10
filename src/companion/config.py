@@ -57,8 +57,12 @@ class Settings(BaseSettings):
     speech_tls_insecure: bool = True
     speech_connect_timeout_ms: int = Field(default=3000, ge=1)
     speech_request_timeout_ms: int = Field(default=8000, ge=1)
-    # /ws/signaling 允许的 Origin（逗号分隔）；局域网/反代按实际追加
-    signaling_origins: str = "http://127.0.0.1:8000"
+    # /ws/signaling 允许的 Origin（逗号分隔）；默认含本地 http/https 回环源，反代按实际追加
+    signaling_origins: str = "http://127.0.0.1:8000,https://127.0.0.1:8000"
+    # companion 自身 HTTPS：两字段都非空时 run() 以 TLS 启动（secure cookie 才生效）
+    # 留空 = HTTP 明文开发兼容；只填一个也按 HTTP 处理，避免半配置启动失败
+    tls_certfile: str = ""
+    tls_keyfile: str = ""
 
     # System One
     system_one_provider: Literal["mock", "chinese-jev", "laya"] = "mock"

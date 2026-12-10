@@ -29,6 +29,10 @@ from companion.contracts.ports import AuthContext
 
 LOG = logging.getLogger("companion.voice")
 
+# E13 语音半边：close_device 网络关闭失败的重试参数（指数退避 + 有上限，不无限重试）
+_CLOSE_RETRY_MAX = 3
+_CLOSE_RETRY_BASE_S = 0.2
+
 
 class SpeechError(RuntimeError):
     """带稳定错误码的语音域异常，由 DomainPort 映射为 HTTP 状态。"""
@@ -109,6 +113,8 @@ class SpeechRuntime:
         self._owners: dict[str, str] = {}
         self._closed = False
         self._lock = asyncio.Lock()
+        # E13：后台重试任务句柄；aclose 时统一取消，避免遗留任务在关闭后访问已释放资源
+        self._close_retries: set[asyncio.Task[None]] = set()
 
     # ---------- 连接与会话 ----------
 
@@ -323,27 +329,94 @@ class SpeechRuntime:
         await self._close_channel(channel, "closed")
         return True
 
-    async def _close_channel(self, channel: DeviceChannel, reason: str) -> None:
+    def _detach_channel(self, channel: DeviceChannel) -> None:
+        """同步摘除注册表并取消读循环：不 await、不抛异常。
+
+        撤销/换绑的“立即失效”靠这一步达成——调用方返回时通道已从路由表移除，
+        即使后续网络关闭失败，旧会话也不会再被 _ensure_channel 命中。
+        """
         if channel.closed:
             return
         channel.closed = True
         self._channels.pop(channel.device_id, None)
         self._owners.pop(channel.session_id, None)
+        if channel.reader is not None:
+            channel.reader.cancel()
+
+    async def _close_channel(self, channel: DeviceChannel, reason: str) -> None:
+        """完整关闭：同步摘除 + 尽力发 hangup + 网络资源释放。
+
+        供在线关闭路径（close/serve/aclose）调用；hangup 必须 await 后再关 ws，
+        否则连接先断会导致通知丢失。
+        """
+        if channel.closed:
+            return
+        self._detach_channel(channel)
         with suppress(Exception):
             await channel.ws.send(
                 json.dumps({"type": "hangup", "from": channel.uid, "to": self.config.agent_uid})
             )
-        if channel.reader is not None:
-            channel.reader.cancel()
         await channel.ws.close()
         if channel.client is not None:
             with suppress(RuntimeError):
                 await channel.client.close(code=1000)
 
+    async def _close_channel_with_retry(self, channel: DeviceChannel, reason: str) -> None:
+        """E13 撤销路径的网络关闭：失败按指数退避重试，耗尽则落 ERROR 日志（不静默吞）。
+
+        通道已由 _detach_channel 同步摘除（channel.closed 已为 True），本方法只负责
+        尽力发 hangup 并把上游 WebSocket 真正关掉，避免连接泄漏。它运行在后台
+        任务里，任何异常都不会冒泡到 bind_device 业务请求。此处不可再检查
+        channel.closed，否则会把自己短路掉。
+        """
+        with suppress(Exception):
+            await channel.ws.send(
+                json.dumps({"type": "hangup", "from": channel.uid, "to": self.config.agent_uid})
+            )
+        last_error: BaseException | None = None
+        for attempt in range(1, _CLOSE_RETRY_MAX + 1):
+            try:
+                await channel.ws.close()
+                if channel.client is not None:
+                    with suppress(RuntimeError):
+                        await channel.client.close(code=1000)
+                return
+            except Exception as exc:
+                last_error = exc
+                if attempt < _CLOSE_RETRY_MAX:
+                    delay = _CLOSE_RETRY_BASE_S * (2 ** (attempt - 1))
+                    LOG.warning(
+                        "E13 close_device 关闭失败，%s 后重试 %d/%d: device=%s reason=%s err=%s",
+                        f"{delay:.2f}s",
+                        attempt,
+                        _CLOSE_RETRY_MAX,
+                        channel.device_id,
+                        reason,
+                        exc,
+                    )
+                    await asyncio.sleep(delay)
+        LOG.error(
+            "E13 close_device 网络关闭重试耗尽，放弃关闭连接: device=%s reason=%s err=%s",
+            channel.device_id,
+            reason,
+            last_error,
+        )
+
     async def close_device(self, device_id: str, reason: str = "binding_revoked") -> None:
+        """E13 撤销/换绑回调：同步摘除通道（立即失效），网络关闭转后台重试。
+
+        不抛异常——bind_device 已提交数据库，不能因语音关闭失败而让业务请求 500。
+        """
         channel = self._channels.get(device_id)
-        if channel is not None:
-            await self._close_channel(channel, reason)
+        if channel is None:
+            return
+        self._detach_channel(channel)
+        task = asyncio.create_task(
+            self._close_channel_with_retry(channel, reason),
+            name=f"e13-close-{device_id}",
+        )
+        self._close_retries.add(task)
+        task.add_done_callback(self._close_retries.discard)
 
     # ---------- WebSocket 代理 ----------
 
@@ -421,3 +494,6 @@ class SpeechRuntime:
         for channel in list(self._channels.values()):
             with suppress(Exception):
                 await self._close_channel(channel, "shutdown")
+        # E13：等待撤销触发的后台重试任务收尾，避免遗留任务回调已释放的资源
+        if self._close_retries:
+            await asyncio.gather(*list(self._close_retries), return_exceptions=True)

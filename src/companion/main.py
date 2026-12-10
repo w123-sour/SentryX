@@ -756,4 +756,15 @@ app = create_app(
 
 
 def run() -> None:
-    uvicorn.run("companion.main:app", host="127.0.0.1", port=8000, reload=True)
+    # HTTPS 需 certfile/keyfile 成对提供；缺任一则退回 HTTP，避免半配置静默起不来
+    if _settings.tls_certfile and _settings.tls_keyfile:
+        uvicorn.run(
+            "companion.main:app",
+            host="127.0.0.1",
+            port=8000,
+            reload=True,
+            ssl_certfile=_settings.tls_certfile,
+            ssl_keyfile=_settings.tls_keyfile,
+        )
+    else:
+        uvicorn.run("companion.main:app", host="127.0.0.1", port=8000, reload=True)

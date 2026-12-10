@@ -391,7 +391,7 @@
 
 > 本节据实登记 Day03 结束后（`04369fd` 之后）成员 1 已合入的全部 PR 与代码范围，以及仍未完成的事项。其他成员读本节即可判断当前 dev 基线能消费什么、哪些还在 Mock。
 >
-> 注：Day01–Day10 为预先排好的开发日程（见第 9 节），本节标题不对应任何"DayN 完成了"——只是在 dev 合入若干 PR 后，统一收口一次方便查账。Day04 日程的核心项（SpeechPort 装配、三段启动）**已完成**，见 13.3；E13 语音半边的钩子已接、重试队列仍缺。
+> 注：Day01–Day10 为预先排好的开发日程（见第 9 节），本节标题不对应任何"DayN 完成了"——只是在 dev 合入若干 PR 后，统一收口一次方便查账。Day04 日程的核心项（SpeechPort 装配、三段启动）**已完成**，见 13.3；E13 语音半边的钩子与进程内失败重试队列**已补**（Day05，本地提交 `8156365`），跨进程/重启失效仍缺。
 
 ### 13.1 dev 当前基线
 
@@ -422,12 +422,13 @@
 | --- | --- | --- |
 | **SpeechPort 装配**（Day04 第 ④ 条） | ✅ **已装配**：`main.py` L710-742 注入式，`SPEECH_INTERNAL_TOKEN` 非空即自动挂 `VoiceDomainPort` + `SignalingPort` + domain_ports["voice"]；空则 `_speech=None`、`signaling_port=None`，fail-closed | 无阻塞；config.py 已读全字段；成员 4 的信令服务用 Bearer `internal_token` 校验，companion 侧 token 自动从 `.env` 读 |
 | **三段启动**（Day04） | ✅ **已落地**：`scripts/dev.ps1` 段② 启动自建信令（voice_signaling_service.py，成员 4 Day03 交付），段① L3 门禁通过后段② 起 8765 并轮询端口就绪 30s，段③ Alembic 迁移后起 companion | 无阻塞；`docker-compose.yml` 已加 `voice-signaling` 服务（depends_on funasr healthy，映射 8765）；一键 `.\scripts\dev.ps1` 即可起全链 |
-| **SECURITY.md**（Day09） | ✅ **已入库**（`0bb8721`）：四块结构（威胁模型、三道隔离闸门、三条硬规则、未闭合项），四条未闭合项如实登记 | 已随文档 PR 合入 dev；后续若补 E13 重试队列、迁移回滚守卫、72h 清理，需回写未闭合项 |
-| **真库 CAS / 换绑 / 撤销边界（E12/E13/E14/E20/E25）** | `store.py` 有 CAS 事务；E13 语音半边**进程内已闭合**：`on_binding_revoked` 钩子已注入 `close_device`（`main.py:595/736`），撤销即关本进程 channel；**缺口**是失败重试队列与跨进程/重启失效保证 | 补重试队列（内存队列 + 指数退避 + 上限 + 落日志）并与成员 4 联调；跨进程失效留待 HTTPS/Day05 验证 |
+| **Day05 HTTPS 启动 + cookie/Origin 收敛** | ✅ **本地闭合**（Day05，本地提交 `8156365`）：`config.py` 的 `signaling_origins` 含 https 回环源、新增成对的 `tls_certfile`/`tls_keyfile`；`main.py::run()` 证书成对即以 TLS 启动；`dev.sh`/`dev.ps1` 改走 `companion` 入口使 TLS 生效；`scripts/make_dev_cert.py` 生成自签证书（gitignore）。实测 `https` 200、`wss` + secure cookie 握手 101、恶意 Origin 403 | 本地 HTTPS 已通；**真机平板 HTTPS 未实测**（成员 4 侧 L2），待 G2 取证；本地 `.env` 已配证书路径，未入库 |
+| **SECURITY.md**（Day09） | ✅ **已入库**（`0bb8721`）：四块结构（威胁模型、三道隔离闸门、三条硬规则、未闭合项）；Day05 已回写未闭合项——`close_device` 重试已补、HTTPS 本地已闭合 | 仍登记的缺口：E13 跨进程/重启、`0004` downgrade 守卫、72h 音频清理、真机平板 HTTPS |
+| **真库 CAS / 换绑 / 撤销边界（E12/E13/E14/E20/E25）** | `store.py` 有 CAS 事务；E13 语音半边**进程内已闭合**：钩子 `main.py:595/736` 注入 `close_device`；Day05 补**失败重试队列**（`voice/runtime.py:405`，同步摘表 + 后台指数退避重试，上限 3 次、落日志），`port.py` 回调兜底；**缺口**仅剩跨进程/重启失效 | 与成员 4 联调跨进程/重启场景（T3②，本次未做）；跨进程失效可复用 `_ensure_channel` 的 `binding_version` 比对，不另造会话 ID |
 | **迁移回滚演练（Day09）** | 已做 `0006↔0007` 回退升级取证；`0004` 四列 NULL 计数非零不可真降 | 列入 Day09 演练清单；记录现状即可，不回改已应用的迁移 |
-| **coverage 门禁升到 70%（Day10）** | ✅ **已抬**（`56c228d`）：`ci.yml:105` 由 `--cov-fail-under=50` 改为 `70`；实测 88.35%，门禁命令验证通过 | 只剩 Day10 取证留痕，阈值已提前落地 |
-| **`rtc_close` 撤销联动**（Day04） | 进程内已接（`close_device` 关本进程 channel）；失败重试与跨进程失效**未实现** | 补重试队列并与成员 4 联调，验证跨进程/重启后旧会话失效 |
-| **Care 持久化 `0008`**（Day04/Day07 交接） | ✅ **已落地**（分支 `feat/care-0008-migration` 待推）：从 `0007` 追加 `0008_care_persistence`，5 张 Care 表 + 旧表新列 + ORM 同口径；离线 DDL / ruff / mypy / 全量测试全绿 | 本机无 PostgreSQL/Docker，真库用例 skip；成员三接仓储后跑 E07/E25 真库验收取证；与 HTTPS/E13 重试（另一 PR）分开合入 |
+| **coverage 门禁升到 70%（Day10）** | ✅ **已抬**（`56c228d`）：`ci.yml:105` 由 `--cov-fail-under=50` 改为 `70`；实测 **294 passed / 33 skipped、覆盖率 88.63%**，门禁命令验证通过 | 只剩 Day10 取证留痕，阈值已提前落地 |
+| **`rtc_close` 撤销联动**（Day04） | 进程内已接（`close_device` 关本进程 channel），失败重试**已实现**（Day05，指数退避上限 3 次）；跨进程失效**仍未实现** | 与成员 4 联调验证跨进程/重启后旧会话失效（T3②） |
+| **Care 持久化 `0008`**（Day04/Day07 交接） | ✅ **已落地**（分支 `feat/care-0008-migration`，PR #67）：从 `0007` 追加 `0008_care_persistence`，5 张 Care 表 + 旧表新列 + ORM 同口径；离线 DDL / ruff / mypy / 全量测试全绿 | 本机无 PostgreSQL/Docker，真库用例 skip；成员三接仓储后跑 E07/E25 真库验收取证；与 HTTPS/E13 重试（PR #66 已合入）分开合入 |
 
 #### 13.3.1 `0008` 两处口径（成员一确认，回成员三）
 

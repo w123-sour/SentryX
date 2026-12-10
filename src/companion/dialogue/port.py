@@ -261,11 +261,15 @@ class DialoguePort:
         trace.route = "fallback"
         trace.escalated_to_s2 = True
         trace.s2_called = True
+        started = time.perf_counter()
         try:
             reply = await self._s2.respond(body.text, actor)
         except Exception:
             reply = None
+        trace.s2_elapsed_ms = round((time.perf_counter() - started) * 1000, 3)
         if reply:
+            # 非流式 provider：完整文本返回即首句可播；流式接入后改为首句时间。
+            trace.s2_first_text_ms = trace.s2_elapsed_ms
             trace.route = "agent"
             trace.ux_code = None
             return DialogueOut(reply_text=reply, route="agent", needs_clarification=False)
