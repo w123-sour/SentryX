@@ -26,8 +26,15 @@ COPY 进 FunASR 镜像只读层 `/workspace/models`，运行时不再挂载模�
 
 | 文件 | 大小 | SHA256 |
 | --- | --- | --- |
-| `sherpa-onnx/3dspeaker_speech_campplus_sv_zh-cn_16k-common.onnx` | 28,281,138 字节 | `f682b514c05d947ee3fa91cd6ec6c5c7543479a128373fa29b1faedccd21fd11` |
+| `sherpa-onnx/3dspeaker_speech_campplus_sv_zh-cn_16k-common.onnx` | 28,281,139 字节 | `e6af4d4c444f3dab01d991bb9b7d5af98eb979e329f6c8880a19d5553561ed25` |
 | `sherpa-onnx/ten-vad.onnx` | 332,211 字节 | `718cb7eef47e3cf5ddbe7e967a7503f46b8b469c0706872f494dfa921b486206` |
+
+CAMPPlus 一行只认这一份口径（用户拍板、成员 4 已把 `docs/voice-version-manifest.md` 改成同一份）：
+
+- 来源是 GitHub `k2-fsa/sherpa-onnx` 的 `speaker-recongition-models` release 同名资产；
+- 课堂缓存那版是 28,281,138 字节 / `f682b514c05d947ee3fa91cd6ec6c5c7543479a128373fa29b1faedccd21fd11`，**不采用**；
+- 两份台账（本表与 `voice-version-manifest.md`）只保留这一个值，不允许各写一份；
+- 下载脚本 `scripts/fetch_speech_models.py` 里的 `EXPECTED` 也写死这个哈希，三处必须同步改。
 
 `ten-vad.int8.onnx` 是未使用残留，不录入正式台账。
 

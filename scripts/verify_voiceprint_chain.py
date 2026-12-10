@@ -8,7 +8,7 @@
   fixed 后端应得到 similarity≈1.0；CAMPPlus 后端对同一段音频也应该接近 1.0。
 
 - 阶段二（8765 全链路，真 WebRTC）：把 wav 当作平板麦克风上行，
-  走 8765 → FunASR 出 final → 8765 拿末尾 3 秒 PCM 调 8766 → 回 speaker_match。
+  走 8765 → FunASR 出 final → 8765 拿末尾音频窗 PCM 调 8766 → 回 speaker_match。
   这一步吃的是 opus 编解码后的音频，所以：
   * 跑 fixed 后端时**必然 miss**（sha256 派生向量对字节极敏感），属预期，
     脚本判 `EXPECTED-MISS`，不算失败，只证明"链路走到比对"；
@@ -23,6 +23,18 @@
     python scripts/verify_voiceprint_chain.py --skip-chain
 
 参数默认从环境变量取，与 dev.ps1 导出的同名变量一致。
+音窗与地板阈值默认**从服务端源码读**（`voice_signaling_service.PCM_TAIL_BYTES`、
+`voiceprint_service.MIN_SIMILARITY`），服务端改了脚本自动跟上；
+`--window-seconds` / `--min-similarity` 只在想复现别的口径时手动覆盖。
+
+数字口径（重要，别混用）：
+
+- **同段录音内部跨窗**（整段 vs 头/尾、头 vs 尾）只能证明模型对同一信道同内容稳定，
+  CAMPPlus 上通常是 0.91–0.95，**不能当跨会话识人依据**。
+- **真人跨会话**实测：同人 6 s vs 6 s 0.70–0.78；15 s 注册 vs 后半段 0.76–0.78；
+  同人 3 s vs 3 s 0.60–0.66；异人 0.53–0.67。
+- 所以「3 秒窗 + 0.80 地板」在真人身上必然 miss，是窗长与信道问题，不是链路 bug；
+  地板定档要 ≥5 同人 + ≥5 异人样本的分布与误识率，别拿单次分数拍。
 """
 
 from __future__ import annotations
@@ -34,6 +46,7 @@ import contextlib
 import hashlib
 import json
 import os
+import re
 import sys
 import wave
 from pathlib import Path
@@ -41,9 +54,42 @@ from typing import Any
 
 import httpx
 
-PCM_TAIL_BYTES = 16000 * 2 * 3  # 与 8765 的 PCM_TAIL_BYTES 对齐：末尾 3 秒
+_SERVICE_DIR = Path(__file__).resolve().parent
+
+
+def _detect_window_seconds() -> float:
+    """从 8765 源码读取音窗（`PCM_TAIL_BYTES = SAMPLE_RATE * 2 * N`）。
+
+    不在这里另拍一个数：尺子不一致时，脚本会拿旧的窗长去验新行为，看起来像链路坏了。
+    读不到就退回 3 秒，至少能让脚本跑起来。
+    """
+    try:
+        text = (_SERVICE_DIR / "voice_signaling_service.py").read_text(encoding="utf-8")
+    except OSError:
+        return 3.0
+    match = re.search(
+        r"^PCM_TAIL_BYTES\s*=\s*(?:SAMPLE_RATE|16000)\s*\*\s*2\s*\*\s*(\d+(?:\.\d+)?)",
+        text,
+        re.MULTILINE,
+    )
+    return float(match.group(1)) if match else 3.0
+
+
+def _detect_min_similarity() -> float:
+    """从 8766 源码读地板阈值（`MIN_SIMILARITY`），读不到退回 0.80。"""
+    try:
+        text = (_SERVICE_DIR / "voiceprint_service.py").read_text(encoding="utf-8")
+    except OSError:
+        return 0.80
+    match = re.search(r"^MIN_SIMILARITY\s*=\s*([0-9.]+)", text, re.MULTILINE)
+    return float(match.group(1)) if match else 0.80
+
+
+DEFAULT_WINDOW_SECONDS = _detect_window_seconds()
+WINDOW_SECONDS = DEFAULT_WINDOW_SECONDS
+PCM_TAIL_BYTES = int(16000 * 2 * WINDOW_SECONDS)
 MIN_PCM_BYTES = 48000  # 与 8766 的 MIN_PCM_BYTES 对齐：至少 1.5 秒
-MATCH_THRESHOLD = 0.80  # 与 8766 的 MIN_SIMILARITY 对齐
+MATCH_THRESHOLD = _detect_min_similarity()
 
 
 def _read_pcm16k(path: Path) -> bytes:
@@ -119,7 +165,7 @@ class Voiceprint:
 async def phase_one(vp: Voiceprint, pcm: bytes, ref_self: str) -> dict[str, Any]:
     """同人跨窗 + 链路比对。
 
-    注册用整段（5.5 秒），比对用末尾 3 秒 —— 这正是 8765 实际会送去比对的窗口。
+    注册用整段（5.5 秒），比对用末尾音频窗 —— 这正是 8765 实际会送去比对的窗口。
     第二个候选是「未注册的诱饵 ref」：8765 要求 len(candidates) > 1 才比对，
     但诱饵在 8766 里没有向量，天然不会被选中，所以能同时满足形状与真实性。
     """
@@ -247,21 +293,23 @@ async def _run(args: argparse.Namespace) -> int:
 
     vp = Voiceprint(args.vp_url, args.vp_token)
     try:
-        health = await vp.health()
+        await vp.health()
     except Exception as exc:
         print(f"8766 不可达（{args.vp_url}）：{exc}")
         return 2
-    model = str(health.get("model_version") or "unknown")
-    fixed = model.startswith("fixed")
-    print(f"8766 就绪，model_version={model}{'（无模型后端）' if fixed else ''}")
+    # /health 只回 {"status":"ok"}，model_version 从 match/enroll 响应里取（阶段一之后才有）
+    print(f"8766 就绪（窗口 {WINDOW_SECONDS:g}s，地板 {MATCH_THRESHOLD:g}）")
 
     ref_self = _ref("self")
     token_self = _cnd("self")
     ok = True
     try:
-        print("\n[阶段一] 8766 直连：整段注册（5.5s），末尾 3 秒比对")
+        print(f"\n[阶段一] 8766 直连：整段注册（5.5s），末尾 {WINDOW_SECONDS:g} 秒比对")
         one = await phase_one(vp, pcm, ref_self)
         result = one["result"]
+        model = str(one["model_version"] or "unknown")
+        fixed = model.startswith("fixed")
+        print(f"  后端：model_version={model}{'（无模型后端，只能验链路）' if fixed else ''}")
         if result is None:
             print("  结果：null（低于阈值或 ref 未命中）→ FAIL")
             ok = False
@@ -280,9 +328,10 @@ async def _run(args: argparse.Namespace) -> int:
             print("  同人跨窗：null（换窗后没到阈值）→ 模型不稳，识人别信")
         else:
             cross_sim = float(cross.get("similarity") or 0.0)
+            verdict_cross = "稳" if cross_sim >= MATCH_THRESHOLD else "偏低（同段跨窗只证一致性）"
             print(
-                f"  同人跨窗（注册尾 3 秒、比对头 3 秒）：sim={cross_sim:.4f}"
-                f" → {'稳' if cross_sim >= MATCH_THRESHOLD else '偏低，别当识人依据'}"
+                f"  同人跨窗（注册尾 {WINDOW_SECONDS:g} 秒、比对头 {WINDOW_SECONDS:g} 秒）："
+                f"sim={cross_sim:.4f} → {verdict_cross}"
             )
 
         if args.skip_chain:
@@ -317,7 +366,8 @@ async def _run(args: argparse.Namespace) -> int:
                 return 0 if ok else 1
             print(
                 "  无 speaker_match：CAMPPlus 没到阈值，或 8765 没带 --voiceprint-token → FAIL\n"
-                "  实际分数看 8766 日志的 `score=` 行（低于 0.80 时 8766 回 null，8765 就不发帧）"
+                f"  实际分数看 8766 日志的 `score=` 行（低于 {MATCH_THRESHOLD:g} 时 8766 回 null，"
+                "8765 就不发帧）"
             )
             return 1
         sim = float(matched.get("similarity") or 0.0)
@@ -351,8 +401,26 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--device-id", default="pad_demo_02")
     parser.add_argument("--session-id", default="verify-chain-session")
     parser.add_argument("--timeout", type=float, default=40.0)
+    parser.add_argument(
+        "--window-seconds",
+        type=float,
+        default=DEFAULT_WINDOW_SECONDS,
+        help="取音窗秒数，默认读 8765 源码的 PCM_TAIL_BYTES",
+    )
+    parser.add_argument(
+        "--min-similarity",
+        type=float,
+        default=None,
+        help="判定地板，默认读 8766 源码的 MIN_SIMILARITY",
+    )
     parser.add_argument("--skip-chain", action="store_true", help="只跑阶段一，不连 8765")
     args = parser.parse_args(argv)
+
+    global PCM_TAIL_BYTES, WINDOW_SECONDS, MATCH_THRESHOLD
+    WINDOW_SECONDS = args.window_seconds
+    PCM_TAIL_BYTES = int(16000 * 2 * args.window_seconds)
+    if args.min_similarity is not None:
+        MATCH_THRESHOLD = args.min_similarity
 
     if not args.vp_token:
         print("缺 --vp-token（或 VOICEPRINT_INTERNAL_TOKEN）：8766 会回 401/503")
