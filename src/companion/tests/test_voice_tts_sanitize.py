@@ -5,11 +5,12 @@ from __future__ import annotations
 import importlib.util
 import sys
 from pathlib import Path
+from types import ModuleType
 
 SCRIPT = Path(__file__).resolve().parents[3] / "scripts" / "voice_signaling_service.py"
 
 
-def load_signaling_module():
+def load_signaling_module() -> ModuleType:
     spec = importlib.util.spec_from_file_location("voice_signaling_service", SCRIPT)
     assert spec is not None and spec.loader is not None
     module = importlib.util.module_from_spec(spec)

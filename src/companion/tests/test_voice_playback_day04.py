@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+from collections.abc import Awaitable, Callable
 from typing import Any
 
 from companion.voice.runtime import DeviceChannel, SpeechConfig, SpeechRuntime
@@ -54,7 +55,9 @@ def build_channel() -> DeviceChannel:
     )
 
 
-def build_runtime(on_playback=None) -> SpeechRuntime:
+def build_runtime(
+    on_playback: Callable[[dict[str, Any]], Awaitable[None]] | None = None,
+) -> SpeechRuntime:
     return SpeechRuntime(
         SpeechConfig(signaling_url="ws://127.0.0.1:1", internal_token="test"),
         on_playback=on_playback,
