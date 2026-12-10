@@ -32,7 +32,11 @@ const state = {
     lastRoute: null,
     needClarify: false,
     // 语音链路：socket=RTC 音频通道, signaling=WS 信令, 状态由 banner 呈现
-    voice: { signaling: null, pc: null, sessionId: null, connected: false, listening: false },
+    // partialText 按 turn_id 累积；pendingFinal/finalTimer 用于合并被 VAD 切开的慢说句子
+    voice: {
+        signaling: null, pc: null, sessionId: null, connected: false, listening: false,
+        turnId: null, partialText: '', pendingFinal: '', finalTimer: null,
+    },
     // 播放进度：session_id / position_seconds / sequence 由 playback 授权返回
     playback: { mediaId: null, sessionId: null, sequence: 0, position: 0, timer: null },
 };
@@ -135,21 +139,73 @@ async function boot() {
 // ✅ 已接入：RTC offer/ice/close 协商音频通道；失败自动降级为文字输入
 // 🔧 未接：audio/upload（后端 503），录音上行走 RTC 不走 HTTP 上传
 
-/** WS 收到 transcript：partial 更新提示，final 自动送入对话 */
+// 慢说合并窗口：FunASR 的 VAD 会把一句按停顿切成多个 final，这里短暂聚合再提交
+const VOICE_FINAL_MERGE_MS = 700;
+
+/** 按 turn_id 累积 partial；FunASR 可能返回整句前缀，也可能只返回增量字符 */
+function appendVoicePartial(turnId, text) {
+    if (!turnId || turnId !== state.voice.turnId) {
+        state.voice.turnId = turnId || null;
+        state.voice.partialText = '';
+    }
+    if (!text) return state.voice.partialText;
+    const current = state.voice.partialText;
+    // 前缀判定：text 是完整前缀就替换，否则按增量追加，避免重复或丢字
+    state.voice.partialText = text.startsWith(current) ? text : current + text;
+    return state.voice.partialText;
+}
+
+/** 提交已聚合的 final；幂等，重复调用不会重复送对话 */
+function flushVoiceFinal() {
+    if (state.voice.finalTimer) {
+        clearTimeout(state.voice.finalTimer);
+        state.voice.finalTimer = null;
+    }
+    const text = state.voice.pendingFinal.trim();
+    state.voice.pendingFinal = '';
+    state.voice.partialText = '';
+    if (!text) return;
+    setSpeechBanner('', '');
+    $('speech-banner').hidden = true;
+    handleUserInput(text);
+}
+
+/** final 先入队；700 ms 内还有 final 就合并，避免慢说被切成多句 */
+function queueVoiceFinal(turnId, text) {
+    const clean = String(text || '').trim();
+    if (!clean) return;
+    // 新 turn 的 final 到来时，先把上一句排队内容提交，避免跨句拼接
+    if (state.voice.pendingFinal && turnId && state.voice.turnId && turnId !== state.voice.turnId) {
+        flushVoiceFinal();
+    }
+    const prev = state.voice.pendingFinal;
+    state.voice.pendingFinal = prev ? `${prev}，${clean}` : clean;
+    state.voice.turnId = turnId || state.voice.turnId;
+    state.voice.partialText = '';
+    if (state.voice.finalTimer) clearTimeout(state.voice.finalTimer);
+    state.voice.finalTimer = setTimeout(flushVoiceFinal, VOICE_FINAL_MERGE_MS);
+    setSpeechBanner('正在整理这句话…', 'active');
+}
+
+/** WS 收到 transcript：partial 累积展示，final 合并后再送入对话 */
 function handleTranscript(payload) {
     if (!payload || !payload.kind) return;
     const kind = payload.kind;
     const text = String(payload.text || '').trim();
+    const turnId = payload.turn_id || null;
     // final 才写业务；partial 只更新状态
     if (kind === 'partial') {
-        setSpeechBanner(text ? `正在听：${text}` : '正在听您说话…', 'active');
+        // 上一句已进入合并窗口，又来了新 turn 的 partial：先把上一句提交
+        if (state.voice.pendingFinal && turnId && turnId !== state.voice.turnId) {
+            flushVoiceFinal();
+        }
+        const buffered = appendVoicePartial(turnId, text);
+        setSpeechBanner(buffered ? `正在听：${buffered}` : '正在听您说话…', 'active');
         setAvatarStatus('聆听中…');
         return;
     }
     if (kind === 'final') {
-        setSpeechBanner('', '');
-        $('speech-banner').hidden = true;
-        if (text) handleUserInput(text);
+        queueVoiceFinal(turnId, text || state.voice.partialText);
     }
 }
 
@@ -175,6 +231,7 @@ function connectSignaling() {
             state.voice.listening = false;
             $('btn-talk')?.classList.remove('voice-on');
             setTalkLabel('点我说话');
+            flushVoiceFinal();
         };
     } catch (err) {
         console.warn('[voice] WS 连接失败:', err.message);
@@ -230,6 +287,8 @@ async function startVoice() {
 
 /** 结束通话：关 RTC、停麦克风，不影响 WS 信令长连接 */
 async function stopVoice() {
+    // 结束说话前先提交已聚合的 final，避免最后一句丢失
+    flushVoiceFinal();
     if (state.voice.pc) {
         state.voice.pc.getSenders().forEach(s => s.track?.stop());
         state.voice.pc.close();
