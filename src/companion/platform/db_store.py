@@ -399,6 +399,13 @@ class SqlPlatformRepository:
             binding = await session.get(DeviceBinding, device_id)
             if binding is None:
                 return []
+            # ★ 住客列表优先：双人间只有一块平板、床位未绑个人时，候选只能来自 rooms.occupant_ids
+            candidates: list[str] = []
+            room = await session.get(Room, binding.room_id)
+            if room is not None:
+                for occupant_id in room.occupant_ids or []:
+                    if occupant_id and occupant_id not in candidates:
+                        candidates.append(occupant_id)
             rows = (
                 await session.execute(
                     select(DeviceBinding.elder_id).where(
@@ -407,7 +414,6 @@ class SqlPlatformRepository:
                     )
                 )
             ).scalars()
-            candidates: list[str] = []
             for elder_id in rows:
                 if elder_id is not None and elder_id not in candidates:
                     candidates.append(elder_id)
