@@ -395,8 +395,8 @@
 
 ### 13.1 dev 当前基线
 
-- 迁移链 head：`0008_care_persistence`（`alembic heads` 单头；分支 `feat/care-0008-migration` 待推）
-- revision 链：`0001_initial → 0002_add_room_no → 0003_platform_contract → 0004_platform_legacy_relax → 0005_voiceprint_embedding_optional → 0006_services_ledger_tables → 0007_platform_room_status → 0008_care_persistence`
+- 迁移链 head：`0009_care_idem_partial_unique`（`alembic heads` 单头；0008 已随 #67 合入 dev，0009 为成员三复核后的修订）
+- revision 链：`0001_initial → 0002_add_room_no → 0003_platform_contract → 0004_platform_legacy_relax → 0005_voiceprint_embedding_optional → 0006_services_ledger_tables → 0007_platform_room_status → 0008_care_persistence → 0009_care_idem_partial_unique`
 - ORM 表：`27 张`（`domain/models.py`），含成员 5 提案的 `preferences / daily_reports / simulated_notifications`（`0006` 建），成员 1 补的 `rooms.status`（`0007` 补），以及 `0008` 落库的 5 张 Care 表（`reminder_instances / reminder_call_attempts / care_call_outbox / medication_plan_changes / care_idempotency_receipts`）和旧表新列
 - CI：`.github/workflows/ci.yml` 4 job（lint / typecheck / test / migrations），PR 合入前必须全绿
 
@@ -428,7 +428,8 @@
 | **迁移回滚演练（Day09）** | 已做 `0006↔0007` 回退升级取证；`0004` 四列 NULL 计数非零不可真降 | 列入 Day09 演练清单；记录现状即可，不回改已应用的迁移 |
 | **coverage 门禁升到 70%（Day10）** | ✅ **已抬**（`56c228d`）：`ci.yml:105` 由 `--cov-fail-under=50` 改为 `70`；实测 **294 passed / 33 skipped、覆盖率 88.63%**，门禁命令验证通过 | 只剩 Day10 取证留痕，阈值已提前落地 |
 | **`rtc_close` 撤销联动**（Day04） | 进程内已接（`close_device` 关本进程 channel），失败重试**已实现**（Day05，指数退避上限 3 次）；跨进程失效**仍未实现** | 与成员 4 联调验证跨进程/重启后旧会话失效（T3②） |
-| **Care 持久化 `0008`**（Day04/Day07 交接） | ✅ **已落地**（分支 `feat/care-0008-migration`，PR #67）：从 `0007` 追加 `0008_care_persistence`，5 张 Care 表 + 旧表新列 + ORM 同口径；离线 DDL / ruff / mypy / 全量测试全绿 | 本机无 PostgreSQL/Docker，真库用例 skip；成员三接仓储后跑 E07/E25 真库验收取证；与 HTTPS/E13 重试（PR #66 已合入）分开合入 |
+| **Care 持久化 `0008`**（Day04/Day07 交接） | ✅ **已合入 dev**（PR #67 / `a1d57e1`）：从 `0007` 追加 `0008_care_persistence`，5 张 Care 表 + 旧表新列 + ORM 同口径；离线 DDL / ruff / mypy / 全量测试全绿 | 本机无 PostgreSQL/Docker，真库用例 skip；成员三接仓储后跑 E07/E25 真库验收取证 |
+| **`0009` 幂等部分索引修订**（成员三复核） | ✅ **已实现**：0008 就地修 `ck_work_orders_kind` 为 `NOT VALID`（野值库可升级）；新增 `0009_care_idem_partial_unique` 把两条唯一键改为按 `target_id` 空否切分的部分唯一索引 | 审批按 `change_id` 去重口径不变；成员三补"跨申请复用同一 key"回归用例 + E07/E25 真库取证 |
 
 #### 13.3.1 `0008` 两处口径（成员一确认，回成员三）
 
@@ -440,7 +441,9 @@
 | `elder_id` 非空 | **保持 NOT NULL**：旧工单均有长者；身份未确认 help_request 用可信占位长者 + `source_event_id=turn_id`，不放宽外键，避免无主工单。 |
 | 旧计划 → Care 映射 | `medication_label ← drug_name`、`schedule_times ← schedule->'times'`、`starts_on/ends_on ← start_date/end_date`；旧列全部保留；`dose` 契约未收纳故不映射。 |
 | 存量版本 | **一律初始化为 1**（`server_default='1'` + `CHECK >= 1`），与 E25 `base_plan_version` 从 1 起、夹具 `plan_version=1` 一致。 |
-| 幂等回执 | 平台无通用表，新建 `care_idempotency_receipts`：申请按 `(operation, actor_id, key)`，认领/审批按 `(operation, target_id, actor_id, key)` 两类唯一；审批建议沿用 target 口径（请成员三确认）。 |
+| 幂等回执 | 平台无通用表，新建 `care_idempotency_receipts`：申请按 `(operation, actor_id, key)`，认领/审批按 `(operation, target_id, actor_id, key)` 两类唯一；**审批按 `change_id` 去重口径不变**——成员三已确认，审批回执的 `target_id` 即 `change_id`，走 target 口径。 |
+| 幂等约束形态（0009 修订） | 0008 的两条唯一原本作用于全表，同一 actor 用同一 key 先申请再认领/审批会被 actor_key 误判重复；0009 drop 两条全表约束，改为**部分唯一索引**：`uq_care_idem_actor_key WHERE target_id IS NULL`、`uq_care_idem_target_key WHERE target_id IS NOT NULL`。两类各走各的去重空间，成员三补"跨申请复用同一 key"回归用例。 |
+| 未知 type 库升级（0008 就地修） | 0008 的 `ck_work_orders_kind` 原为立即验证 CHECK，存量含未知 `type` 的库升级会在建约束时失败；改为 **`NOT VALID`**（不校验存量、新写入仍受枚举约束），兑现 0008 docstring "未知旧值仍可读"承诺。**已卡在 0008 的库**：Alembic DDL 事务回滚后仍停在 0007，无需手工修数据，拉新代码重跑 `alembic upgrade head` 即可通过。 |
 
 **各域 Mock / 真实现对照。**
 

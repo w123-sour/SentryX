@@ -662,7 +662,11 @@ class MedicationPlanChange(Base):
 
 
 class CareIdempotencyReceipt(Base):
-    """写操作幂等回执；申请按 actor+key，目标类写按 target+actor+key 去重。"""
+    """写操作幂等回执；申请按 actor+key，目标类写按 target+actor+key 去重。
+
+    两条唯一均为部分索引（0009 修订）：申请回执 target_id 留 NULL 走 actor 口径，
+    认领/审批回执 target_id=change_id 走 target 口径；两类互不挤占去重空间。
+    """
 
     __tablename__ = "care_idempotency_receipts"
 
@@ -678,9 +682,22 @@ class CareIdempotencyReceipt(Base):
     )
 
     __table_args__ = (
-        UniqueConstraint("operation", "actor_id", "idempotency_key", name="uq_care_idem_actor_key"),
-        UniqueConstraint(
-            "operation", "target_id", "actor_id", "idempotency_key", name="uq_care_idem_target_key"
+        Index(
+            "uq_care_idem_actor_key",
+            "operation",
+            "actor_id",
+            "idempotency_key",
+            unique=True,
+            postgresql_where=text("target_id IS NULL"),
+        ),
+        Index(
+            "uq_care_idem_target_key",
+            "operation",
+            "target_id",
+            "actor_id",
+            "idempotency_key",
+            unique=True,
+            postgresql_where=text("target_id IS NOT NULL"),
         ),
     )
 
