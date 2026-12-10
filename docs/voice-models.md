@@ -38,6 +38,13 @@ CAMPPlus 一行只认这一份口径（用户拍板、成员 4 已把 `docs/voic
 
 `ten-vad.int8.onnx` 是未使用残留，不录入正式台账。
 
+**离线分发（GitHub 下载失败时）**：把同名文件手工放到
+`.cache/audio-models/campplus/3dspeaker_speech_campplus_sv_zh-cn_16k-common.onnx`，
+或把 `.env` 的 `VOICEPRINT_MODEL_PATH` 指向已有文件，然后执行
+`uv run python scripts/fetch_speech_models.py --what speaker --check` 校验；
+哈希不符会直接报错退出，不会静默覆盖。找不到权重时 8766 回落 fixed 后端：
+链路能验、不能识人，双人间保持 generic，ASR/TTS 主链路不受影响。
+
 ## 3. 就绪探针音频
 
 | 文件 | 大小 | SHA256 |

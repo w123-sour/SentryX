@@ -59,7 +59,8 @@ function Append-Utf8NoBom([string]$path, [string]$text) {
 
 # 读 .env 里的单值（声纹段用它取 token / 伪名密钥；缺键返回空串）
 function Get-EnvValue([string]$key) {
-    $match = [regex]::Match($envText, "(?m)^\s*$key\s*=\s*(.*)$")
+    # 只用行内空白：\s 会吞掉换行，把空值键下一行的注释当成值（如 VOICEPRINT_MODEL_PATH=）
+    $match = [regex]::Match($envText, "(?m)^[ \t]*$key[ \t]*=[ \t]*([^\r\n]*)$")
     if ($match.Success) { return $match.Groups[1].Value.Trim() }
     return ""
 }
@@ -114,6 +115,17 @@ if ($missingKeys.Count -gt 0) {
     Write-Host "已向 .env 自动补全语音配置 $($missingKeys.Count) 项。" -ForegroundColor Yellow
     # 刚补过键，重读一次，后面取声纹配置才拿得到新值
     $envText = [System.IO.File]::ReadAllText($envPath)
+}
+
+# ── 段0.1 大模型（S2）自检：只提示，不阻断 ──
+# 未配置时 companion 走 UnavailableS2 兜底话术，服务能跑但没有真实回复
+$s2Provider = Get-EnvValue 'S2_PROVIDER'
+$s2Key = Get-EnvValue 'S2_API_KEY'
+$s2Base = Get-EnvValue 'S2_BASE_URL'
+$s2Model = Get-EnvValue 'S2_MODEL'
+if (-not $s2Provider -or -not $s2Key -or -not $s2Base -or -not $s2Model) {
+    Write-Host "提示：未配置大模型（S2_PROVIDER/S2_API_KEY/S2_BASE_URL/S2_MODEL 有空项），复杂对话将返回兜底话术。" -ForegroundColor Yellow
+    Write-Host "      配置方法见 docs/QUICKSTART.md「大模型（System Two）配置」；Key 不要提交。" -ForegroundColor Yellow
 }
 
 # ── 段0.2 声纹配置：8765 用它调 8766，companion 用它派生伪名，二者必须同源 ──
@@ -253,13 +265,16 @@ if ($signalListener) {
     Write-Host "端口 $signalingPort 已有信令服务在监听，复用。" -ForegroundColor Yellow
 } else {
     Write-Host "启动自建语音信令（Python 3.12.8）..." -ForegroundColor Cyan
+    # token 必须与 .env 的 SPEECH_INTERNAL_TOKEN 一致；写死会让改过 token 的成员静默 503
+    $speechToken = Get-EnvValue 'SPEECH_INTERNAL_TOKEN'
+    if (-not $speechToken) { $speechToken = 'dev-token' }
     $signalArgs = @(
         'scripts/voice_signaling_service.py',
         '--host', '127.0.0.1',
         '--port', "$signalingPort",
         '--funasr-url', "wss://127.0.0.1:$funasrPort",
         '--funasr-insecure',
-        '--token', 'dev-token'
+        '--token', $speechToken
     )
     if ($voiceprintToken) {
         # 少了这两个参数，8765 的 _maybe_match 会在入口直接 return，声纹永远不比对
@@ -337,7 +352,17 @@ if (-not $voiceprintToken) {
     }
 }
 if ($voiceprintToken) {
-    Write-Host "声纹服务 READY（$voiceprintPort）。" -ForegroundColor Green
+    # 只按 /health 判定，避免进程起歪了还打印 READY
+    try {
+        $finalHealth = Invoke-RestMethod -Uri "http://127.0.0.1:$voiceprintPort/health" -TimeoutSec 2
+        if ($finalHealth.status -eq 'ok') {
+            Write-Host "声纹服务 READY（$voiceprintPort）。" -ForegroundColor Green
+        } else {
+            Write-Host "声纹服务未就绪（$voiceprintPort），双人间保持 generic。" -ForegroundColor Yellow
+        }
+    } catch {
+        Write-Host "声纹服务未就绪（$voiceprintPort），双人间保持 generic。" -ForegroundColor Yellow
+    }
 }
 
 # ── 段③ 平板静态资源：dist 缺失或源码更新时自动重建 ──

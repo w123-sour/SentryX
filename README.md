@@ -10,14 +10,13 @@ Python 包为 `companion`，开发分支为 `dev`。这是 PRD v1.6 和《五人
 
 ## 运行
 
-需要 Python 3.12（`>=3.12.8,<3.13`）、uv。Windows 上从仓库根目录执行：
+需要 Python 3.12（`>=3.12.8,<3.13`）、uv、Docker Desktop。Windows 上从仓库根目录执行：
 
 ```powershell
-uv sync --extra dev --locked
-uv run uvicorn companion.main:app --reload --host 127.0.0.1
+.\scripts\dev.ps1
 ```
 
-`GET /healthz` 验证进程启动；`/docs`、`/openapi.json` 展示现行 HTTP 合同。需要本地 PostgreSQL + pgvector、Redis 和基础迁移时，先启动 Docker Desktop，再运行 `.\scripts/dev.ps1`。`uv sync --extra dev --extra audio --locked` 用于语音开发者，已有 `scripts/bench_audio.py` 是组件基准，用于复测配置，不是实际端到端验收。
+`GET /healthz` 验证进程启动；`/docs`、`/openapi.json` 展示现行 HTTP 合同。一键启动用 `.\scripts/dev.ps1`。脚本会依次自检并补齐 `.env`（含语音变量）、Python 依赖、平板 `dist`、数据库迁移与种子，最后启动 FastAPI；不要只用 `uv run uvicorn companion.main:app`，不生成 `.env` 时 voice 域不会挂载（`/rtc/*` 全部 503），缺少 `frontend/pad/dist` 时 `/pad` 也会 404。`uv sync --extra dev --extra audio --locked` 用于语音开发者，已有 `scripts/bench_audio.py` 是组件基准，用于复测配置，不是实际端到端验收。
 
 ## 并行开发入口
 
