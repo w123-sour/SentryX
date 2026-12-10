@@ -59,6 +59,17 @@ class Settings(BaseSettings):
     speech_request_timeout_ms: int = Field(default=8000, ge=1)
     # /ws/signaling 允许的 Origin（逗号分隔）；默认含本地 http/https 回环源，反代按实际追加
     signaling_origins: str = "http://127.0.0.1:8000,https://127.0.0.1:8000"
+    # 声纹（U4）：8766 独立进程，宿主运行、不进 docker-compose
+    # 空 VOICEPRINT_INTERNAL_TOKEN = 声纹关闭（不下发候选、不派生伪名），与语音开关互不牵连
+    # 该 token 必须独立，不回落 SPEECH_INTERNAL_TOKEN：语音服务无权调声纹服务
+    voiceprint_base_url: str = "http://127.0.0.1:8766"
+    voiceprint_internal_token: str = ""
+    # CAMPPlus ONNX 路径；留空或文件不存在时 8766 回落 fixed 后端（只验链路与阈值）
+    voiceprint_model_path: str = ""
+    # 伪名密钥：vpr_ = HMAC-SHA256(secret, elder_id)[:24]；空=声纹候选关闭。轮换会使全部向量失联
+    voiceprint_ref_secret: str = ""
+    # 语音证据 JSONL 目录（只有 device_id/turn_id/trace_id 与文本长度，不含身份与原文）
+    speech_evidence_dir: str = "var/evidence"
     # companion 自身 HTTPS：两字段都非空时 run() 以 TLS 启动（secure cookie 才生效）
     # 留空 = HTTP 明文开发兼容；只填一个也按 HTTP 处理，避免半配置启动失败
     tls_certfile: str = ""
