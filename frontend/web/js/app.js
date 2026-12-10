@@ -31,7 +31,7 @@ const http = {
     get:   (p, q) => api(p + (q ? '?' + new URLSearchParams(q).toString() : '')),
     post:  (p, b) => api(p, { method: 'POST', body: JSON.stringify(b) }),
     patch: (p, b) => api(p, { method: 'PATCH', body: JSON.stringify(b) }),
-    del:   (p)    => api(p, { method: 'DELETE' }),
+    del:   (p, b) => api(p, { method: 'DELETE', body: b ? JSON.stringify(b) : undefined }),
 };
 
 // ===================== Mock 数据 =====================
@@ -127,6 +127,7 @@ const ROUTES = {
     'operator/personas': [['operator'],  renderOperatorPersonas, '人设'],
     'operator/access':   [['operator'],  renderOperatorAccess,   '权限绑定'],
     'operator/media':    [['operator'],  renderOperatorMedia,    '媒体资源'],
+    'operator/voiceprints':[['operator','staff'], renderOperatorVoiceprints, '声纹管理'],
     // 家属
     'family/report': [['family'],            renderFamilyReport,    '每日日报'],
 };
@@ -181,6 +182,9 @@ function renderShell(pageTitle, currentHash, contentFn) {
                 { t:'用药计划', h:'nurse/meds', i:'💊' },
                 { t:'健康异常', h:'nurse/health', i:'❤️' },
             ]},
+            { g:'配置', items:[
+                { t:'声纹管理', h:'operator/voiceprints', i:'🎤' },
+            ]},
             { g:'设置', items:[
                 { t:'我的', h:'nurse/profile', i:'👤' },
             ]},
@@ -203,6 +207,7 @@ function renderShell(pageTitle, currentHash, contentFn) {
             { g:'配置', items:[
                 { t:'权限绑定', h:'operator/access', i:'🔐' },
                 { t:'媒体资源', h:'operator/media', i:'🎬' },
+                { t:'声纹管理', h:'operator/voiceprints', i:'🎤' },
             ]},
         ],
         family: [
@@ -1230,6 +1235,284 @@ function fmtTime(v) {
     if (diff < 60) return diff + ' 分钟前';
     if (diff < 1440) return Math.floor(diff / 60) + ' 小时前';
     return d.toLocaleDateString();
+}
+
+// ===================== 声纹管理 =====================
+// ✅ 已接入：POST /api/v1/voiceprints（roles=operator+staff）
+// 🔧 录音链路：MediaRecorder 录 44.1kHz → decodeAudioData → 降采样 16kHz → Int16 PCM → base64
+
+let _voiceprintRecorder = null;   // MediaRecorder 实例
+let _voiceprintChunks = [];       // 录音片段
+let _voiceprintTimer = null;      // 录音计时
+let _voiceprintStartMs = 0;
+
+/** 从 AudioBuffer 降采样到目标采样率并提取单声道 Int16 PCM */
+function _audioBufferTo16kPcm(buffer, targetSampleRate = 16000) {
+    if (buffer.sampleRate === targetSampleRate) {
+        // 已经是目标采样率，直接取单声道
+        const float = buffer.getChannelData(0);
+        return _floatToInt16(float);
+    }
+    // OfflineAudioContext 重采样
+    const ctx = new OfflineAudioContext(1, Math.ceil(buffer.length * targetSampleRate / buffer.sampleRate), targetSampleRate);
+    const src = ctx.createBufferSource();
+    src.buffer = buffer;
+    src.connect(ctx.destination);
+    src.start(0);
+    const resampled = ctx.startRenderingSync ? ctx.startRenderingSync() : null;
+    if (!resampled) {
+        // 降级：手动线性插值
+        return _resampleLinear(buffer.getChannelData(0), buffer.sampleRate, targetSampleRate);
+    }
+    return _floatToInt16(resampled.getChannelData(0));
+}
+
+/** 手动线性插值降采样（OfflineAudioContext.startRenderingSync 在部分浏览器不可用） */
+function _resampleLinear(float32, srcRate, dstRate) {
+    const ratio = srcRate / dstRate;
+    const newLen = Math.floor(float32.length / ratio);
+    const out = new Float32Array(newLen);
+    for (let i = 0; i < newLen; i++) {
+        const s = i * ratio;
+        const i0 = Math.floor(s);
+        const i1 = Math.min(i0 + 1, float32.length - 1);
+        const t = s - i0;
+        out[i] = float32[i0] * (1 - t) + float32[i1] * t;
+    }
+    return _floatToInt16(out);
+}
+
+/** Float32 [-1,1] → Int16 PCM */
+function _floatToInt16(float32) {
+    const len = float32.length;
+    const pcm = new Int16Array(len);
+    for (let i = 0; i < len; i++) {
+        const v = Math.max(-1, Math.min(1, float32[i]));
+        pcm[i] = v < 0 ? v * 0x8000 : v * 0x7fff;
+    }
+    return pcm;
+}
+
+/** Int16 PCM → base64 字符串（后端要求） */
+function _int16ToBase64(int16) {
+    const bytes = new Uint8Array(int16.buffer);
+    let binary = '';
+    const chunk = 0x8000; // 32K 一次避免 call stack 爆
+    for (let i = 0; i < bytes.length; i += chunk) {
+        binary += String.fromCharCode.apply(null, bytes.subarray(i, Math.min(i + chunk, bytes.length)));
+    }
+    return btoa(binary);
+}
+
+/** MediaRecorder Blob → AudioBuffer */
+async function _blobToAudioBuffer(blob) {
+    const arrayBuffer = await blob.arrayBuffer();
+    const ctx = new AudioContext();
+    const buffer = await ctx.decodeAudioData(arrayBuffer.slice(0));
+    ctx.close();
+    return buffer;
+}
+
+/** ★ 录音主入口：返回 { pcm_b64, sample_ms, bytes } 供 POST body */
+async function record16kPcm(maxMs = 30000) {
+    if (!navigator.mediaDevices?.getUserMedia) {
+        throw new Error('当前浏览器不支持麦克风录音');
+    }
+    const stream = await navigator.mediaDevices.getUserMedia({ audio: { channelCount: 1, echoCancellation: true, noiseSuppression: true } });
+    try {
+        const mr = new MediaRecorder(stream, { mimeType: _pickMime() });
+        const chunks = [];
+        mr.ondataavailable = e => { if (e.data.size) chunks.push(e.data); };
+        const done = new Promise(resolve => { mr.onstop = resolve; });
+        mr.start(200);
+        // 自动停止超时保护
+        const timer = setTimeout(() => { if (mr.state !== 'inactive') mr.stop(); }, maxMs);
+        await done;
+        clearTimeout(timer);
+        const blob = new Blob(chunks, { type: mr.mimeType });
+        const audioBuf = await _blobToAudioBuffer(blob);
+        const pcm = _audioBufferTo16kPcm(audioBuf, 16000);
+        const pcmB64 = _int16ToBase64(pcm);
+        return { pcm_b64: pcmB64, sample_ms: Math.round(pcm.length / 16), bytes: pcm.length * 2 };
+    } finally {
+        stream.getTracks().forEach(t => t.stop());
+    }
+}
+
+function _pickMime() {
+    const list = ['audio/webm;codecs=opus', 'audio/webm', 'audio/ogg;codecs=opus', 'audio/wav'];
+    for (const m of list) {
+        if (MediaRecorder.isTypeSupported?.(m)) return m;
+    }
+    return '';
+}
+
+// ---- 声纹管理页面 ----
+
+function renderOperatorVoiceprints() {
+    const pc = document.getElementById('page-content');
+    pc.innerHTML = `
+<div class="card">
+    <div class="card-header"><div class="card-title">声纹注册 / 撤销</div>
+        <p style="margin-top:6px;color:var(--text-muted);font-size:12px;">
+            后端契约：POST /api/v1/voiceprints（roles=operator,staff）。
+            音频要求 16kHz / 16bit / mono PCM，前端自动处理采样率转换。
+            同一长者重注册会自动撤销旧声纹（revoked_previous=true）。
+        </p>
+    </div>
+
+    <!-- 注册表单 -->
+    <div class="form-row" style="margin-bottom:16px;">
+        <div class="form-group" style="flex:1;">
+            <label class="form-label">长者 *</label>
+            <select class="form-input select" id="vp-elder"><option value="">加载中...</option></select>
+        </div>
+        <div class="form-group" style="flex:1;">
+            <label class="form-label">同意方式 *</label>
+            <select class="form-input select" id="vp-method">
+                <option value="voice">现场口头同意 (voice)</option>
+                <option value="staff_token">工牌在场 (staff_token)</option>
+            </select>
+        </div>
+    </div>
+    <div class="form-group" style="margin-bottom:16px;">
+        <label class="form-label">备注（工单号 / 特殊说明，可选 ≤ 200 字）</label>
+        <input class="form-input" id="vp-note" placeholder="如 工单 WO-2026-1210-001">
+    </div>
+
+    <!-- 录音区 -->
+    <div class="card" style="margin-bottom:16px;">
+        <div class="card-header"><div class="card-title" style="font-size:14px;">🎙️ 录音（建议 3–5 秒，说"你好小伴"即可）</div></div>
+        <div style="display:flex;align-items:center;gap:16px;padding:16px 0;">
+            <button class="btn" id="vp-rec" style="min-width:160px;">开始录音</button>
+            <div id="vp-rec-info" style="color:var(--text-muted);font-size:13px;">尚未录音</div>
+        </div>
+        <div id="vp-rec-err" class="error-msg" style="display:none;"></div>
+    </div>
+
+    <!-- 提交 -->
+    <div style="display:flex;gap:8px;align-items:center;">
+        <button class="btn btn-primary" id="vp-submit">注册声纹</button>
+        <button class="btn btn-outline" id="vp-revoke">撤销该长者声纹</button>
+        <span id="vp-submit-err" class="error-msg" style="flex:1;text-align:right;"></span>
+    </div>
+
+    <!-- 结果展示 -->
+    <div id="vp-result" style="margin-top:16px;"></div>
+</div>`;
+
+    // 状态
+    let _recorded = null;   // { pcm_b64, sample_ms, bytes }
+
+    // 加载长者下拉
+    loadEldersForVoiceprint();
+
+    // 录音控制
+    document.getElementById('vp-rec').onclick = async () => {
+        const btn = document.getElementById('vp-rec');
+        const info = document.getElementById('vp-rec-info');
+        const errEl = document.getElementById('vp-rec-err');
+        errEl.style.display = 'none';
+        try {
+            btn.disabled = true; btn.textContent = '正在录音（30s 超时）…';
+            const startedAt = Date.now();
+            _recorded = await record16kPcm(30000);
+            const dur = ((Date.now() - startedAt) / 1000).toFixed(1);
+            const sec = (_recorded.sample_ms / 1000).toFixed(1);
+            const kb = (_recorded.bytes / 1024).toFixed(1);
+            info.textContent = `✅ 录好啦 · 实际时长 ${dur}s · PCM ${sec}s @16kHz · ${kb} KB`;
+            btn.textContent = '重录'; btn.disabled = false;
+        } catch (e) {
+            console.error('[voiceprint] 录音失败:', e);
+            errEl.textContent = '录音失败：' + e.message;
+            errEl.style.display = 'block';
+            btn.textContent = '开始录音'; btn.disabled = false;
+            _recorded = null;
+        }
+    };
+
+    // 提交注册
+    document.getElementById('vp-submit').onclick = async () => {
+        const elderId = document.getElementById('vp-elder').value;
+        const method = document.getElementById('vp-method').value;
+        const note = document.getElementById('vp-note').value.trim();
+        const errEl = document.getElementById('vp-submit-err');
+        const resEl = document.getElementById('vp-result');
+        errEl.textContent = ''; resEl.innerHTML = '';
+        if (!elderId) { errEl.textContent = '请选择长者'; return; }
+        if (!_recorded) { errEl.textContent = '请先录音'; return; }
+
+        const body = {
+            elder_id: elderId,
+            pcm_b64: _recorded.pcm_b64,
+            sample_ms: _recorded.sample_ms,
+            consent: { method, note: note || null },
+        };
+        try {
+            const out = await http.post('/api/v1/voiceprints', body);
+            resEl.innerHTML = `
+<div class="stat-card" style="margin-top:12px;">
+    <div class="stat-label">✅ 注册成功</div>
+    <div style="margin-top:8px;font-size:13px;line-height:1.8;">
+        <div><strong>长者：</strong>${out.elder_id}</div>
+        <div><strong>声纹伪名：</strong><code>${out.voiceprint_ref}</code></div>
+        <div><strong>是否撤销旧声纹：</strong>${out.revoked_previous ? '是（旧行已 revoked_at）' : '否（首次注册）'}</div>
+        <div><strong>模型版本：</strong>${out.model_version}</div>
+        <div><strong>同意记录 ID：</strong><code>${out.consent_id}</code></div>
+        <div><strong>创建时间：</strong>${out.created_at}</div>
+    </div>
+</div>`;
+            _recorded = null;
+            document.getElementById('vp-rec').textContent = '开始录音';
+            document.getElementById('vp-rec-info').textContent = '尚未录音';
+        } catch (e) {
+            errEl.textContent = e.message;
+        }
+    };
+
+    // 撤销
+    document.getElementById('vp-revoke').onclick = async () => {
+        const elderId = document.getElementById('vp-elder').value;
+        const method = document.getElementById('vp-method').value;
+        const note = document.getElementById('vp-note').value.trim();
+        const errEl = document.getElementById('vp-submit-err');
+        const resEl = document.getElementById('vp-result');
+        errEl.textContent = ''; resEl.innerHTML = '';
+        if (!elderId) { errEl.textContent = '请选择长者'; return; }
+        const confirmTxt = confirm(`确认撤销 ${elderId} 的声纹？\n撤销后立即失效，向量异步擦除。`);
+        if (!confirmTxt) return;
+        try {
+            const out = await http.del(`/api/v1/voiceprints/${elderId}`, { consent: { method, note: note || null } });
+            resEl.innerHTML = `
+<div class="stat-card" style="margin-top:12px;">
+    <div class="stat-label">✅ 撤销成功</div>
+    <div style="margin-top:8px;font-size:13px;line-height:1.8;">
+        <div><strong>撤销时间：</strong>${out.revoked_at}</div>
+        <div><strong>向量擦除：</strong>${out.vector_deleted ? '已擦除 ✅' : '待巡检补删 ⚠️'}</div>
+    </div>
+</div>`;
+        } catch (e) {
+            errEl.textContent = e.message;
+        }
+    };
+}
+
+async function loadEldersForVoiceprint() {
+    const sel = document.getElementById('vp-elder');
+    if (!sel) return;
+    try {
+        const page = await http.get('/api/v1/elders');
+        const elders = page.items || page || MOCK.elders;
+        sel.innerHTML = elders.map(e =>
+            `<option value="${e.elder_id}">${e.display_name || e.elder_id} (${e.elder_id})</option>`
+        ).join('');
+        if (!sel.innerHTML) sel.innerHTML = '<option value="">暂无可注册长者</option>';
+    } catch (e) {
+        console.warn('[voiceprint] load elders failed:', e.message);
+        sel.innerHTML = MOCK.elders.map(e =>
+            `<option value="${e.elder_id}">${e.display_name || e.elder_id} (离线)</option>`
+        ).join('');
+    }
 }
 
 // ===================== 启动 =====================
