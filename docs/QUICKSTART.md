@@ -122,12 +122,53 @@ uv run python scripts/seed_teaching.py
 
 ---
 
+## 大模型（System Two）配置
+
+不配也能启动，但复杂对话会走兜底话术「我在听，您慢慢说。」——这是 `UnavailableS2` 的 fail-closed 行为，不是故障。要用真实大模型回复，在 `.env` 里补四项后重启 companion：
+
+```dotenv
+S2_PROVIDER=qwen
+S2_API_KEY=<你自己的 DashScope Key，不要提交>
+S2_BASE_URL=https://dashscope.aliyuncs.com/compatible-mode/v1
+S2_MODEL=qwen-plus
+S2_TIMEOUT_MS=1500
+```
+
+四项任一为空都会保持兜底；`S2_BASE_URL` 只写到 `/compatible-mode/v1`，代码会自动补 `/chat/completions`。`get_settings()` 有缓存，改完必须重启进程。
+
+---
+
+## 平板（局域网）接入
+
+本机 127.0.0.1 演示可以跳过这一节。用 10 寸平板时必须走 HTTPS：非安全上下文拿不到麦克风权限，且 `/ws/signaling` 会因 Origin 不匹配返回 403。
+
+1. 生成开发证书（含本机局域网 IP SAN）：
+
+```powershell
+uv run python scripts/make_dev_cert.py
+# 需要指定地址时：uv run python scripts/make_dev_cert.py --ip 10.55.50.146
+```
+
+2. 在 `.env` 里启用 TLS 并放行平板访问地址：
+
+```dotenv
+TLS_CERTFILE=deploy/dev-tls/cert.pem
+TLS_KEYFILE=deploy/dev-tls/key.pem
+SIGNALING_ORIGINS=http://127.0.0.1:8000,https://127.0.0.1:8000,https://<平板访问IP>:8000
+```
+
+3. 把 `deploy/dev-tls/ca.pem` 传到平板，安装为受信任根证书，然后访问 `https://<平板访问IP>:8000/pad/`。
+
+注意：重新运行 `make_dev_cert.py` 会换一张 CA，已装过 `ca.pem` 的平板需要重装；改 `.env` 后必须重启 companion。
+
+---
+
 ## 常见坑
 
 | 坑 | 原因 | 解决 |
 | --- | --- | --- |
 | `error while attempting to bind on address ('127.0.0.1', 8000)` | 8000 被旧进程占 | `netstat -ano \| findstr :8000` 找 PID → `taskkill /PID <pid> /F` |
-| FunASR 不健康 | 首次拉镜像慢（~2GB） | 等 2–3 分钟；`docker logs funasr` 看有没有报错 |
+| FunASR 不健康 | 首次拉镜像慢（~8GB） | 等几分钟；`docker logs funasr` 看有没有报错 |
 | 信令 8765 端口已有 listener | 上次 dev.ps1 没关 | dev.ps1 自动复用（黄色提示），不用管 |
 | `/ws/signaling` 返回 403 | `Origin` 没匹配 | `.env` 里 `SIGNALING_ORIGINS` 默认 `http://127.0.0.1:8000`；只有 companion 跑在其他端口时才改 |
 | PowerShell 拦 `dev.ps1` | 执行策略 | 见第 3 步的临时绕过 |
