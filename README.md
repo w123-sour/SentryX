@@ -80,6 +80,8 @@ docker load -i sentryx-funasr-routeA.tar
 - fixed 后端在两段上分别表现为「同字节 1.0」与「opus 化后必然 miss（判 EXPECTED-MISS，不算失败）」；
 - 只想验接口、不连 8765 时加 `--skip-chain`。
 - CAMPPlus 权重放 `var/models/3dspeaker_speech_campplus_sv_zh-cn_16k-common.onnx`（不入库），`dev.ps1`/`dev.sh` 自动发现并传 `--model`；找不到就回落 fixed 并明确提示「只验链路、不能识人」。
+- **clone 后无需手工拷模型**：权重不入 Git，靠台账 + 固定地址复现。`scripts/dev.ps1` 段0.6 发现缺权重会自动调 `scripts/fetch_voice_models.py`，按 `docs/voice-models.md` 的字节数与 SHA256 下载并校验；也可单跑 `uv run python scripts/fetch_voice_models.py`（`--check` 只校验、`--force` 覆盖重下）。校验不符时脚本退出码 2 并打印两组合哈希，只警告不阻断，但那份文件不能当「已复核」证据。
+- `dev.ps1` 的依赖同步已含 `--extra audio`：不加这个 extra 每次 sync 都会卸掉 sherpa-onnx，8766 会静默回落 fixed。
 
 **信令上游 8765 为 repo 自建服务**：`scripts/voice_signaling_service.py`（成员 4，Python 3.12.8，aiortc；媒体直连本机 FunASR 10096，课堂 asr 进程仅作参考、不纳入启动链路）。默认 `ws://127.0.0.1:8765`（加 `--certfile/--keyfile` 可启 wss；`--token` 建议与 `SPEECH_INTERNAL_TOKEN` 一致）；companion `SPEECH_SIGNALING_URL` 须与协议一致（默认 ws 时设 `ws://127.0.0.1:8765/ws`）。登记：执行人 成员 1（部署拉起）／时间 2026-12-09；`scripts/verify_voice_signaling_service.py` 实测 PASS（真实 WebRTC 音频→转写）。
 

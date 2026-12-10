@@ -136,10 +136,10 @@ if (-not $voiceprintModel -and (Test-Path 'var/models')) {
 }
 if ($voiceprintModel) { $env:VOICEPRINT_MODEL_PATH = $voiceprintModel }
 
-# ── 段0.5 Python 依赖自检：缺 dev/tts 依赖自动补齐 ──
+# ── 段0.5 Python 依赖自检：缺 dev/tts/audio 依赖自动补齐 ──
 if ($exe -eq 'uv') {
-    Write-Host "同步 Python 依赖（--extra dev --extra tts）..." -ForegroundColor Cyan
-    & uv sync --extra dev --extra tts
+    Write-Host "同步 Python 依赖（--extra dev --extra tts --extra audio）..." -ForegroundColor Cyan
+    & uv sync --extra dev --extra tts --extra audio
     if ($LASTEXITCODE -ne 0) {
         Write-Host "错误：uv sync 失败，检查网络、uv.lock 或代理设置。" -ForegroundColor Red
         exit 1
@@ -150,6 +150,28 @@ if ($LASTEXITCODE -ne 0) {
     Write-Host "提示：未安装 edge-tts，8765 无法云端合成，平板会回退浏览器本地合成。" -ForegroundColor Yellow
     Write-Host "      修复：uv sync --extra dev --extra tts" -ForegroundColor Yellow
 }
+& $exe @pyArgs -c "import sherpa_onnx" 2>&1 | Out-Null
+if ($LASTEXITCODE -ne 0) {
+    Write-Host "提示：未安装 sherpa-onnx，8766 只能跑 fixed 后端（不能识人）。" -ForegroundColor Yellow
+    Write-Host "      修复：uv sync --extra dev --extra audio" -ForegroundColor Yellow
+}
+
+# ── 段0.6 CAMPPlus 权重：缺就按台账下载（docs/voice-models.md，不入 Git） ──
+if (-not $voiceprintModel) {
+    Write-Host "未找到 CAMPPlus 权重，按台账尝试下载到 var\models ..." -ForegroundColor Cyan
+    & $exe @pyArgs scripts/fetch_voice_models.py --only campplus
+    $fetchCode = $LASTEXITCODE
+    if ($fetchCode -eq 0) {
+        Write-Host "权重就绪。" -ForegroundColor Green
+    } elseif ($fetchCode -eq 2) {
+        Write-Host "权重已下但台账不符：不当已复核证据，让模型维护人核对台账。" -ForegroundColor Yellow
+    } else {
+        Write-Host "自动下载失败：手工放一份到 var\models\，声纹会回落 fixed（只验链路）。" -ForegroundColor Yellow
+    }
+    $autoModel = Get-ChildItem -Path 'var/models' -Filter '*campplus*.onnx' -File -ErrorAction SilentlyContinue | Select-Object -First 1
+    if ($autoModel) { $voiceprintModel = $autoModel.FullName }
+}
+if ($voiceprintModel) { $env:VOICEPRINT_MODEL_PATH = $voiceprintModel }
 
 # ── 段① FunASR（10096）：复用现成容器；端口空闲才由 Compose 拉起路线 A 镜像 ──
 $funasrPort = if ($env:FUNASR_PORT) { [int]$env:FUNASR_PORT } else { 10096 }

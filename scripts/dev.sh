@@ -53,14 +53,22 @@ elif curl -fsS "http://127.0.0.1:${VOICEPRINT_PORT}/health" >/dev/null 2>&1; the
   echo "端口 ${VOICEPRINT_PORT} 已有声纹服务在监听，复用。"
 else
   echo "启动声纹服务（${VOICEPRINT_PORT}）..."
-  # CAMPPlus 权重：.env 没写就找 var/models 下的 campplus onnx；找不到回落 fixed（只验链路）
+  # CAMPPlus 权重：.env 没写就找 var/models 下的 campplus onnx；找不到按台账下载一次
   VP_MODEL="${VOICEPRINT_MODEL_PATH:-$(read_env VOICEPRINT_MODEL_PATH)}"
   if [ -z "${VP_MODEL}" ] && [ -d var/models ]; then
+    VP_MODEL="$(ls var/models/*campplus*.onnx 2>/dev/null | head -n 1)"
+  fi
+  if [ -z "${VP_MODEL}" ]; then
+    echo "未找到 CAMPPlus 权重，按台账尝试下载到 var/models ..."
+    ${PY_RUN} scripts/fetch_voice_models.py --only campplus || true
     VP_MODEL="$(ls var/models/*campplus*.onnx 2>/dev/null | head -n 1)"
   fi
   VP_MODEL_FLAG=""
   if [ -n "${VP_MODEL}" ]; then
     echo "声纹后端：CAMPPlus（${VP_MODEL}）"
+    if ! ${PY_RUN} python -c "import sherpa_onnx" >/dev/null 2>&1; then
+      echo "提示：缺 sherpa-onnx，8766 会回落 fixed。修复：uv sync --extra dev --extra audio"
+    fi
     VP_MODEL_FLAG="--model ${VP_MODEL}"
   else
     echo "声纹后端：fixed（未找到 campplus onnx，只验链路、不能识人）"
