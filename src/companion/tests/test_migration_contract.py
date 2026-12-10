@@ -19,7 +19,7 @@ import pytest
 import pytest_asyncio
 from alembic.config import Config
 from alembic.script import ScriptDirectory
-from sqlalchemy import Table, text
+from sqlalchemy import Index, Table, text
 from sqlalchemy.ext.asyncio import AsyncEngine
 
 from companion.config import get_settings
@@ -46,8 +46,8 @@ def script() -> ScriptDirectory:
 
 
 def test_revision_chain_is_single_head(script: ScriptDirectory) -> None:
-    """版本链必须是 0001 → … → 0007 → 0008 单 head。"""
-    assert script.get_heads() == ["0008_care_persistence"]
+    """版本链必须是 0001 → … → 0008 → 0009 单 head。"""
+    assert script.get_heads() == ["0009_care_idem_partial_unique"]
     assert script.get_revision("0002_add_room_no").down_revision == "0001_initial"
     assert script.get_revision("0003_platform_contract").down_revision == "0002_add_room_no"
     rev4 = script.get_revision("0004_platform_legacy_relax")
@@ -60,6 +60,8 @@ def test_revision_chain_is_single_head(script: ScriptDirectory) -> None:
     assert rev7.down_revision == "0006_services_ledger_tables"
     rev8 = script.get_revision("0008_care_persistence")
     assert rev8.down_revision == "0007_platform_room_status"
+    rev9 = script.get_revision("0009_care_idem_partial_unique")
+    assert rev9.down_revision == "0008_care_persistence"
     # ★ alembic 版本列已扩到 64；任何 revision ID 不得超过它，否则真库盖章失败
     assert max(len(rev.revision) for rev in script.walk_revisions()) <= 64
 
@@ -93,8 +95,14 @@ def test_care_persistence_models_match_0008() -> None:
     ):
         assert cast(Table, model.__table__).name == table_name
     idem = cast(Table, CareIdempotencyReceipt.__table__)
-    assert any(c.name == "uq_care_idem_actor_key" for c in idem.constraints)
-    assert any(c.name == "uq_care_idem_target_key" for c in idem.constraints)
+    # ★ 0009 修订：两条唯一键是全表 UniqueConstraint → 按 target_id 空否切分的部分索引，
+    #   申请/认领审批各走各的去重空间；断言落在 indexes 而非 constraints 上。
+    idem_indexes: dict[str, Index] = {str(idx.name): idx for idx in idem.indexes}
+    actor = idem_indexes["uq_care_idem_actor_key"]
+    target = idem_indexes["uq_care_idem_target_key"]
+    assert actor.unique and target.unique
+    assert "target_id IS NULL" in str(actor.dialect_options["postgresql"]["where"])
+    assert "target_id IS NOT NULL" in str(target.dialect_options["postgresql"]["where"])
 
 
 def test_voiceprint_embedding_is_nullable_in_orm() -> None:
@@ -181,6 +189,17 @@ def test_offline_ddl_has_platform_tables_and_constraints() -> None:
     assert "uq_work_orders_source" in sql
     assert "uq_care_idem_actor_key" in sql
     assert "uq_care_idem_target_key" in sql
+    # ★ 0008 就地修 + 0009 修订：kind CHECK 不校验存量（野值库可升级），
+    #   幂等两条唯一键最终形态是按 target_id 空否切分的部分索引
+    assert "ck_work_orders_kind CHECK" in sql and "NOT VALID" in sql
+    assert (
+        "CREATE UNIQUE INDEX uq_care_idem_actor_key ON care_idempotency_receipts "
+        "(operation, actor_id, idempotency_key) WHERE target_id IS NULL" in sql
+    )
+    assert (
+        "CREATE UNIQUE INDEX uq_care_idem_target_key ON care_idempotency_receipts "
+        "(operation, target_id, actor_id, idempotency_key) WHERE target_id IS NOT NULL" in sql
+    )
     assert "ck_medication_plans_version" in sql
     assert "ADD COLUMN version" in sql
 
@@ -374,19 +393,29 @@ async def test_database_care_persistence(db_engine: AsyncEngine) -> None:
             )
         ).scalar_one()
         assert "WHERE" in src_idx and "IS NOT NULL" in src_idx
-        idem = set(
+        # ★ 0009 修订后两条唯一键是部分索引：约束名仍在，但各带 target_id 空否谓词
+        idem_idx: dict[str, str] = dict(
             (
                 await conn.execute(
                     text(
-                        "select conname from pg_constraint where conname in "
+                        "select indexname, indexdef from pg_indexes where indexname in "
                         "('uq_care_idem_actor_key','uq_care_idem_target_key')"
                     )
                 )
-            )
-            .scalars()
-            .all()
+            ).all()
         )
-        assert idem == {"uq_care_idem_actor_key", "uq_care_idem_target_key"}
+        assert set(idem_idx) == {"uq_care_idem_actor_key", "uq_care_idem_target_key"}
+        actor_def = idem_idx["uq_care_idem_actor_key"]
+        target_def = idem_idx["uq_care_idem_target_key"]
+        assert "WHERE" in actor_def and "target_id IS NULL" in actor_def
+        assert "WHERE" in target_def and "target_id IS NOT NULL" in target_def
+        # kind CHECK 以 NOT VALID 创建：validated 列为 false，存量未知 type 库可升级
+        kind_validated = (
+            await conn.execute(
+                text("select convalidated from pg_constraint where conname='ck_work_orders_kind'")
+            )
+        ).scalar_one()
+        assert kind_validated is False
 
 
 async def test_database_version_table_wide(db_engine: AsyncEngine) -> None:

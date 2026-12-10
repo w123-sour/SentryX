@@ -20,7 +20,8 @@ Create Date: 2026-12-10
      待可信回填后再收紧 NOT NULL。
    - kind 不新建列：契约 kind 与旧 type 共用一列，存量 type 值按 Care 取值域翻译
      （missed_medication -> missed_dose、sensitive_alert -> sensitive_event，其余原样），
-     加 CHECK 只约束已识别的枚举值，未知旧值仍可读。
+     加 CHECK 只约束已识别的枚举值，未知旧值仍可读——故 CHECK 以 NOT VALID 方式创建，
+     不校验存量行（有未知 type 的库升级不会被卡住），新写入/更新仍受枚举约束。
    - elder_id 保持 NOT NULL（旧工单均有长者）；身份未确认的 help_request 走
      source_event_id = turn_id、elder_id 暂用占位长者的路径，不放宽外键，避免无主工单；
      真要落无长者工单需成员三在仓储层用可信占位并另行评审，不在本迁移放宽。
@@ -73,10 +74,13 @@ def upgrade() -> None:
         "WHEN 'sensitive_alert' THEN 'sensitive_event' "
         "ELSE type END"
     )
-    op.create_check_constraint(
-        "ck_work_orders_kind",
-        "work_orders",
-        "type IN ('missed_dose','sensitive_event','health_alert','help_request','identity_verify')",
+    # NOT VALID：存量可能有未知旧 type（docstring 承诺"未知旧值仍可读"），
+    # 立即验证会让这类库的 0008 升级卡死；NOT VALID 跳过存量校验，只约束新写入/更新。
+    op.execute(
+        "ALTER TABLE work_orders ADD CONSTRAINT ck_work_orders_kind "
+        "CHECK (type IN "
+        "('missed_dose','sensitive_event','health_alert','help_request','identity_verify')) "
+        "NOT VALID"
     )
     op.create_check_constraint("ck_work_orders_version", "work_orders", "version >= 1")
     # 只对非空来源唯一；NULL 是"来源未知"的历史行，不参与唯一判定
