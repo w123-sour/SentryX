@@ -1,0 +1,394 @@
+# 成员 4 · 下一步实施计划（Day04–Day06）
+
+> 基线：`origin/dev` `46347f0`（#60），本地已提交未推送两条分支：
+> `fix/voice-sentence-assembly`（62b6afd）、`feat/voice-tts-playback`（137ab00）。
+> 本文件只做规划，不含任何远端操作。所有新增代码在实现前需过 `ruff + pytest + mypy`。
+
+---
+
+## 一、现状核对
+
+### 1.1 已完成（dev 可验证）
+
+| 能力 | 证据 |
+| --- | --- |
+| 契约冻结 | `contracts/events.json` 六类事件；`speech.transcript.v1`、`call.*`、`speech.playback.v1` 已签收 |
+| 语音链路（代理模式） | 平板 → companion `/rtc/offer` → 自建 8765 → FunASR 10096；真实链路 `PASS` |
+| 自建信令 | `scripts/voice_signaling_service.py`，内部 token + 设备白名单 + aiortc 重采样 |
+| AC7 断句 | 四类 12/12，证据已随 #57 合入 |
+| 前端 partial 聚合 | #59 合入：按 `turn_id` 累积 + 700 ms final 合并 |
+| 来电事件模型 | `care/call_dispatch.py` 已有 `dispatch_reminder` + `CallOutbox/CallPublisher` 协议（未接运行时） |
+| SpeechPort v1 | 空 token fail-closed；`close_device` 挂在撤销绑定上 |
+
+### 1.2 未完成项总表
+
+| 编号 | 未完成项 | 现状 | 阻塞点 | 优先级 |
+| --- | --- | --- | --- | --- |
+| U1 | 语音侧 partial 整句 + 去重 + 800 ms 合并 | 本地已实现（62b6afd），未合入 dev | 无 | P0（合入） |
+| U2 | TTS 播放骨架 | 本地已实现（137ab00），未合入 dev | 无 | P0（合入） |
+| U3 | 真实 TTS 出声 | 只有浏览器本地合成 | 依赖变更需成员 1 签收；出网文本登记 | P1 |
+| U4 | CAMPPlus 声纹跨进程 | 0 实现 | **模型文件不在仓库/本地** | P1 |
+| U5 | 主动来电投递与平板响铃 | 只有事件构造，无调度、无投递、无 UI | care 调度器归属（成员 2/3） | P2 |
+| U6 | `/api/v1/audio/upload` | 固定 503 | 无明确需求 | P2（建议保持不支持并写清边界） |
+| U7 | 局域网 HTTPS | 计划 v1.1 待审核 | 用户审核 | P2 |
+| U8 | 新人启动体验 | `.env` 缺语音配置时静默降级；`dist` 不自动重建 | 无 | P1（低成本） |
+| U9 | `speech.cancel` 语义 | 骨架只按「播报 turn」取消，ASR turn 未打通 | 无 | P2 |
+
+---
+
+## 二、执行顺序
+
+```
+第 1 步  U1/U2 两分支按序合入（fix/voice-sentence-assembly → feat/voice-tts-playback）
+第 2 步  U8 工程化补齐（改 dev.ps1 + 文档，半天内可完成，收益最高）
+第 3 步  U3 真实 TTS（新增 tts_service + companion 代理 + 前端 priority 播放）
+第 4 步  U4 声纹接口（先接口 + 固定向量，模型到位后替换）
+第 5 步  U5 来电投递（等 care 调度器落地后接）
+第 6 步  U6/U7/U9 收尾与取证
+```
+
+---
+
+## 三、U3 真实 TTS 接入
+
+### 3.1 方法
+
+新增独立进程 `scripts/tts_service.py`（FastAPI + edge-tts，监听 8767），
+companion 只做 HTTP 代理，平板通过 `POST /api/v1/voice/tts` 拿到音频二进制并播放。
+播放完成/打断仍用现有 `speech.playback.v1` 与 `speech.cancel.v1`，**不改契约**。
+
+### 3.2 为什么这样做
+
+1. **不改冻结契约**：契约里没有「请求播报」事件，新增事件要动高风险文件；HTTP 拉音频是纯增量。
+2. **符合语音进程边界**：红线要求 companion 不加载语音模型。Edge-TTS 是云端 API，放在独立 `tts_service` 里，companion 只转发文本。
+3. **可优雅降级**：TTS 服务不可用返回 204，前端沿用当前本地合成，演示不中断。
+4. **避免文本泄露**：出网前在 companion 侧做数字/剂量脱敏（见 3.3），语音服务日志不落原文。
+
+### 3.3 具体实现
+
+**（1）文本脱敏 `src/companion/voice/tts_guard.py`**
+
+```python
+"""TTS 出网前的文本收敛：数字、剂量一律模糊化，避免健康数值外发。"""
+
+from __future__ import annotations
+
+import re
+
+_DIGIT = re.compile(r"\d+(?:\.\d+)?")
+_UNIT = re.compile(r"(?:mg|ml|毫克|毫升|片|粒|袋|度|次)", re.IGNORECASE)
+
+
+def sanitize_for_tts(text: str) -> tuple[str, bool]:
+    """返回（可播报文本, 是否发生脱敏）。苯磺酸氨氯地平片 5mg → 苯磺酸氨氯地平片 若干"""
+    cleaned = _DIGIT.sub("若干", text)
+    masked = cleaned != text
+    # 连续用药单位只保留一个，避免「若干毫克」叠字
+    cleaned = _UNIT.sub(lambda m: m.group(0), cleaned)
+    return cleaned, masked
+```
+
+**（2）TTS 服务 `scripts/tts_service.py`（骨架代码）**
+
+```python
+"""独立 TTS 进程：POST /synthesize {text} → audio/mpeg；按 sha256 缓存。
+
+启动：python scripts/tts_service.py --host 127.0.0.1 --port 8767 --voice zh-CN-XiaoxiaoNeural
+"""
+
+from __future__ import annotations
+
+import hashlib
+import os
+from dataclasses import dataclass
+from pathlib import Path
+
+from fastapi import FastAPI, HTTPException
+from fastapi.responses import Response
+from pydantic import BaseModel, Field
+
+
+class SynthRequest(BaseModel):
+    text: str = Field(min_length=1, max_length=300)
+
+
+@dataclass(frozen=True)
+class TtsSettings:
+    voice: str
+    cache_dir: Path
+    max_chars: int = 300
+
+
+def create_app(settings: TtsSettings) -> FastAPI:
+    app = FastAPI(title="tts-service")
+    settings.cache_dir.mkdir(parents=True, exist_ok=True)
+
+    @app.post("/synthesize")
+    async def synthesize(req: SynthRequest) -> Response:
+        text = req.text.strip()[: settings.max_chars]
+        key = hashlib.sha256(f"{settings.voice}:{text}".encode()).hexdigest()
+        clip = settings.cache_dir / f"{key}.mp3"
+        if not clip.exists():
+            import edge_tts  # 延迟导入，未安装时接口返回 503
+
+            communicate = edge_tts.Communicate(text, settings.voice)
+            with clip.open("wb") as fp:
+                async for chunk in communicate.stream():
+                    if chunk["type"] == "audio":
+                        fp.write(chunk["data"])
+        if not clip.exists():
+            raise HTTPException(status_code=503, detail="TTS_UNAVAILABLE")
+        return Response(clip.read_bytes(), media_type="audio/mpeg")
+```
+
+**（3）companion 代理 `src/companion/voice/tts.py`**
+
+```python
+class TtsPort:
+    """只做转发；TTS_BASE_URL 为空时直接返回 None，由前端回退本地合成。"""
+
+    def __init__(self, base_url: str, timeout_s: float = 6.0) -> None:
+        self._base = base_url.rstrip("/")
+        self._client = httpx.AsyncClient(timeout=timeout_s)
+
+    @property
+    def enabled(self) -> bool:
+        return bool(self._base)
+
+    async def synthesize(self, text: str, turn_id: str) -> tuple[bytes, str] | None:
+        if not self.enabled:
+            return None
+        clean, masked = sanitize_for_tts(text)
+        try:
+            resp = await self._client.post(f"{self._base}/synthesize", json={"text": clean})
+        except httpx.HTTPError:
+            LOG.warning("TTS 代理失败 turn=%s masked=%s", turn_id, masked)
+            return None
+        if resp.status_code != 200 or not resp.content:
+            return None
+        return resp.content, f"tts-{turn_id}"
+```
+
+**（4）路由（`src/companion/voice/api.py` 新增，不改契约）**
+
+```python
+@router.post("/voice/tts")
+async def synthesize_speech(body: TtsBody, request: Request) -> Response:
+    runtime = request.app.state.speech_runtime
+    if runtime is None or not runtime.tts.enabled:
+        return Response(status_code=204)
+    clip = await runtime.tts.synthesize(body.text, body.turn_id)
+    if clip is None:
+        return Response(status_code=204)
+    audio, audio_ref = clip
+    return Response(audio, media_type="audio/mpeg", headers={"X-Audio-Ref": audio_ref})
+```
+
+**（5）前端播放顺序**
+
+```js
+async function speakReply(text, turnId) {
+    // 1. 优先云端 TTS；204 或失败回退本地合成
+    const clip = await fetchTts(text, turnId);
+    if (clip) return playClip(clip, turnId);
+    return speakLocal(text, turnId);
+}
+```
+
+### 3.4 验收
+
+- `curl -X POST :8767/synthesize -d '{"text":"奶奶该吃药了"}'` 返回 mp3 且二次命中缓存；
+- 平板回复能听到云端音色；停掉 8767 后自动回退本地合成；
+- 日志中不出现原始数字（用 5mg 文本验证被替换为「若干」）。
+
+---
+
+## 四、U4 CAMPPlus 声纹
+
+### 4.1 方法
+
+独立进程 `scripts/voiceprint_service.py`（FastAPI，8766，sherpa-onnx 取 `audio` extra），
+只提供 `enroll / match / delete` 三个内部接口；companion 通过 `SpeakerPort` 调用，
+拿到 `candidate_token + similarity` 后按阈值回退，**语音侧不返回可授权凭证**。
+
+### 4.2 为什么
+
+1. 红线：companion 不加载声纹权重，模型进程独立；
+2. 契约要求：语音侧只回 token 与分数，`elder_id` 由 companion 四层锚点映射；
+3. 与 TTS 同构：都是「语音侧 HTTP 微服务 + companion 代理」，运维只多两个端口；
+4. 阈值回退可单测：0.90 直接锁定 / 0.85 主动确认 / 0.80 候选提示 / 低于 0.80 通用模式。
+
+### 4.3 具体实现
+
+**（1）服务端**
+
+```python
+class SpeakerMatch(BaseModel):
+    candidate_token: str
+    similarity: float
+    model_version: str
+
+
+@app.post("/internal/speaker/match", response_model=SpeakerMatch | None)
+async def match(pcm: bytes = Body(...)) -> SpeakerMatch | None:
+    samples = decode_pcm16(pcm)  # 16k mono 归一化
+    embedding = extract_embedding(samples)  # CAMPPlus onnx
+    best_token, best_score = search(embedding)  # 与已注册向量做 cosine
+    if best_score < 0.80:
+        return None
+    return SpeakerMatch(
+        candidate_token=best_token, similarity=round(best_score, 4), model_version=MODEL_VERSION
+    )
+```
+
+**（2）companion 阈值回退**
+
+```python
+async def resolve_speaker(self, pcm: bytes, candidates: list[str]) -> IdentityResult:
+    match = await self._speaker.match(pcm) if self._speaker else None
+    if match is None:
+        return IdentityResult(source="generic", confidence=0.0)
+    if match.similarity >= 0.90 and match.candidate_token in candidates:
+        return IdentityResult(source="voiceprint", confidence=match.similarity)
+    if match.similarity >= 0.85 and match.candidate_token in candidates:
+        return IdentityResult(source="confirm", confidence=match.similarity)  # 数字人主动确认
+    return IdentityResult(source="generic", confidence=match.similarity)
+```
+
+### 4.4 阻塞与替代
+
+模型文件 `3dspeaker_speech_campplus_sv_zh-cn_16k-common.onnx` 当前既不在仓库也不在 `deploy/`。
+替代方案：先用固定随机向量跑通「注册→比对→四档回退→日志无 elder_id」的接口与单测，
+真实模型到位后只替换 `extract_embedding`，不动接口。需要向成员 1/教师确认权重来源。
+
+### 4.5 验收
+
+- 同一段音频重复 `match` 分数稳定（±0.01）；
+- 伪造 `candidate_token` 不在本房间候选内 → 降级通用模式；
+- 服务日志 grep 不到 `elder_id`、姓名、房间号。
+
+---
+
+## 五、U5 主动来电投递
+
+### 5.1 方法
+
+复用 `care/call_dispatch.py` 的事件构造；新增两段：
+`SpeechRuntime.push_event(device_id, event)` 把事件推到平板 WS；
+平板收到 `call.requested.v1` 后弹响铃浮层，用户接听/拒绝回 `call.response.v1`。
+
+### 5.2 为什么
+
+1. 事件模型已冻结且已有构造代码，缺的只是「投递」和「UI」；
+2. 走既有信令 WS，不新增端口、不新增契约；
+3. 平板已有 `sendVoiceEvent`，回执路径零成本。
+
+### 5.3 具体实现
+
+**（1）companion 投递**
+
+```python
+async def push_event(self, device_id: str, event: dict[str, Any]) -> bool:
+    """把服务端事件推到在线平板；离线返回 False，由调度器决定是否转工单。"""
+    channel = self._channels.get(device_id)
+    if channel is None or channel.client is None:
+        return False
+    try:
+        await channel.client.send_text(json.dumps(event, ensure_ascii=False))
+        return True
+    except Exception:
+        return False
+```
+
+**（2）平板响铃**
+
+```js
+function showIncomingCall(payload) {
+    const overlay = $('call-overlay');
+    overlay.hidden = false;
+    $('call-purpose').textContent = payload.purpose === 'medication' ? '用药提醒' : '健康采集';
+    state.voice.call = { callId: payload.call_id, timer: setTimeout(() => declineCall('timeout'), 60_000) };
+}
+
+function acceptCall() {
+    const call = state.voice.call;
+    if (!call) return;
+    clearTimeout(call.timer);
+    sendVoiceEvent('call.response.v1', { call_id: call.callId, status: 'accepted' });
+    $('call-overlay').hidden = true;
+    startVoice(); // 复用现有 RTC 协商
+}
+```
+
+**（3）companion 接收回执**
+
+```python
+if event_type == "call.response.v1":
+    try:
+        parsed = CallResponse.model_validate(event)
+    except ValidationError:
+        return True
+    if self.on_call_response is not None:
+        with suppress(Exception):
+            await self.on_call_response(parsed.model_dump(mode="json"))
+    return True
+```
+
+### 5.4 前置依赖
+
+care 域需要真正的调度器（APScheduler tick → `dispatch_reminder`）与设备绑定查询。
+若成员 2/3 未落地，本项只能做到「手动调用 API 触发一次来电」的演示级联调。
+
+---
+
+## 六、U6 / U7 / U8 / U9
+
+### 6.1 U6 `/audio/upload`
+
+建议**明确不做**：MVP 语音上行只走 WebRTC，HTTP 上传没有需求方。做法是保留 503，
+在契约测试中断言「稳定返回 `SPEECH_UNAVAILABLE` 错误码」，并在 README 边界里写清，
+避免调用方误以为故障。不新增实现代码。
+
+### 6.2 U7 局域网 HTTPS
+
+按待审计划 v1.1 执行：Android 平板优先 `adb reverse`（无需证书），
+iPad 用 `mkcert` 本地 CA + 8443。审核通过后再动，本轮不写代码。
+
+### 6.3 U8 新人启动体验（低成本高收益）
+
+1. `scripts/dev.ps1` 增加一段：`dist` 缺失或源文件更新时自动执行 `python scripts/build_pad.py`；
+2. `QUICKSTART.md` 增加「语音不可用排查」三步：查 `.env` 四个 SPEECH 变量 → 查 8765 监听 → 看 Console `[voice]` 错误；
+3. `.env.example` 四个语音变量补注释，标明「不填则语音降级为文字」。
+
+### 6.4 U9 cancel 语义收尾
+
+前端在 `handleUserInput` 记住本轮 ASR 的 `turn_id`，播报回执与取消都用该 id，
+使 companion 的「取消后丢弃晚到 final」真正作用到语音轮次，而不是播报轮次。
+
+```js
+state.voice.lastAsrTurn = payload.turn_id;   // handleTranscript 的 final 分支
+speakReply(reply, state.voice.lastAsrTurn || turnId);
+```
+
+---
+
+## 七、验收与取证
+
+| 项 | 验收命令/动作 | 通过标准 |
+| --- | --- | --- |
+| U1/U2 | `pytest src/companion/tests/test_voice_*.py -q`；`verify_ac7_segmentation.py` | 全绿；AC7 12/12 |
+| U3 | 断网/停 8767 各测一次 | 有网听云端音色，断网回退本地合成 |
+| U4 | 声纹单测 + 日志 grep | 四档回退正确；日志无身份字段 |
+| U5 | 手动触发 `call.requested.v1` | 平板 1 s 内响铃，接听后建立会话 |
+| U8 | 新克隆目录跑 `dev.ps1` | 一条命令起三进程且 `/pad/` 直接可用 |
+
+---
+
+## 八、需要其他人配合
+
+| 对象 | 事项 |
+| --- | --- |
+| 成员 1 | `tts_service`/`voiceprint_service` 依赖签收（`pyproject` 高风险）；`docker-compose.yml` 加两个端口；`.env.example` 补 TTS/VOICEPRINT 变量 |
+| 成员 2/3 | care 调度器与设备绑定查询，U5 才能真正联调 |
+| 教师 | CAMPPlus 权重来源与授权 |
+| 你 | U7 HTTPS 方案审核；U3 出网文本范围确认（只播报脱敏文本） |
