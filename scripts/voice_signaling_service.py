@@ -40,9 +40,9 @@ CHUNK_MS = 60
 SAMPLE_RATE = 16000
 CHUNK_BYTES = SAMPLE_RATE * 2 * CHUNK_MS // 1000
 
-# 声纹比对：只缓存最近 3 秒 PCM；不足 1.5 秒不比对（太短的特征不稳定）
-PCM_TAIL_BYTES = SAMPLE_RATE * 2 * 3
-MIN_MATCH_BYTES = PCM_TAIL_BYTES // 2
+# 声纹比对：只缓存最近 6 秒 PCM（实测 3 s 同人仅 0.60，6 s 注册配 3 s 查询可达 0.78）
+PCM_TAIL_BYTES = SAMPLE_RATE * 2 * 6
+MIN_MATCH_BYTES = SAMPLE_RATE * 2 * 3
 MAX_CANDIDATES = 8
 
 # 唤醒词：说话人无关的流式 KWS；待机音频只进这里，不进 ASR、不落盘

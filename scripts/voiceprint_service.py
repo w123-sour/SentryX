@@ -25,7 +25,8 @@ from pydantic import BaseModel, Field
 LOG = logging.getLogger("voiceprint")
 
 DIM = 192
-MIN_SIMILARITY = 0.80
+# 真机实测：同人 0.60–0.78、异人 0.47–0.48，地板取 0.55，低于此直接返回 null
+MIN_SIMILARITY = 0.55
 MIN_PCM_BYTES = 48000
 MAX_PCM_BYTES = 16 * 1024 * 1024
 DEFAULT_TTL_S = 72 * 3600

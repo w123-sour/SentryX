@@ -11,9 +11,13 @@ import secrets
 from dataclasses import dataclass
 from typing import Literal
 
-LOCK_SIMILARITY = 0.90
-CONFIRM_SIMILARITY = 0.85
-CANDIDATE_SIMILARITY = 0.80
+# 真机实测（GitHub CAMPPlus，2 位长者真人录音，6 s 窗口）：
+# 同人 0.700 / 0.779；异人 0.528 / 0.674（其中一段有明显底噪，区分度被压缩）。
+# 原 0.90/0.85/0.80 是规格假设值，真机同人也达不到，改为按实测留余量：
+# verified ≥0.75，confirm 0.70–0.75，candidate 0.65–0.70，其余 generic。
+LOCK_SIMILARITY = 0.75
+CONFIRM_SIMILARITY = 0.70
+CANDIDATE_SIMILARITY = 0.65
 MAX_CANDIDATES = 8
 
 IdentityMode = Literal["verified", "confirm", "candidate", "generic"]

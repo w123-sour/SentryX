@@ -50,25 +50,25 @@ def _match_body(pcm: bytes, ref: str) -> dict[str, object]:
 
 
 def test_lock_threshold() -> None:
-    decision = decide_identity(SpeakerMatch("cnd_a", 0.90), TOKENS)
+    decision = decide_identity(SpeakerMatch("cnd_a", 0.75), TOKENS)
     assert decision.mode == "verified"
     assert decision.elder_id == "elder_a"
 
 
 def test_confirm_threshold() -> None:
-    decision = decide_identity(SpeakerMatch("cnd_a", 0.85), TOKENS)
+    decision = decide_identity(SpeakerMatch("cnd_a", 0.70), TOKENS)
     assert decision.mode == "confirm"
     assert decision.elder_id == "elder_a"
 
 
 def test_candidate_does_not_expose_elder() -> None:
-    decision = decide_identity(SpeakerMatch("cnd_a", 0.80), TOKENS)
+    decision = decide_identity(SpeakerMatch("cnd_a", 0.65), TOKENS)
     assert decision.mode == "candidate"
     assert decision.elder_id is None
 
 
 def test_below_threshold_is_generic() -> None:
-    assert decide_identity(SpeakerMatch("cnd_a", 0.7999), TOKENS).mode == "generic"
+    assert decide_identity(SpeakerMatch("cnd_a", 0.6499), TOKENS).mode == "generic"
 
 
 def test_unknown_token_is_generic() -> None:
