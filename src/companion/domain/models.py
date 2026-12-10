@@ -89,6 +89,10 @@ class Voiceprint(Base):
 
     `embedding` 为 CAM++ 192 维向量，自 `0005` 起可空：真实向量由语音服务存在自己
     本地并按 72 小时清理（PRD §13），业务库不落真实向量；该列只供 CI 固定向量取证。
+
+    `revoked_at` 自 `0010` 起：同一长者同时只允许一条有效声纹（`revoked_at IS NULL`），
+    由部分唯一索引 `uq_voiceprints_elder_active` 兜底。重注册时旧行置 `revoked_at`，
+    模型侧用 `expires_at` 表达语音服务的 72 小时清理期限，两列语义不同，别混用。
     """
 
     __tablename__ = "voiceprints"
@@ -101,6 +105,40 @@ class Voiceprint(Base):
         DateTime(timezone=True), server_default=func.now(), nullable=False
     )
     expires_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    revoked_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+
+
+class VoiceprintConsent(Base):
+    """声纹同意审计：注册/撤销的「谁、以什么身份、凭什么」只记事实，不记音频。
+
+    只存结论与来源方式（`method`），不存录音、不存原始向量、不存 `elder_id` 之外的
+    生物特征派生值；撤销走软删除，审计行不删不改。
+    """
+
+    __tablename__ = "voiceprint_consents"
+
+    consent_id: Mapped[str] = mapped_column(String(64), primary_key=True)
+    elder_id: Mapped[str] = mapped_column(String(64), ForeignKey("elders.elder_id"), index=True)
+    actor_id: Mapped[str] = mapped_column(String(64), nullable=False)
+    actor_role: Mapped[str] = mapped_column(String(16), nullable=False)
+    action: Mapped[str] = mapped_column(String(16), nullable=False)
+    method: Mapped[str] = mapped_column(String(16), nullable=False)
+    note: Mapped[str | None] = mapped_column(String(200), nullable=True)
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), server_default=func.now(), nullable=False
+    )
+
+    __table_args__ = (
+        CheckConstraint(
+            "action IN ('enroll', 'revoke', 'renew')", name="ck_voiceprint_consents_action"
+        ),
+        CheckConstraint(
+            "actor_role IN ('device', 'staff', 'family')",
+            name="ck_voiceprint_consents_actor_role",
+        ),
+        CheckConstraint("method IN ('voice', 'staff_token')", name="ck_voiceprint_consents_method"),
+        Index("ix_voiceprint_consents_elder_created", "elder_id", "created_at"),
+    )
 
 
 class Persona(Base):
@@ -708,6 +746,13 @@ Index(
     Voiceprint.embedding,
     postgresql_using="hnsw",
     postgresql_ops={"embedding": "vector_cosine_ops"},
+)
+# 同一长者同时只允许一条有效声纹；撤销过的历史行不进这个唯一空间（0010）
+Index(
+    "uq_voiceprints_elder_active",
+    Voiceprint.elder_id,
+    unique=True,
+    postgresql_where=text("revoked_at IS NULL"),
 )
 Index(
     "ix_memory_chunks_embedding",
