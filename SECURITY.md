@@ -12,11 +12,11 @@
 | 威胁 | 入口 | 现有防线 |
 | --- | --- | --- |
 | 跨长者越权读记忆/健康 | 伪造 `thread_id`、伪造路径 `elder_id`、篡改工具参数 | 会话 thread_id 绑定、工具从 `runtime_context.elder_id` 取身份、authorizer elder 级判定 |
-| 设备凭证冒用 | 盗用 `device_session` cookie 或 JS 注入 | 设备登录只认 `device_id` + `registration_token`，签发 `Secure`/`HttpOnly`/`SameSite=Strict`、限定 `/ws` 的 cookie（`platform/api.py`） |
+| 设备凭证冒用 | 盗用 `device_session` cookie 或 JS 注入 | 设备登录只认 `device_id` + `registration_token`，签发 `Secure`/`HttpOnly`/`SameSite=Strict`、限定 `/ws` 的 cookie（`platform/api.py`）；Day05 起支持 HTTPS 启动（`TLS_CERTFILE`/`TLS_KEYFILE` 成对配置），实测 `wss://` 带 secure cookie 握手 101、恶意 Origin 403 |
 | 短寿命令牌越权 | 截获媒体/日报音频 URL | JWT 带 `iss`/`aud`/`exp`，端点每次重查绑定，解绑即失效；媒体 token aud=`stream`，日报 token aud=`report-audio`，两者验签不混用 |
 | 未定稿语音误触发写操作 | ASR partial、声纹低置信、多人重叠语音 | 硬规则：`partial` 结果不得触发记忆/健康/用药/工单/推送任何写操作，只接受已定稿文本 + 已确定 `elder_id` |
 | 语音侧越权授权 | 语音服务返回可授权凭证或日志泄露个人信息 | 硬规则：`elder_id` 只由 companion 四层锚点确定，语音服务只返回候选与分数，日志不得出现 `elder_id`/姓名/房间号 |
-| 撤销/换绑后旧会话存活 | 绑定撤销但语音 channel 未关 | `on_binding_revoked` 钩子已接 `close_device`（`main.py:595/736`），走 `DELETE /rtc/session/{id}` |
+| 撤销/换绑后旧会话存活 | 绑定撤销但语音 channel 未关 | `on_binding_revoked` 钩子已接 `close_device`（`main.py:595/736`），走 `DELETE /rtc/session/{id}`；Day05 补失败重试队列（指数退避、上限 3 次、落 ERROR 日志），同步摘表先失效再后台关连接 |
 
 **明确不做的**（业务边界，非安全承诺）：不做医疗诊断、不替代 SOS 紧急呼叫、不接支付/门禁、不做完整 diarization、不存完整病历和原始录音。
 
@@ -42,15 +42,16 @@
 
 以下均为**当前真实缺口**，不是计划完成项。写进本文是为了答辩时能说清"知道边界在哪"。
 
-1. **`close_device` 无重试队列、跨进程不保证**（对应 E13 语音半边）
-   - 现状：`voice/runtime.py:330` 的 `close_device` 只从本进程 `_channels` 取 channel 并关闭；`_close_channel` 内 `close` 用 `suppress(RuntimeError)` 吞异常。失败即吞、无重试队列，且只关本进程内存里的 channel，跨进程/重启不保证旧会话失效。
-   - 钩子已在 `main.py:595/736` 注入，缺的是"调用失败后重试"那一层。
+1. **`close_device` 跨进程/重启不保证**（对应 E13 语音半边；进程内失败重试已补）
+   - 已闭合（进程内）：Day05 起 `voice/runtime.py:405` 的 `close_device` 先同步 `_detach_channel` 摘表（立即失效、不抛），网络关闭交给后台任务按指数退避重试（0.2s×2、上限 3 次、耗尽落 ERROR 日志，不静默吞、不冒泡到 `bind_device`）；`platform/port.py` 撤销回调另加 try/except 兜底。落点见 `test_day05_https_e13.py`。
+   - 仍缺：只关本进程 `_channels` 里的 channel；跨进程/重启后旧会话失效仍无保证，需与成员 4 联调（T3②，本次未做）。
 
 2. **`0004` 的 `downgrade()` 无 NULL 计数守卫**
    - 现状：`migrations/versions/0004_platform_legacy_relax.py:36` 的 downgrade 直接对四列 `alter_column(... nullable=False)`，注释写明"前提是这四列无 NULL"，但代码没有前置检查。库里一旦有 NULL 行，回退会被 PG 拒绝、硬失败。
 
-3. **设备登录 cookie 带 `Secure`，本地 HTTP 下 WS 鉴权降级**
-   - 现状：`platform/api.py:161-165` 设置 `secure=True`。本地 HTTP 环境下浏览器不回传该 cookie，`/ws/signaling` 拿不到设备身份，鉴权降级。须在 HTTPS 环境（`Day05`）复测收口。
+3. **真机平板 HTTPS 未实测**（本地 HTTPS 已闭合，设备侧待验）
+   - 已闭合（本地）：Day05 起 companion 支持 HTTPS 启动，`config.py` 的 `signaling_origins` 含 https 回环源，`dev.sh`/`dev.ps1` 改走 `companion` 入口使 TLS 配置生效。实测：`https://127.0.0.1:8000/docs` 200、`wss://` 带 secure cookie 握手 101、白名单外恶意 Origin 403。`secure=True` 的语义保持不变，不再靠去掉 secure 绕过。
+   - 仍缺：目标平板（Android/iPad）在局域网 HTTPS 下访问未实测；浏览器对自签证书的信任、麦克风权限与真机 wss 握手待 G2 检查点取证。成员 4 文档 `member-04-voice.md:634` 记该缺口为 L2。
 
 4. **原始音频 72 小时自动删除未落地**
    - 业务边界写明"原始音频 72 小时自动删除、只存结构化摘要与脱敏文本"，但当前代码库未检出任何定时清理/TTL 删除任务；`domain/models.py:90` 只在注释里提到该口径。此项为边界承诺与实现之间的缺口，不得对外声称已落实。
