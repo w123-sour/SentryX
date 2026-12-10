@@ -112,7 +112,29 @@ foreach ($key in $requiredKeys.Keys) {
 if ($missingKeys.Count -gt 0) {
     Append-Utf8NoBom $envPath ("`r`n# dev.ps1 自动补全：旧版 .env 缺少语音配置`r`n" + ($missingKeys -join "`r`n") + "`r`n")
     Write-Host "已向 .env 自动补全语音配置 $($missingKeys.Count) 项。" -ForegroundColor Yellow
+    # 刚补过键，重读一次，后面取声纹配置才拿得到新值
+    $envText = [System.IO.File]::ReadAllText($envPath)
 }
+
+# ── 段0.2 声纹配置：8765 用它调 8766，companion 用它派生伪名，二者必须同源 ──
+# 8765/8766 的默认值从 os.getenv 读，所以必须导出到环境，光读进局部变量不够
+$voiceprintPort = if ($env:VOICEPRINT_PORT) { [int]$env:VOICEPRINT_PORT } else { 8766 }
+$voiceprintToken = Get-EnvValue 'VOICEPRINT_INTERNAL_TOKEN'
+$voiceprintRefSecret = Get-EnvValue 'VOICEPRINT_REF_SECRET'
+$voiceprintBaseUrl = Get-EnvValue 'VOICEPRINT_BASE_URL'
+if (-not $voiceprintBaseUrl) { $voiceprintBaseUrl = "http://127.0.0.1:$voiceprintPort" }
+$env:VOICEPRINT_BASE_URL = $voiceprintBaseUrl
+if ($voiceprintToken) { $env:VOICEPRINT_INTERNAL_TOKEN = $voiceprintToken }
+if ($voiceprintRefSecret) { $env:VOICEPRINT_REF_SECRET = $voiceprintRefSecret }
+
+# CAMPPlus 权重：.env 没写就自动找 var/models/*campplus*.onnx，找到才传 --model
+# 找不到时 8766 仍起得来，但会回落 fixed 后端——只能验链路，不能识人
+$voiceprintModel = Get-EnvValue 'VOICEPRINT_MODEL_PATH'
+if (-not $voiceprintModel -and (Test-Path 'var/models')) {
+    $autoModel = Get-ChildItem -Path 'var/models' -Filter '*campplus*.onnx' -File -ErrorAction SilentlyContinue | Select-Object -First 1
+    if ($autoModel) { $voiceprintModel = $autoModel.FullName }
+}
+if ($voiceprintModel) { $env:VOICEPRINT_MODEL_PATH = $voiceprintModel }
 
 # ── 段0.5 Python 依赖自检：缺 dev/tts 依赖自动补齐 ──
 if ($exe -eq 'uv') {
@@ -211,6 +233,13 @@ if ($signalListener) {
         '--funasr-insecure',
         '--token', 'dev-token'
     )
+    if ($voiceprintToken) {
+        # 少了这两个参数，8765 的 _maybe_match 会在入口直接 return，声纹永远不比对
+        $signalArgs += @(
+            '--voiceprint-url', $voiceprintBaseUrl,
+            '--voiceprint-token', $voiceprintToken
+        )
+    }
     if ($exe -eq 'uv') {
         $allArgs = @('run', 'python') + $signalArgs
         $signalProc = Start-Process -FilePath 'uv' -ArgumentList $allArgs -NoNewWindow -PassThru
@@ -236,9 +265,7 @@ Write-Host "自建信令 READY（$signalingPort）。" -ForegroundColor Green
 
 # ── 段②.5 声纹服务（8766）：成员 4 voiceprint_service.py，宿主进程，不进 docker-compose ──
 # 只承载候选比对；未配置或起不来时双人间保持 generic，ASR/TTS 与主链路不受影响
-$voiceprintPort = if ($env:VOICEPRINT_PORT) { [int]$env:VOICEPRINT_PORT } else { 8766 }
-$voiceprintToken = Get-EnvValue 'VOICEPRINT_INTERNAL_TOKEN'
-$voiceprintRefSecret = Get-EnvValue 'VOICEPRINT_REF_SECRET'
+# 端口/token/伪名密钥已在段0.2 统一取好，这里只负责起进程与健康门禁
 if (-not $voiceprintToken) {
     Write-Host "声纹段跳过：VOICEPRINT_INTERNAL_TOKEN 为空（声纹关闭，双人间保持 generic）。" -ForegroundColor Yellow
 } elseif (Get-NetTCPConnection -LocalPort $voiceprintPort -State Listen -ErrorAction SilentlyContinue) {
@@ -254,6 +281,12 @@ if (-not $voiceprintToken) {
         '--port', "$voiceprintPort",
         '--token', $voiceprintToken
     )
+    if ($voiceprintModel) {
+        Write-Host "声纹后端：CAMPPlus（$voiceprintModel）" -ForegroundColor Cyan
+        $voiceprintArgs += @('--model', $voiceprintModel)
+    } else {
+        Write-Host "声纹后端：fixed（未找到 campplus onnx，只验链路、不能识人）" -ForegroundColor Yellow
+    }
     if ($exe -eq 'uv') {
         $voiceprintProc = Start-Process -FilePath 'uv' -ArgumentList (@('run', 'python') + $voiceprintArgs) -NoNewWindow -PassThru
     } else {

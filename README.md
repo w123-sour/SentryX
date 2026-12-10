@@ -73,6 +73,14 @@ docker load -i sentryx-funasr-routeA.tar
 
 声纹服务的 token 必须独立：`VOICEPRINT_INTERNAL_TOKEN` 不回落 `SPEECH_INTERNAL_TOKEN`，语音服务无权调声纹服务；`VOICEPRINT_REF_SECRET` 为空时 companion 不下发候选（fail-closed）。8766 只接收 `voiceprint_ref` 与 `candidate_token`，不接收 `elder_id`；向量只存内存、72 h TTL、不落盘。
 
+**声纹联调取证**：`uv run python scripts/verify_voiceprint_chain.py`（先 `scripts/dev.ps1` 把 8765/8766/FunASR 起好）。
+
+- 阶段一（8766 直连）：整段注册 → 末尾 3 秒比对，验 enroll / ref / token 链路，并额外出一个「同人跨窗」分数；
+- 阶段二（8765 全链路）：把 wav 当平板麦克风走真 WebRTC → ASR final → 8765 取末尾 3 秒 → 8766 → `speaker_match`；
+- fixed 后端在两段上分别表现为「同字节 1.0」与「opus 化后必然 miss（判 EXPECTED-MISS，不算失败）」；
+- 只想验接口、不连 8765 时加 `--skip-chain`。
+- CAMPPlus 权重放 `var/models/3dspeaker_speech_campplus_sv_zh-cn_16k-common.onnx`（不入库），`dev.ps1`/`dev.sh` 自动发现并传 `--model`；找不到就回落 fixed 并明确提示「只验链路、不能识人」。
+
 **信令上游 8765 为 repo 自建服务**：`scripts/voice_signaling_service.py`（成员 4，Python 3.12.8，aiortc；媒体直连本机 FunASR 10096，课堂 asr 进程仅作参考、不纳入启动链路）。默认 `ws://127.0.0.1:8765`（加 `--certfile/--keyfile` 可启 wss；`--token` 建议与 `SPEECH_INTERNAL_TOKEN` 一致）；companion `SPEECH_SIGNALING_URL` 须与协议一致（默认 ws 时设 `ws://127.0.0.1:8765/ws`）。登记：执行人 成员 1（部署拉起）／时间 2026-12-09；`scripts/verify_voice_signaling_service.py` 实测 PASS（真实 WebRTC 音频→转写）。
 
 **AC6/AC7 当前状态：通过。** 路线 A 镜像 L3 PASS；`dev.ps1` 全链路（复用 10096 + L3 门禁 + 迁移）实跑 PASS；8765 改由 repo 自建信令提供并实测 PASS；成员 4 语音侧 WS／端到端复验见 #40、#46、#49（含 AC7 断句样例 `scripts/fixtures/ac7_samples.json` 与校验脚本）。
