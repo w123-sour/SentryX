@@ -52,3 +52,6 @@ scripts/fixtures/ac7_results.json
 
 # 本地 TTS 合成缓存（可由 8765 重新生成）
 deploy/tts_cache/
+
+# Day05 HTTPS 本地自签证书（scripts/make_dev_cert.py 生成，禁止提交私钥）
+deploy/dev-tls/
