@@ -17,6 +17,9 @@ import {
     DEVICE_REGISTRATIONS, MOCK_ME_DEVICE_A, mockDialogue,
     HEALTH_QUESTIONS, MOCK_REMINDERS,
 } from './mock.js';
+import { createPadAvatar } from './avatar.js';
+
+const avatar = createPadAvatar(document.getElementById('avatar-3d'), document.getElementById('avatar-fallback'));
 
 // ========== 全局状态 ==========
 const state = {
@@ -354,6 +357,8 @@ function sendVoiceEvent(eventType, payload) {
 /** 静默停止本地播报（不发回执，回执由 cancelSpeech 统一负责） */
 function stopSpeechLocal() {
     const pb = state.voice.playback;
+    clearPendingTts();
+    avatar.stopSpeaking();
     state.voice.playback = null;
     state.voice.speaking = false;
     if (pb?.utterance) {
@@ -371,8 +376,15 @@ function stopSpeechLocal() {
 
 /** 打断播报：先发 completed=false 回执，再发 speech.cancel.v1 让晚到转写失效 */
 function cancelSpeech(reason = 'interrupted') {
+    const pending = clearPendingTts();
     const pb = state.voice.playback;
-    if (!pb) return;
+    if (!pb) {
+        if (pending) {
+            avatar.stopSpeaking();
+            sendVoiceEvent('speech.cancel.v1', { turn_id: pending.turnId, reason });
+        }
+        return;
+    }
     const playedMs = Math.max(0, Math.round(performance.now() - pb.startedAtMs));
     stopSpeechLocal();
     setAvatarStatus('陪伴中');
@@ -389,6 +401,15 @@ function cancelSpeech(reason = 'interrupted') {
 
 const TTS_SERVER_TIMEOUT_MS = 1800;
 
+function clearPendingTts() {
+    const pending = state.voice.ttsPending;
+    if (pending) {
+        clearTimeout(pending.timer);
+        state.voice.ttsPending = null;
+    }
+    return pending;
+}
+
 /** 语音内部协议帧（非契约事件），companion 原样转发给 8765 */
 function sendVoiceRaw(obj) {
     const ws = state.voice.signaling;
@@ -400,14 +421,16 @@ function sendVoiceRaw(obj) {
 /** 请求服务端合成；WS 不通时返回 false，由调用方直接本地合成 */
 function requestServerTts(text, turnId) {
     if (!sendVoiceRaw({ type: 'tts', turn_id: turnId, text })) return false;
+    const pending = { turnId, text, timer: null };
     const timer = setTimeout(() => {
-        if (state.voice.ttsPending?.turnId === turnId) {
+        if (state.voice.ttsPending === pending) {
             console.warn('[tts] 服务端超时，回退本地合成');
-            state.voice.ttsPending = null;
+            clearPendingTts();
             speakLocal(text, turnId);
         }
     }, TTS_SERVER_TIMEOUT_MS);
-    state.voice.ttsPending = { turnId, text, timer };
+    pending.timer = timer;
+    state.voice.ttsPending = pending;
     return true;
 }
 
@@ -415,8 +438,7 @@ function requestServerTts(text, turnId) {
 function handleTtsAudio(msg) {
     const pending = state.voice.ttsPending;
     if (!pending || pending.turnId !== msg.turn_id) return;
-    clearTimeout(pending.timer);
-    state.voice.ttsPending = null;
+    clearPendingTts();
     const audio = new Audio('data:audio/mpeg;base64,' + msg.audio_b64);
     const pb = {
         turnId: msg.turn_id, startedAt: new Date(), startedAtMs: performance.now(),
@@ -440,7 +462,9 @@ function handleTtsAudio(msg) {
         });
     };
     audio.onerror = () => { if (state.voice.playback === pb) cancelSpeech('stopped'); };
-    audio.play().catch((err) => {
+    audio.play().then(() => {
+        if (state.voice.playback === pb) avatar.startSpeaking(audio);
+    }).catch((err) => {
         console.warn('[tts] 播放失败，回退本地合成:', err.message);
         if (state.voice.playback === pb) {
             stopSpeechLocal();
@@ -453,8 +477,7 @@ function handleTtsAudio(msg) {
 function handleTtsError(msg) {
     const pending = state.voice.ttsPending;
     if (!pending || pending.turnId !== msg.turn_id) return;
-    clearTimeout(pending.timer);
-    state.voice.ttsPending = null;
+    clearPendingTts();
     console.warn('[tts] 服务端不可用，回退本地合成:', msg.reason || 'unknown');
     speakLocal(pending.text, msg.turn_id);
 }
