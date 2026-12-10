@@ -46,8 +46,8 @@ def script() -> ScriptDirectory:
 
 
 def test_revision_chain_is_single_head(script: ScriptDirectory) -> None:
-    """版本链必须是 0001 → … → 0008 → 0009 单 head。"""
-    assert script.get_heads() == ["0009_care_idem_partial_unique"]
+    """版本链必须是 0001 → … → 0009 → 0010 单 head。"""
+    assert script.get_heads() == ["0010_voiceprint_consent"]
     assert script.get_revision("0002_add_room_no").down_revision == "0001_initial"
     assert script.get_revision("0003_platform_contract").down_revision == "0002_add_room_no"
     rev4 = script.get_revision("0004_platform_legacy_relax")
@@ -62,6 +62,8 @@ def test_revision_chain_is_single_head(script: ScriptDirectory) -> None:
     assert rev8.down_revision == "0007_platform_room_status"
     rev9 = script.get_revision("0009_care_idem_partial_unique")
     assert rev9.down_revision == "0008_care_persistence"
+    rev10 = script.get_revision("0010_voiceprint_consent")
+    assert rev10.down_revision == "0009_care_idem_partial_unique"
     # ★ alembic 版本列已扩到 64；任何 revision ID 不得超过它，否则真库盖章失败
     assert max(len(rev.revision) for rev in script.walk_revisions()) <= 64
 
@@ -108,6 +110,16 @@ def test_care_persistence_models_match_0008() -> None:
 def test_voiceprint_embedding_is_nullable_in_orm() -> None:
     """0005 之后 ORM 与迁移同口径：真实声纹向量不写业务库，该列必须可空。"""
     assert Voiceprint.__table__.c.embedding.nullable is True
+
+
+def test_voiceprint_single_active_row_in_orm() -> None:
+    """0010 之后 ORM 与迁移同口径：撤销列可空，有效行唯一靠部分索引。"""
+    table = cast(Table, Voiceprint.__table__)
+    assert table.c.revoked_at.nullable is True
+    index = next(idx for idx in table.indexes if idx.name == "uq_voiceprints_elder_active")
+    assert index.unique is True
+    # ★ 谓词写死 revoked_at IS NULL：撤销过的历史行不进唯一空间，否则重注册必然冲突
+    assert "revoked_at IS NULL" in str(index.dialect_options["postgresql"]["where"])
 
 
 def test_services_ledger_models_match_frozen_constraints() -> None:
