@@ -424,6 +424,36 @@ class SqlPlatformRepository:
             ).first()
             return row[0] if row is not None else None
 
+    async def get_active_binding_for(self, actor_id: str) -> dict[str, Any] | None:
+        """actor 当前有效的授权关系（登录注入 elder_id 用）。
+
+        同一 actor 有多条 active 时按 binding_id 取第一条，与内存实现"插入顺序取首条"
+        的可观测结果一致；不排序 PG 返回顺序未定义，登录上下文会随查询计划漂移。
+        """
+        async with self._tx() as session:
+            row = (
+                await session.execute(
+                    select(AccessBinding)
+                    .where(
+                        AccessBinding.actor_id == actor_id,
+                        AccessBinding.status == "active",
+                    )
+                    .order_by(AccessBinding.binding_id)
+                    .limit(1)
+                )
+            ).scalar_one_or_none()
+        if row is None:
+            return None
+        return {
+            "binding_id": row.binding_id,
+            "actor_id": row.actor_id,
+            "role": row.role,
+            "building_id": row.building_id,
+            "elder_id": row.elder_id,
+            "status": row.status,
+            "version": row.version,
+        }
+
     async def has_access(self, actor_id: str, elder_id: str) -> bool:
         async with self._tx() as session:
             row = (
