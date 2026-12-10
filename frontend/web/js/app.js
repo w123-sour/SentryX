@@ -98,6 +98,7 @@ async function ensureAuth() {
         state.role = ctx.role;
         state.displayName = ctx.display_name || ctx.actor_id;
         state.actorId = ctx.actor_id;
+        state.elderId = ctx.elder_id || null; // ★ 刷新恢复也要带 elder_id，否则家属日报页拿不到绑定长者
         localStorage.setItem('role', ctx.role);
         localStorage.setItem('name', state.displayName);
         localStorage.setItem('actor', state.actorId);
@@ -1059,7 +1060,10 @@ window.opCreate = async (key) => {
 function renderFamilyReport() {
     const pc = document.getElementById('page-content');
     const today = new Date().toISOString().slice(0,10);
+    // ★ 演示兜底标注：db 模式登录后 actor.elder_id 为 null，日报暂用 demo 绑定值，明确告知用户避免误解
+    const demoNotice = state.elderId ? '' : `<div style="color:var(--warning);font-size:13px;margin-bottom:12px;">演示模式：当前账号未获取到绑定长者，日报展示的是演示长者数据。</div>`;
     pc.innerHTML = `
+${demoNotice}
 <div class="stats-grid">
     <div class="stat-card"><div class="stat-label">血压</div><div class="stat-value">—</div></div>
     <div class="stat-card"><div class="stat-label">睡眠(h)</div><div class="stat-value">—</div></div>
@@ -1067,30 +1071,36 @@ function renderFamilyReport() {
 <div class="card">
     <div class="card-header"><div class="card-title">每日语音日报</div><div style="color:var(--text-muted);font-size:13px;">${today}</div></div>
     <div id="report-body">加载中...</div>
-</div>
-<p style="text-align:center;color:var(--text-muted);font-size:12px;">
-    🔧开发中：结构化数据摘要 · 等后端日报生成器返回结构化字段
-</p>`;
+</div>`;
     loadReport(today);
 }
+// ✅ 已接入：GET /family/reports/daily（json）。elder_id 优先登录态，缺失时回退 demo（配演示标注）；失败不造假数据
 async function loadReport(date) {
+    const body = document.getElementById('report-body');
+    if (!body) return;
+    // ★ 兜底：真库仓储未实现 get_active_binding_for，登录态 elder_id 为 null；演示环境回退 demo 值让页面可用
+    const elderId = state.elderId || 'elder_demo_a';
     let r;
     try {
-        r = await http.get(`/api/v1/family/reports/daily?elder_id=elder_demo_a&business_date=${date}&format=json`);
-    } catch { r = null; }
-    const body = document.getElementById('report-body');
-    if (r && r.status === 'empty') { body.innerHTML = `<div style="text-align:center;color:var(--text-muted);padding:40px;">今天暂无日报～</div>`; return; }
-    if (r && r.status === 'ready') {
-        body.innerHTML = `
-<div style="margin-bottom:16px;">${r.summary||'—'}</div>
-<audio controls src="${r.audio_url||''}" style="width:100%;"></audio>
-<p style="margin-top:12px;color:var(--text-muted);font-size:12px;">最后更新：${r.updated_at?fmtTime(r.updated_at):'—'} · report v${r.report_version}</p>`;
-    } else {
-        // mock 日报
-        body.innerHTML = `
-<div style="margin-bottom:16px;">奶奶今天精神很好～<br>血压 142/88 正常，昨晚睡了 7.5 小时。主动和小伴聊了 3 次，共 25 分钟。</div>
-<div style="color:var(--text-muted);font-size:12px;">🔧开发中：后端日报生成器联调 · 此为 mock 数据</div>`;
+        r = await http.get(`/api/v1/family/reports/daily?elder_id=${encodeURIComponent(elderId)}&business_date=${encodeURIComponent(date)}&format=json`);
+    } catch (e) {
+        // 不回退 mock：假健康数据展示给家属违反产品红线
+        const msg = e && e.message ? e.message : '请稍后重试';
+        body.innerHTML = `<div class="error-msg">日报加载失败：${escapeHtml(msg)}</div>`;
+        return;
     }
+    if (r && r.status === 'empty') {
+        body.innerHTML = `<div style="text-align:center;color:var(--text-muted);padding:40px;">今天暂无日报～</div>`;
+        return;
+    }
+    if (r && r.status === 'ready') {
+        // audio 分支 Day05 才接（format=audio 现返回 503/404），此处只渲染文字摘要
+        body.innerHTML = `
+<div style="margin-bottom:16px;line-height:1.7;">${escapeHtml(r.summary || '—')}</div>
+<p style="margin-top:12px;color:var(--text-muted);font-size:12px;">最后更新：${r.updated_at ? fmtTime(r.updated_at) : '—'} · report v${r.report_version ?? '—'}</p>`;
+        return;
+    }
+    body.innerHTML = `<div class="error-msg">日报数据格式异常，请稍后重试。</div>`;
 }
 
 // ===================== 工具 =====================
