@@ -20,6 +20,7 @@ from sqlalchemy import (
     String,
     Text,
     UniqueConstraint,
+    false,
     func,
     text,
 )
@@ -106,6 +107,11 @@ class Voiceprint(Base):
     )
     expires_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
     revoked_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    # 0011：撤销后待物理擦除的标记。撤销是库内事实、擦除是 8766 的副作用，
+    # 擦除失败不能只留一行 warn 日志；`true` 行由运维/巡检脚本补删后清位。
+    vector_delete_pending: Mapped[bool] = mapped_column(
+        Boolean, nullable=False, server_default=false()
+    )
 
 
 class VoiceprintConsent(Base):
@@ -737,6 +743,37 @@ class CareIdempotencyReceipt(Base):
             unique=True,
             postgresql_where=text("target_id IS NOT NULL"),
         ),
+    )
+
+
+class PlatformIdempotencyReceipt(Base):
+    """平台域幂等回执：`Idempotency-Key` 重放只回同一结果，不重复产生副作用。
+
+    与 care 的 `care_idempotency_receipts` 分开存：那张表的 `operation / target_id`
+    语义与工单的申请/认领审批去重口径绑定（0009 已把它拆成两条部分唯一索引），
+    跨域塞进来会把谓词再次搞复杂。这里只做 platform 域的 key → 响应快照。
+    """
+
+    __tablename__ = "platform_idempotency_receipts"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    operation: Mapped[str] = mapped_column(String(64), nullable=False)
+    actor_id: Mapped[str] = mapped_column(String(64), nullable=False)
+    idempotency_key: Mapped[str] = mapped_column(String(128), nullable=False)
+    request_hash: Mapped[str] = mapped_column(String(64), nullable=False)
+    response: Mapped[Any] = mapped_column(JSONB, nullable=False)
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), server_default=func.now(), nullable=False
+    )
+
+    __table_args__ = (
+        UniqueConstraint(
+            "operation",
+            "actor_id",
+            "idempotency_key",
+            name="uq_platform_idem_key",
+        ),
+        Index("ix_platform_idem_actor_created", "actor_id", "created_at"),
     )
 
 

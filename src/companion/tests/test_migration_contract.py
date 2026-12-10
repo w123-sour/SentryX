@@ -28,6 +28,7 @@ from companion.domain.models import (
     DailyReport,
     MedicationPlan,
     MedicationPlanChange,
+    PlatformIdempotencyReceipt,
     Preference,
     ReminderInstance,
     Room,
@@ -46,8 +47,8 @@ def script() -> ScriptDirectory:
 
 
 def test_revision_chain_is_single_head(script: ScriptDirectory) -> None:
-    """版本链必须是 0001 → … → 0009 → 0010 单 head。"""
-    assert script.get_heads() == ["0010_voiceprint_consent"]
+    """版本链必须是 0001 → … → 0010 → 0011 单 head。"""
+    assert script.get_heads() == ["0011_platform_idem"]
     assert script.get_revision("0002_add_room_no").down_revision == "0001_initial"
     assert script.get_revision("0003_platform_contract").down_revision == "0002_add_room_no"
     rev4 = script.get_revision("0004_platform_legacy_relax")
@@ -64,6 +65,8 @@ def test_revision_chain_is_single_head(script: ScriptDirectory) -> None:
     assert rev9.down_revision == "0008_care_persistence"
     rev10 = script.get_revision("0010_voiceprint_consent")
     assert rev10.down_revision == "0009_care_idem_partial_unique"
+    rev11 = script.get_revision("0011_platform_idem")
+    assert rev11.down_revision == "0010_voiceprint_consent"
     # ★ alembic 版本列已扩到 64；任何 revision ID 不得超过它，否则真库盖章失败
     assert max(len(rev.revision) for rev in script.walk_revisions()) <= 64
 
@@ -120,6 +123,26 @@ def test_voiceprint_single_active_row_in_orm() -> None:
     assert index.unique is True
     # ★ 谓词写死 revoked_at IS NULL：撤销过的历史行不进唯一空间，否则重注册必然冲突
     assert "revoked_at IS NULL" in str(index.dialect_options["postgresql"]["where"])
+
+
+def test_platform_idempotency_model_matches_0011() -> None:
+    """0011 之后 ORM 与迁移同口径：回执表唯一键 + 待擦除标记都在模型里。"""
+    table = cast(Table, PlatformIdempotencyReceipt.__table__)
+    assert table.name == "platform_idempotency_receipts"
+    assert any(c.name == "uq_platform_idem_key" for c in table.constraints)
+    assert {c.name for c in table.c} >= {
+        "id",
+        "operation",
+        "actor_id",
+        "idempotency_key",
+        "request_hash",
+        "response",
+        "created_at",
+    }
+    assert any(idx.name == "ix_platform_idem_actor_created" for idx in table.indexes)
+    pending = cast(Table, Voiceprint.__table__).c["vector_delete_pending"]
+    assert pending.nullable is False
+    assert pending.server_default is not None
 
 
 def test_services_ledger_models_match_frozen_constraints() -> None:
@@ -214,6 +237,10 @@ def test_offline_ddl_has_platform_tables_and_constraints() -> None:
     )
     assert "ck_medication_plans_version" in sql
     assert "ADD COLUMN version" in sql
+    # ★ 0011：platform 域自己一张幂等回执表 + voiceprints 待擦除标记（只加列不删列）
+    assert "CREATE TABLE platform_idempotency_receipts" in sql
+    assert "uq_platform_idem_key" in sql
+    assert "ADD COLUMN vector_delete_pending" in sql
 
 
 def test_0008_kind_check_built_after_building_backfill() -> None:

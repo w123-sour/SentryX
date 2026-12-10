@@ -15,6 +15,7 @@ from typing import Any, cast
 from companion.contracts.ports import AuthContext
 from companion.platform.http import ContractError
 from companion.platform.repository import ID_FIELD, PlatformRepository
+from companion.platform.voiceprint_api import VoiceprintService
 
 logger = logging.getLogger(__name__)
 
@@ -26,10 +27,13 @@ class PlatformPort:
         self,
         repo: PlatformRepository,
         on_binding_revoked: Callable[[str], Awaitable[None]] | None = None,
+        voiceprints: VoiceprintService | None = None,
     ) -> None:
         self._repo = repo
         # E13：设备换绑/撤销时立即关闭其语音通道的回调（main 注入 SpeechRuntime.close_device）
         self._on_binding_revoked = on_binding_revoked
+        # 声纹注册/撤销的编排层；未注入（纯配置类测试）时两个端点回 503
+        self._voiceprints = voiceprints
 
     async def execute(
         self, operation: str, actor: AuthContext, arguments: dict[str, object]
@@ -94,10 +98,36 @@ class PlatformPort:
             return result
         if operation == "revoke_access_binding":
             return await self._repo.revoke_access_binding(cast(str, arguments["binding_id"]))
+        if operation == "enroll_voiceprint":
+            body = cast(Any, arguments["body"])
+            return await self._voiceprint_service().enroll(
+                actor=actor,
+                elder_id=body.elder_id,
+                pcm_b64=body.pcm_b64,
+                sample_ms=body.sample_ms,
+                method=body.consent.method,
+                note=body.consent.note,
+                idempotency_key=cast(str, arguments["idempotency_key"]),
+            )
+        if operation == "revoke_voiceprint":
+            body = cast(Any, arguments["body"])
+            return await self._voiceprint_service().revoke(
+                actor=actor,
+                elder_id=cast(str, arguments["elder_id"]),
+                method=body.consent.method,
+                note=body.consent.note,
+            )
         if operation == "metrics":
             return "sentryx_platform_ready=1\n"
 
         raise ContractError(400, "UNKNOWN_OPERATION", "未实现的平台操作。")
+
+    def _voiceprint_service(self) -> VoiceprintService:
+        if self._voiceprints is None:
+            raise ContractError(
+                503, "VOICEPRINT_VECTOR_UNAVAILABLE", "声纹功能未装配，本实例不提供声纹接口。"
+            )
+        return self._voiceprints
 
     async def _list(self, name: str, filters: Any) -> dict[str, object]:
         items = await self._repo.list_entities(name)

@@ -1,5 +1,6 @@
 """Platform-owned public endpoints and typed configuration records."""
 
+from datetime import datetime
 from typing import Literal
 
 from fastapi import APIRouter, HTTPException, Request, Response
@@ -136,6 +137,42 @@ class AccessList(Listing):
     status: Literal["active", "revoked"] | None = None
 
 
+# ---------- 声纹注册 / 撤销（成员 4 定稿的接口口径） ----------
+
+
+class VoiceprintConsentIn(Contract):
+    """同意事实：方式二选一，工单号写 note，不收录音也不收 evidence_ref。"""
+
+    method: Literal["voice", "staff_token"]
+    note: str | None = Field(default=None, max_length=200)
+
+
+class VoiceprintEnrollIn(Contract):
+    # 护工必填；设备本人可省略，由 AuthContext 注入（传了也与上下文不一致时忽略）
+    elder_id: Id | None = None
+    pcm_b64: str = Field(min_length=1, max_length=24_000_000)  # 16 MiB → base64 约 21.3 MB
+    sample_ms: int = Field(default=6000, ge=1000, le=30000)
+    consent: VoiceprintConsentIn
+
+
+class VoiceprintEnrollOut(Contract):
+    elder_id: Id
+    voiceprint_ref: str
+    revoked_previous: bool
+    model_version: str
+    consent_id: str
+    created_at: datetime
+
+
+class VoiceprintRevokeIn(Contract):
+    consent: VoiceprintConsentIn
+
+
+class VoiceprintRevokeOut(Contract):
+    revoked_at: datetime
+    vector_deleted: bool
+
+
 def authorizer(request: Request) -> Authorizer:
     provider: Authorizer | None = request.app.state.authorizer
     if provider is None:
@@ -266,4 +303,27 @@ expose(
     "revoke_access_binding",
     AccessBinding,
     roles=OP,
+)
+
+# 声纹：设备本人与护工都能操作；设备端 elder_id 由 AuthContext 注入，路径参数只作被检查对象
+expose(
+    router,
+    "platform",
+    "POST",
+    "/voiceprints",
+    "enroll_voiceprint",
+    VoiceprintEnrollOut,
+    body=VoiceprintEnrollIn,
+    roles=("device", "staff"),
+    idempotent=True,
+)
+expose(
+    router,
+    "platform",
+    "DELETE",
+    "/voiceprints/{elder_id}",
+    "revoke_voiceprint",
+    VoiceprintRevokeOut,
+    body=VoiceprintRevokeIn,
+    roles=("device", "staff"),
 )

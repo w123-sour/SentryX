@@ -3679,6 +3679,52 @@
         "title": "Response[Room]",
         "type": "object"
       },
+      "Response_VoiceprintEnrollOut_": {
+        "additionalProperties": false,
+        "properties": {
+          "data": {
+            "$ref": "#/components/schemas/VoiceprintEnrollOut"
+          },
+          "error": {
+            "title": "Error",
+            "type": "null"
+          },
+          "trace_id": {
+            "pattern": "^[A-Za-z0-9_-]{1,64}$",
+            "title": "Trace Id",
+            "type": "string"
+          }
+        },
+        "required": [
+          "data",
+          "trace_id"
+        ],
+        "title": "Response[VoiceprintEnrollOut]",
+        "type": "object"
+      },
+      "Response_VoiceprintRevokeOut_": {
+        "additionalProperties": false,
+        "properties": {
+          "data": {
+            "$ref": "#/components/schemas/VoiceprintRevokeOut"
+          },
+          "error": {
+            "title": "Error",
+            "type": "null"
+          },
+          "trace_id": {
+            "pattern": "^[A-Za-z0-9_-]{1,64}$",
+            "title": "Trace Id",
+            "type": "string"
+          }
+        },
+        "required": [
+          "data",
+          "trace_id"
+        ],
+        "title": "Response[VoiceprintRevokeOut]",
+        "type": "object"
+      },
       "Room": {
         "additionalProperties": false,
         "properties": {
@@ -3830,6 +3876,150 @@
           "expected_version"
         ],
         "title": "RoomPatch",
+        "type": "object"
+      },
+      "VoiceprintConsentIn": {
+        "additionalProperties": false,
+        "description": "同意事实：方式二选一，工单号写 note，不收录音也不收 evidence_ref。",
+        "properties": {
+          "method": {
+            "enum": [
+              "voice",
+              "staff_token"
+            ],
+            "title": "Method",
+            "type": "string"
+          },
+          "note": {
+            "anyOf": [
+              {
+                "maxLength": 200,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Note"
+          }
+        },
+        "required": [
+          "method"
+        ],
+        "title": "VoiceprintConsentIn",
+        "type": "object"
+      },
+      "VoiceprintEnrollIn": {
+        "additionalProperties": false,
+        "properties": {
+          "consent": {
+            "$ref": "#/components/schemas/VoiceprintConsentIn"
+          },
+          "elder_id": {
+            "anyOf": [
+              {
+                "pattern": "^[A-Za-z0-9_-]{1,64}$",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Elder Id"
+          },
+          "pcm_b64": {
+            "maxLength": 24000000,
+            "minLength": 1,
+            "title": "Pcm B64",
+            "type": "string"
+          },
+          "sample_ms": {
+            "default": 6000,
+            "maximum": 30000.0,
+            "minimum": 1000.0,
+            "title": "Sample Ms",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "pcm_b64",
+          "consent"
+        ],
+        "title": "VoiceprintEnrollIn",
+        "type": "object"
+      },
+      "VoiceprintEnrollOut": {
+        "additionalProperties": false,
+        "properties": {
+          "consent_id": {
+            "title": "Consent Id",
+            "type": "string"
+          },
+          "created_at": {
+            "format": "date-time",
+            "title": "Created At",
+            "type": "string"
+          },
+          "elder_id": {
+            "pattern": "^[A-Za-z0-9_-]{1,64}$",
+            "title": "Elder Id",
+            "type": "string"
+          },
+          "model_version": {
+            "title": "Model Version",
+            "type": "string"
+          },
+          "revoked_previous": {
+            "title": "Revoked Previous",
+            "type": "boolean"
+          },
+          "voiceprint_ref": {
+            "title": "Voiceprint Ref",
+            "type": "string"
+          }
+        },
+        "required": [
+          "elder_id",
+          "voiceprint_ref",
+          "revoked_previous",
+          "model_version",
+          "consent_id",
+          "created_at"
+        ],
+        "title": "VoiceprintEnrollOut",
+        "type": "object"
+      },
+      "VoiceprintRevokeIn": {
+        "additionalProperties": false,
+        "properties": {
+          "consent": {
+            "$ref": "#/components/schemas/VoiceprintConsentIn"
+          }
+        },
+        "required": [
+          "consent"
+        ],
+        "title": "VoiceprintRevokeIn",
+        "type": "object"
+      },
+      "VoiceprintRevokeOut": {
+        "additionalProperties": false,
+        "properties": {
+          "revoked_at": {
+            "format": "date-time",
+            "title": "Revoked At",
+            "type": "string"
+          },
+          "vector_deleted": {
+            "title": "Vector Deleted",
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "revoked_at",
+          "vector_deleted"
+        ],
+        "title": "VoiceprintRevokeOut",
         "type": "object"
       }
     },
@@ -8583,6 +8773,243 @@
           }
         ],
         "summary": "Update Room",
+        "tags": [
+          "platform"
+        ]
+      }
+    },
+    "/api/v1/voiceprints": {
+      "post": {
+        "operationId": "enroll_voiceprint",
+        "parameters": [
+          {
+            "in": "header",
+            "name": "Idempotency-Key",
+            "required": true,
+            "schema": {
+              "maxLength": 128,
+              "minLength": 1,
+              "title": "Idempotency-Key",
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/VoiceprintEnrollIn"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Response_VoiceprintEnrollOut_"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "Bad Request"
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "Unauthorized"
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "Forbidden"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "Not Found"
+          },
+          "409": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "Conflict"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "Unprocessable Entity"
+          },
+          "503": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "Service Unavailable"
+          }
+        },
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
+        "summary": "Enroll Voiceprint",
+        "tags": [
+          "platform"
+        ]
+      }
+    },
+    "/api/v1/voiceprints/{elder_id}": {
+      "delete": {
+        "operationId": "revoke_voiceprint",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "elder_id",
+            "required": true,
+            "schema": {
+              "pattern": "^[A-Za-z0-9_-]{1,64}$",
+              "title": "Elder Id",
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/VoiceprintRevokeIn"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Response_VoiceprintRevokeOut_"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "Bad Request"
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "Unauthorized"
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "Forbidden"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "Not Found"
+          },
+          "409": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "Conflict"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "Unprocessable Entity"
+          },
+          "503": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "Service Unavailable"
+          }
+        },
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
+        "summary": "Revoke Voiceprint",
         "tags": [
           "platform"
         ]

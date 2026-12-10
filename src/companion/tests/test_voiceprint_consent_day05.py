@@ -13,6 +13,7 @@ from __future__ import annotations
 
 import os
 from collections.abc import AsyncGenerator
+from datetime import datetime
 from typing import Any, cast
 
 import pytest
@@ -166,10 +167,10 @@ async def test_revoke_is_soft_delete_and_audited(
     enrolled = await registry.enroll(
         elder_id=ELDER, actor_id=ACTOR, actor_role="device", method="voice"
     )
-    affected = await registry.revoke(
+    revoked_at = await registry.revoke(
         elder_id=ELDER, actor_id="staff-2", actor_role="staff", method="staff_token"
     )
-    assert affected == 1
+    assert isinstance(revoked_at, datetime)
     assert await registry.active(ELDER) is None
 
     factory = registry.session_factory

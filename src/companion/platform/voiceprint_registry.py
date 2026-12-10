@@ -34,16 +34,8 @@ from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from companion.domain.models import Voiceprint, VoiceprintConsent
 from companion.platform.http import ContractError
+from companion.platform.voiceprint_api import DEFAULT_TTL
 from companion.security.auth import IdentityType
-
-DEFAULT_TTL = timedelta(days=365)
-"""库里的有效期只是镜像，不是真相。
-
-语音侧（成员 4）从 #79 起把向量长期落盘、不再按 72 小时清理，`voiceprint_ref` 由
-`vpr_ + HMAC(secret, elder_id)[:24]` 派生、同一长者恒定，重注册在同一位覆盖。
-所以库里的 TTL 必须按年记：写 72 小时会让每条记录第二天就"过期"，护工天天重录。
-真正让声纹失效的是 `revoke`（软删除 + 8766 DELETE），不是这个字段。
-"""
 
 CONSENT_ACTIONS = ("enroll", "revoke", "renew")
 CONSENT_METHODS = ("voice", "staff_token")
@@ -128,10 +120,13 @@ class SqlVoiceprintRegistry:
         now = datetime.now(UTC)
         try:
             async with self._tx() as session:
-                await session.execute(
-                    update(Voiceprint)
-                    .where(Voiceprint.elder_id == elder_id, Voiceprint.revoked_at.is_(None))
-                    .values(revoked_at=now)
+                revoked = cast(
+                    CursorResult[Any],
+                    await session.execute(
+                        update(Voiceprint)
+                        .where(Voiceprint.elder_id == elder_id, Voiceprint.revoked_at.is_(None))
+                        .values(revoked_at=now)
+                    ),
                 )
                 row = Voiceprint(
                     elder_id=elder_id,
@@ -155,6 +150,8 @@ class SqlVoiceprintRegistry:
                 await session.flush()
                 enrolled = _row_dict(row)
                 enrolled["consent_id"] = consent.consent_id
+                # 交给 API 层填 `revoked_previous`：重注册 = 撤销旧行 + 插新行
+                enrolled["revoked_previous"] = (revoked.rowcount or 0) > 0
                 return enrolled
         except IntegrityError as error:
             # 并发重注册撞上部分唯一索引：后到的整体回滚，调用方重试或先撤销
@@ -170,8 +167,8 @@ class SqlVoiceprintRegistry:
         actor_role: str,
         method: str,
         note: str | None = None,
-    ) -> int:
-        """撤销有效声纹（软删除），返回受影响行数；没有有效声纹回 404。"""
+    ) -> datetime:
+        """撤销有效声纹（软删除），返回撤销时刻；没有有效声纹回 404。"""
         ensure_consent_allowed(actor_role, "revoke")
         if method not in CONSENT_METHODS:
             raise ContractError(422, "VOICEPRINT_CONSENT_INVALID", "未知的声纹同意方式。")
@@ -183,7 +180,7 @@ class SqlVoiceprintRegistry:
                 await session.execute(
                     update(Voiceprint)
                     .where(Voiceprint.elder_id == elder_id, Voiceprint.revoked_at.is_(None))
-                    .values(revoked_at=now)
+                    .values(revoked_at=now, vector_delete_pending=True)
                 ),
             )
             affected = result.rowcount or 0
@@ -201,7 +198,16 @@ class SqlVoiceprintRegistry:
                     created_at=now,
                 )
             )
-            return affected
+            return now
+
+    async def clear_vector_pending(self, elder_id: str) -> None:
+        """擦除成功后清待办标记；失败时留着，运维按 `vector_delete_pending=true` 补删。"""
+        async with self._tx() as session:
+            await session.execute(
+                update(Voiceprint)
+                .where(Voiceprint.elder_id == elder_id, Voiceprint.revoked_at.is_not(None))
+                .values(vector_delete_pending=False)
+            )
 
     async def active(self, elder_id: str) -> dict[str, Any] | None:
         """当前有效声纹；被撤销或已过期都算没有。"""
