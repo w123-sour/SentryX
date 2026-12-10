@@ -91,7 +91,7 @@ def upgrade() -> None:
             "action IN ('enroll', 'revoke', 'renew')", name="ck_voiceprint_consents_action"
         ),
         sa.CheckConstraint(
-            "actor_role IN ('device', 'staff', 'family')",
+            "actor_role IN ('device', 'staff')",
             name="ck_voiceprint_consents_actor_role",
         ),
         sa.CheckConstraint(
@@ -103,6 +103,9 @@ def upgrade() -> None:
 
 
 def downgrade() -> None:
+    # ★ 回退后 `revoked_at` 整列丢失：撤销过的历史行会被重新视为"有效"，同一长者
+    #   可能重新出现多条有效声纹。回退前先人工清理（删掉不该再算有效的行），
+    #   回退后也要跑一遍核查；这不是无损操作，不能当普通降级看。
     op.drop_index("ix_voiceprint_consents_elder_created", table_name=_CONSENTS)
     op.drop_index("ix_voiceprint_consents_elder_id", table_name=_CONSENTS)
     op.drop_table(_CONSENTS)

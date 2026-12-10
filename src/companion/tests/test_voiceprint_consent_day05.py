@@ -188,6 +188,17 @@ async def test_revoke_is_soft_delete_and_audited(
     assert consents[0]["actor_id"] == "staff-2"
 
 
+async def test_default_ttl_is_one_year(
+    registry: SqlVoiceprintRegistry,
+) -> None:
+    """向量长期落盘，库里的有效期按年记；写 72 小时会让记录第二天就"过期"。"""
+    enrolled = await registry.enroll(
+        elder_id=ELDER, actor_id=ACTOR, actor_role="device", method="voice"
+    )
+    delta = enrolled["expires_at"] - enrolled["created_at"]
+    assert 364 <= delta.days <= 366
+
+
 async def test_revoke_without_active_returns_404(
     registry: SqlVoiceprintRegistry,
 ) -> None:
@@ -199,16 +210,17 @@ async def test_revoke_without_active_returns_404(
 async def test_check_constraint_rejects_unknown_role(
     registry: SqlVoiceprintRegistry,
 ) -> None:
-    """绕过写入口直接塞未知角色：库层 CHECK 必须拒绝，审计表不留野值。"""
-    with pytest.raises(IntegrityError):
-        async with registry.session_factory() as session, session.begin():
-            session.add(
-                VoiceprintConsent(
-                    consent_id=consent_id(),
-                    elder_id=ELDER,
-                    actor_id="admin-1",
-                    actor_role="admin",
-                    action="enroll",
-                    method="voice",
+    """绕过写入口直接塞未知角色/家属：库层 CHECK 必须拒绝，审计表不留野值。"""
+    for role in ("admin", "family"):
+        with pytest.raises(IntegrityError):
+            async with registry.session_factory() as session, session.begin():
+                session.add(
+                    VoiceprintConsent(
+                        consent_id=consent_id(),
+                        elder_id=ELDER,
+                        actor_id=f"{role}-1",
+                        actor_role=role,
+                        action="enroll",
+                        method="voice",
+                    )
                 )
-            )

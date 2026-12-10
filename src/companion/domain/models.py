@@ -87,8 +87,8 @@ class Elder(Base):
 class Voiceprint(Base):
     """声纹注册库，只存元数据。
 
-    `embedding` 为 CAM++ 192 维向量，自 `0005` 起可空：真实向量由语音服务存在自己
-    本地并按 72 小时清理（PRD §13），业务库不落真实向量；该列只供 CI 固定向量取证。
+    `embedding` 为 CAM++ 192 维向量，自 `0005` 起可空：真实向量由语音服务自己保管
+    （#79 起长期落盘，不再按 72 小时清理），业务库不落真实向量；该列只供 CI 固定向量取证。
 
     `revoked_at` 自 `0010` 起：同一长者同时只允许一条有效声纹（`revoked_at IS NULL`），
     由部分唯一索引 `uq_voiceprints_elder_active` 兜底。重注册时旧行置 `revoked_at`，
@@ -133,7 +133,7 @@ class VoiceprintConsent(Base):
             "action IN ('enroll', 'revoke', 'renew')", name="ck_voiceprint_consents_action"
         ),
         CheckConstraint(
-            "actor_role IN ('device', 'staff', 'family')",
+            "actor_role IN ('device', 'staff')",
             name="ck_voiceprint_consents_actor_role",
         ),
         CheckConstraint("method IN ('voice', 'staff_token')", name="ck_voiceprint_consents_method"),

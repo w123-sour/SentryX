@@ -8,6 +8,10 @@
   再插新行；并发抢同一位长者时由部分唯一索引 `uq_voiceprints_elder_active` 兜底，
   冲突转 409，不让 `IntegrityError` 冒成 500；
 - **同意审计与注册同事务**：审计写不进去，注册就整体回滚——不允许「有向量没同意记录」；
+- **装配顺序（成员 4 定稿，接 `POST /platform/voiceprints` 时按这个来）**：先调 8766
+  `enroll`（`voiceprint_ref` 恒定、覆盖写），成功后再写库；8766 失败直接 503、库里什么都不留；
+  写库 409（并发输家）不做补偿删除——ref 恒定，8766 里那条向量只可能属于同一长者，
+  赢家的有效记录就是它的同意依据，删了反而误伤；
 - **不接收 `elder_id` 以外的身份参数**：`elder_id` 必须由调用方从
   `runtime_context` / 授权层取，本模块不校验也不推断（硬规则「语音服务不授权」）。
 
@@ -32,8 +36,14 @@ from companion.domain.models import Voiceprint, VoiceprintConsent
 from companion.platform.http import ContractError
 from companion.security.auth import IdentityType
 
-DEFAULT_TTL = timedelta(hours=72)
-"""与语音服务内存向量的 72 小时清理期限对齐：库里的有效期只是镜像，不是真相。"""
+DEFAULT_TTL = timedelta(days=365)
+"""库里的有效期只是镜像，不是真相。
+
+语音侧（成员 4）从 #79 起把向量长期落盘、不再按 72 小时清理，`voiceprint_ref` 由
+`vpr_ + HMAC(secret, elder_id)[:24]` 派生、同一长者恒定，重注册在同一位覆盖。
+所以库里的 TTL 必须按年记：写 72 小时会让每条记录第二天就"过期"，护工天天重录。
+真正让声纹失效的是 `revoke`（软删除 + 8766 DELETE），不是这个字段。
+"""
 
 CONSENT_ACTIONS = ("enroll", "revoke", "renew")
 CONSENT_METHODS = ("voice", "staff_token")
