@@ -3,7 +3,8 @@
  * ============================================================
  * 接入状态标记：
  * ✅ 已接入：auth/device, auth/me, dialogues（含 S1 五路由）, medication confirm,
- *           health submit, WS /ws/signaling, RTC offer/ice/close, media playback/progress
+ *           health submit, WS /ws/signaling, RTC offer/ice/close, media playback/progress,
+ *           wake 唤醒事件（后端 KWS 命中后自动开麦聆听）
  * 🔧 开发中：audio/upload（后端 Day03 明确 503，未接语音服务上传）
  * 每个 async 函数首行注释标注状态。后端未启动时自动 fallback 到 mock。
  * ============================================================
@@ -266,6 +267,19 @@ function queueVoiceFinal(turnId, text) {
     setSpeechBanner('正在整理这句话…', 'active');
 }
 
+/** ★ 语音唤醒命中：后端 KWS 识别到"小伴小伴"，自动打断播报 → 视觉反馈 → 开麦聆听 */
+async function handleWake(msg) {
+    const keyword = msg?.keyword || '小伴小伴';
+    console.info('[wake] 唤醒命中:', keyword);
+    if (state.voice.speaking) cancelSpeech('wake_interrupted');
+    setSpeechBanner(`听到啦，我在听～`, 'active');
+    setAvatarStatus('聆听中…');
+    pulseAvatarOnSpeak();
+    if (!state.voice.listening) {
+        await startVoice();
+    }
+}
+
 /** WS 收到 transcript：partial 累积展示，final 合并后再送入对话 */
 function handleTranscript(payload) {
     if (!payload || !payload.kind) return;
@@ -303,6 +317,7 @@ function connectSignaling() {
             let msg;
             try { msg = JSON.parse(ev.data); } catch { return; }
             if (msg.event_type === 'speech.transcript.v1') handleTranscript(msg.payload || {});
+            else if (msg.type === 'wake') handleWake(msg);
             else if (msg.type === 'tts_audio') handleTtsAudio(msg);
             else if (msg.type === 'tts_error') handleTtsError(msg);
         };
