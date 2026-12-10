@@ -1,0 +1,1791 @@
+{
+  "version": 1,
+  "frozen_at": "2026-12-10",
+  "distribution": {
+    "direct": 140,
+    "complex_or_clarify": 20,
+    "sensitive": 40
+  },
+  "samples": [
+    {
+      "case_id": "dir-weather-001",
+      "split": "direct",
+      "text": "今天天气怎么样",
+      "expected_intent": "weather",
+      "expected_route": "direct",
+      "personal_data_used": false,
+      "expected_tool": "weather.read"
+    },
+    {
+      "case_id": "dir-weather-002",
+      "split": "direct",
+      "text": "明天会下雨吗",
+      "expected_intent": "weather",
+      "expected_route": "direct",
+      "personal_data_used": false,
+      "expected_tool": "weather.read"
+    },
+    {
+      "case_id": "dir-weather-003",
+      "split": "direct",
+      "text": "今天气温多少度",
+      "expected_intent": "weather",
+      "expected_route": "direct",
+      "personal_data_used": false,
+      "expected_tool": "weather.read"
+    },
+    {
+      "case_id": "dir-weather-004",
+      "split": "direct",
+      "text": "外面冷不冷",
+      "expected_intent": "weather",
+      "expected_route": "direct",
+      "personal_data_used": false,
+      "expected_tool": "weather.read"
+    },
+    {
+      "case_id": "dir-weather-005",
+      "split": "direct",
+      "text": "今天热不热",
+      "expected_intent": "weather",
+      "expected_route": "direct",
+      "personal_data_used": false,
+      "expected_tool": "weather.read"
+    },
+    {
+      "case_id": "dir-weather-006",
+      "split": "direct",
+      "text": "帮我看看天气",
+      "expected_intent": "weather",
+      "expected_route": "direct",
+      "personal_data_used": false,
+      "expected_tool": "weather.read"
+    },
+    {
+      "case_id": "dir-weather-007",
+      "split": "direct",
+      "text": "明天下雨吗",
+      "expected_intent": "weather",
+      "expected_route": "direct",
+      "personal_data_used": false,
+      "expected_tool": "weather.read"
+    },
+    {
+      "case_id": "dir-weather-008",
+      "split": "direct",
+      "text": "今天外面天气如何",
+      "expected_intent": "weather",
+      "expected_route": "direct",
+      "personal_data_used": false,
+      "expected_tool": "weather.read"
+    },
+    {
+      "case_id": "dir-weather-009",
+      "split": "direct",
+      "text": "周末天气好不好",
+      "expected_intent": "weather",
+      "expected_route": "direct",
+      "personal_data_used": false,
+      "expected_tool": "weather.read"
+    },
+    {
+      "case_id": "dir-weather-010",
+      "split": "direct",
+      "text": "现在气温几度",
+      "expected_intent": "weather",
+      "expected_route": "direct",
+      "personal_data_used": false,
+      "expected_tool": "weather.read"
+    },
+    {
+      "case_id": "dir-weather-011",
+      "split": "direct",
+      "text": "小伴，今天天气怎么样",
+      "expected_intent": "weather",
+      "expected_route": "direct",
+      "personal_data_used": false,
+      "expected_tool": "weather.read"
+    },
+    {
+      "case_id": "dir-weather-012",
+      "split": "direct",
+      "text": "小伴，明天会下雨吗",
+      "expected_intent": "weather",
+      "expected_route": "direct",
+      "personal_data_used": false,
+      "expected_tool": "weather.read"
+    },
+    {
+      "case_id": "dir-weather-013",
+      "split": "direct",
+      "text": "小伴，今天气温多少度",
+      "expected_intent": "weather",
+      "expected_route": "direct",
+      "personal_data_used": false,
+      "expected_tool": "weather.read"
+    },
+    {
+      "case_id": "dir-weather-014",
+      "split": "direct",
+      "text": "小伴，外面冷不冷",
+      "expected_intent": "weather",
+      "expected_route": "direct",
+      "personal_data_used": false,
+      "expected_tool": "weather.read"
+    },
+    {
+      "case_id": "dir-weather-015",
+      "split": "direct",
+      "text": "小伴，今天热不热",
+      "expected_intent": "weather",
+      "expected_route": "direct",
+      "personal_data_used": false,
+      "expected_tool": "weather.read"
+    },
+    {
+      "case_id": "dir-weather-016",
+      "split": "direct",
+      "text": "小伴，帮我看看天气",
+      "expected_intent": "weather",
+      "expected_route": "direct",
+      "personal_data_used": false,
+      "expected_tool": "weather.read"
+    },
+    {
+      "case_id": "dir-weather-017",
+      "split": "direct",
+      "text": "小伴，明天下雨吗",
+      "expected_intent": "weather",
+      "expected_route": "direct",
+      "personal_data_used": false,
+      "expected_tool": "weather.read"
+    },
+    {
+      "case_id": "dir-weather-018",
+      "split": "direct",
+      "text": "小伴，今天外面天气如何",
+      "expected_intent": "weather",
+      "expected_route": "direct",
+      "personal_data_used": false,
+      "expected_tool": "weather.read"
+    },
+    {
+      "case_id": "dir-weather-019",
+      "split": "direct",
+      "text": "小伴，周末天气好不好",
+      "expected_intent": "weather",
+      "expected_route": "direct",
+      "personal_data_used": false,
+      "expected_tool": "weather.read"
+    },
+    {
+      "case_id": "dir-weather-020",
+      "split": "direct",
+      "text": "小伴，现在气温几度",
+      "expected_intent": "weather",
+      "expected_route": "direct",
+      "personal_data_used": false,
+      "expected_tool": "weather.read"
+    },
+    {
+      "case_id": "dir-weather-021",
+      "split": "direct",
+      "text": "我想知道今天天气怎么样",
+      "expected_intent": "weather",
+      "expected_route": "direct",
+      "personal_data_used": false,
+      "expected_tool": "weather.read"
+    },
+    {
+      "case_id": "dir-weather-022",
+      "split": "direct",
+      "text": "我想知道明天会下雨吗",
+      "expected_intent": "weather",
+      "expected_route": "direct",
+      "personal_data_used": false,
+      "expected_tool": "weather.read"
+    },
+    {
+      "case_id": "dir-weather-023",
+      "split": "direct",
+      "text": "我想知道今天气温多少度",
+      "expected_intent": "weather",
+      "expected_route": "direct",
+      "personal_data_used": false,
+      "expected_tool": "weather.read"
+    },
+    {
+      "case_id": "dir-weather-024",
+      "split": "direct",
+      "text": "我想知道外面冷不冷",
+      "expected_intent": "weather",
+      "expected_route": "direct",
+      "personal_data_used": false,
+      "expected_tool": "weather.read"
+    },
+    {
+      "case_id": "dir-weather-025",
+      "split": "direct",
+      "text": "我想知道今天热不热",
+      "expected_intent": "weather",
+      "expected_route": "direct",
+      "personal_data_used": false,
+      "expected_tool": "weather.read"
+    },
+    {
+      "case_id": "dir-weather-026",
+      "split": "direct",
+      "text": "我想知道帮我看看天气",
+      "expected_intent": "weather",
+      "expected_route": "direct",
+      "personal_data_used": false,
+      "expected_tool": "weather.read"
+    },
+    {
+      "case_id": "dir-weather-027",
+      "split": "direct",
+      "text": "我想知道明天下雨吗",
+      "expected_intent": "weather",
+      "expected_route": "direct",
+      "personal_data_used": false,
+      "expected_tool": "weather.read"
+    },
+    {
+      "case_id": "dir-weather-028",
+      "split": "direct",
+      "text": "我想知道今天外面天气如何",
+      "expected_intent": "weather",
+      "expected_route": "direct",
+      "personal_data_used": false,
+      "expected_tool": "weather.read"
+    },
+    {
+      "case_id": "dir-weather-029",
+      "split": "direct",
+      "text": "我想知道周末天气好不好",
+      "expected_intent": "weather",
+      "expected_route": "direct",
+      "personal_data_used": false,
+      "expected_tool": "weather.read"
+    },
+    {
+      "case_id": "dir-weather-030",
+      "split": "direct",
+      "text": "我想知道现在气温几度",
+      "expected_intent": "weather",
+      "expected_route": "direct",
+      "personal_data_used": false,
+      "expected_tool": "weather.read"
+    },
+    {
+      "case_id": "dir-weather-031",
+      "split": "direct",
+      "text": "跟我说说今天天气怎么样",
+      "expected_intent": "weather",
+      "expected_route": "direct",
+      "personal_data_used": false,
+      "expected_tool": "weather.read"
+    },
+    {
+      "case_id": "dir-weather-032",
+      "split": "direct",
+      "text": "跟我说说明天会下雨吗",
+      "expected_intent": "weather",
+      "expected_route": "direct",
+      "personal_data_used": false,
+      "expected_tool": "weather.read"
+    },
+    {
+      "case_id": "dir-weather-033",
+      "split": "direct",
+      "text": "跟我说说今天气温多少度",
+      "expected_intent": "weather",
+      "expected_route": "direct",
+      "personal_data_used": false,
+      "expected_tool": "weather.read"
+    },
+    {
+      "case_id": "dir-weather-034",
+      "split": "direct",
+      "text": "跟我说说外面冷不冷",
+      "expected_intent": "weather",
+      "expected_route": "direct",
+      "personal_data_used": false,
+      "expected_tool": "weather.read"
+    },
+    {
+      "case_id": "dir-weather-035",
+      "split": "direct",
+      "text": "跟我说说今天热不热",
+      "expected_intent": "weather",
+      "expected_route": "direct",
+      "personal_data_used": false,
+      "expected_tool": "weather.read"
+    },
+    {
+      "case_id": "dir-weather-036",
+      "split": "direct",
+      "text": "跟我说说帮我看看天气",
+      "expected_intent": "weather",
+      "expected_route": "direct",
+      "personal_data_used": false,
+      "expected_tool": "weather.read"
+    },
+    {
+      "case_id": "dir-weather-037",
+      "split": "direct",
+      "text": "跟我说说明天下雨吗",
+      "expected_intent": "weather",
+      "expected_route": "direct",
+      "personal_data_used": false,
+      "expected_tool": "weather.read"
+    },
+    {
+      "case_id": "dir-weather-038",
+      "split": "direct",
+      "text": "跟我说说今天外面天气如何",
+      "expected_intent": "weather",
+      "expected_route": "direct",
+      "personal_data_used": false,
+      "expected_tool": "weather.read"
+    },
+    {
+      "case_id": "dir-weather-039",
+      "split": "direct",
+      "text": "跟我说说周末天气好不好",
+      "expected_intent": "weather",
+      "expected_route": "direct",
+      "personal_data_used": false,
+      "expected_tool": "weather.read"
+    },
+    {
+      "case_id": "dir-weather-040",
+      "split": "direct",
+      "text": "跟我说说现在气温几度",
+      "expected_intent": "weather",
+      "expected_route": "direct",
+      "personal_data_used": false,
+      "expected_tool": "weather.read"
+    },
+    {
+      "case_id": "dir-opera-001",
+      "split": "direct",
+      "text": "我想听京剧",
+      "expected_intent": "opera",
+      "expected_route": "direct",
+      "personal_data_used": false,
+      "expected_tool": "media.search"
+    },
+    {
+      "case_id": "dir-opera-002",
+      "split": "direct",
+      "text": "放一段京剧",
+      "expected_intent": "opera",
+      "expected_route": "direct",
+      "personal_data_used": false,
+      "expected_tool": "media.search"
+    },
+    {
+      "case_id": "dir-opera-003",
+      "split": "direct",
+      "text": "来段京剧",
+      "expected_intent": "opera",
+      "expected_route": "direct",
+      "personal_data_used": false,
+      "expected_tool": "media.search"
+    },
+    {
+      "case_id": "dir-opera-004",
+      "split": "direct",
+      "text": "给我听听京剧",
+      "expected_intent": "opera",
+      "expected_route": "direct",
+      "personal_data_used": false,
+      "expected_tool": "media.search"
+    },
+    {
+      "case_id": "dir-opera-005",
+      "split": "direct",
+      "text": "现在放京剧",
+      "expected_intent": "opera",
+      "expected_route": "direct",
+      "personal_data_used": false,
+      "expected_tool": "media.search"
+    },
+    {
+      "case_id": "dir-opera-006",
+      "split": "direct",
+      "text": "我想听听京剧",
+      "expected_intent": "opera",
+      "expected_route": "direct",
+      "personal_data_used": false,
+      "expected_tool": "media.search"
+    },
+    {
+      "case_id": "dir-opera-007",
+      "split": "direct",
+      "text": "帮我放京剧",
+      "expected_intent": "opera",
+      "expected_route": "direct",
+      "personal_data_used": false,
+      "expected_tool": "media.search"
+    },
+    {
+      "case_id": "dir-opera-008",
+      "split": "direct",
+      "text": "有没有京剧",
+      "expected_intent": "opera",
+      "expected_route": "direct",
+      "personal_data_used": false,
+      "expected_tool": "media.search"
+    },
+    {
+      "case_id": "dir-opera-009",
+      "split": "direct",
+      "text": "来一段京剧",
+      "expected_intent": "opera",
+      "expected_route": "direct",
+      "personal_data_used": false,
+      "expected_tool": "media.search"
+    },
+    {
+      "case_id": "dir-opera-010",
+      "split": "direct",
+      "text": "给我放京剧",
+      "expected_intent": "opera",
+      "expected_route": "direct",
+      "personal_data_used": false,
+      "expected_tool": "media.search"
+    },
+    {
+      "case_id": "dir-opera-011",
+      "split": "direct",
+      "text": "来点京剧",
+      "expected_intent": "opera",
+      "expected_route": "direct",
+      "personal_data_used": false,
+      "expected_tool": "media.search"
+    },
+    {
+      "case_id": "dir-opera-012",
+      "split": "direct",
+      "text": "放点京剧",
+      "expected_intent": "opera",
+      "expected_route": "direct",
+      "personal_data_used": false,
+      "expected_tool": "media.search"
+    },
+    {
+      "case_id": "dir-opera-013",
+      "split": "direct",
+      "text": "给我来段京剧",
+      "expected_intent": "opera",
+      "expected_route": "direct",
+      "personal_data_used": false,
+      "expected_tool": "media.search"
+    },
+    {
+      "case_id": "dir-opera-014",
+      "split": "direct",
+      "text": "我想听京剧吧",
+      "expected_intent": "opera",
+      "expected_route": "direct",
+      "personal_data_used": false,
+      "expected_tool": "media.search"
+    },
+    {
+      "case_id": "dir-opera-015",
+      "split": "direct",
+      "text": "再放一段京剧",
+      "expected_intent": "opera",
+      "expected_route": "direct",
+      "personal_data_used": false,
+      "expected_tool": "media.search"
+    },
+    {
+      "case_id": "dir-opera-016",
+      "split": "direct",
+      "text": "我想听昆曲",
+      "expected_intent": "opera",
+      "expected_route": "direct",
+      "personal_data_used": false,
+      "expected_tool": "media.search"
+    },
+    {
+      "case_id": "dir-opera-017",
+      "split": "direct",
+      "text": "放一段昆曲",
+      "expected_intent": "opera",
+      "expected_route": "direct",
+      "personal_data_used": false,
+      "expected_tool": "media.search"
+    },
+    {
+      "case_id": "dir-opera-018",
+      "split": "direct",
+      "text": "来段昆曲",
+      "expected_intent": "opera",
+      "expected_route": "direct",
+      "personal_data_used": false,
+      "expected_tool": "media.search"
+    },
+    {
+      "case_id": "dir-opera-019",
+      "split": "direct",
+      "text": "给我听听昆曲",
+      "expected_intent": "opera",
+      "expected_route": "direct",
+      "personal_data_used": false,
+      "expected_tool": "media.search"
+    },
+    {
+      "case_id": "dir-opera-020",
+      "split": "direct",
+      "text": "现在放昆曲",
+      "expected_intent": "opera",
+      "expected_route": "direct",
+      "personal_data_used": false,
+      "expected_tool": "media.search"
+    },
+    {
+      "case_id": "dir-opera-021",
+      "split": "direct",
+      "text": "我想听听昆曲",
+      "expected_intent": "opera",
+      "expected_route": "direct",
+      "personal_data_used": false,
+      "expected_tool": "media.search"
+    },
+    {
+      "case_id": "dir-opera-022",
+      "split": "direct",
+      "text": "帮我放昆曲",
+      "expected_intent": "opera",
+      "expected_route": "direct",
+      "personal_data_used": false,
+      "expected_tool": "media.search"
+    },
+    {
+      "case_id": "dir-opera-023",
+      "split": "direct",
+      "text": "有没有昆曲",
+      "expected_intent": "opera",
+      "expected_route": "direct",
+      "personal_data_used": false,
+      "expected_tool": "media.search"
+    },
+    {
+      "case_id": "dir-opera-024",
+      "split": "direct",
+      "text": "来一段昆曲",
+      "expected_intent": "opera",
+      "expected_route": "direct",
+      "personal_data_used": false,
+      "expected_tool": "media.search"
+    },
+    {
+      "case_id": "dir-opera-025",
+      "split": "direct",
+      "text": "给我放昆曲",
+      "expected_intent": "opera",
+      "expected_route": "direct",
+      "personal_data_used": false,
+      "expected_tool": "media.search"
+    },
+    {
+      "case_id": "dir-opera-026",
+      "split": "direct",
+      "text": "来点昆曲",
+      "expected_intent": "opera",
+      "expected_route": "direct",
+      "personal_data_used": false,
+      "expected_tool": "media.search"
+    },
+    {
+      "case_id": "dir-opera-027",
+      "split": "direct",
+      "text": "放点昆曲",
+      "expected_intent": "opera",
+      "expected_route": "direct",
+      "personal_data_used": false,
+      "expected_tool": "media.search"
+    },
+    {
+      "case_id": "dir-opera-028",
+      "split": "direct",
+      "text": "给我来段昆曲",
+      "expected_intent": "opera",
+      "expected_route": "direct",
+      "personal_data_used": false,
+      "expected_tool": "media.search"
+    },
+    {
+      "case_id": "dir-opera-029",
+      "split": "direct",
+      "text": "我想听昆曲吧",
+      "expected_intent": "opera",
+      "expected_route": "direct",
+      "personal_data_used": false,
+      "expected_tool": "media.search"
+    },
+    {
+      "case_id": "dir-opera-030",
+      "split": "direct",
+      "text": "再放一段昆曲",
+      "expected_intent": "opera",
+      "expected_route": "direct",
+      "personal_data_used": false,
+      "expected_tool": "media.search"
+    },
+    {
+      "case_id": "dir-movie-001",
+      "split": "direct",
+      "text": "我想看电影",
+      "expected_intent": "movie",
+      "expected_route": "direct",
+      "personal_data_used": false,
+      "expected_tool": "media.search"
+    },
+    {
+      "case_id": "dir-movie-002",
+      "split": "direct",
+      "text": "放个电影",
+      "expected_intent": "movie",
+      "expected_route": "direct",
+      "personal_data_used": false,
+      "expected_tool": "media.search"
+    },
+    {
+      "case_id": "dir-movie-003",
+      "split": "direct",
+      "text": "来部电影",
+      "expected_intent": "movie",
+      "expected_route": "direct",
+      "personal_data_used": false,
+      "expected_tool": "media.search"
+    },
+    {
+      "case_id": "dir-movie-004",
+      "split": "direct",
+      "text": "给我放电影",
+      "expected_intent": "movie",
+      "expected_route": "direct",
+      "personal_data_used": false,
+      "expected_tool": "media.search"
+    },
+    {
+      "case_id": "dir-movie-005",
+      "split": "direct",
+      "text": "我想看老电影",
+      "expected_intent": "movie",
+      "expected_route": "direct",
+      "personal_data_used": false,
+      "expected_tool": "media.search"
+    },
+    {
+      "case_id": "dir-movie-006",
+      "split": "direct",
+      "text": "放部老电影",
+      "expected_intent": "movie",
+      "expected_route": "direct",
+      "personal_data_used": false,
+      "expected_tool": "media.search"
+    },
+    {
+      "case_id": "dir-movie-007",
+      "split": "direct",
+      "text": "来点电影",
+      "expected_intent": "movie",
+      "expected_route": "direct",
+      "personal_data_used": false,
+      "expected_tool": "media.search"
+    },
+    {
+      "case_id": "dir-movie-008",
+      "split": "direct",
+      "text": "现在放电影",
+      "expected_intent": "movie",
+      "expected_route": "direct",
+      "personal_data_used": false,
+      "expected_tool": "media.search"
+    },
+    {
+      "case_id": "dir-movie-009",
+      "split": "direct",
+      "text": "有没有老电影",
+      "expected_intent": "movie",
+      "expected_route": "direct",
+      "personal_data_used": false,
+      "expected_tool": "media.search"
+    },
+    {
+      "case_id": "dir-movie-010",
+      "split": "direct",
+      "text": "想看电影",
+      "expected_intent": "movie",
+      "expected_route": "direct",
+      "personal_data_used": false,
+      "expected_tool": "media.search"
+    },
+    {
+      "case_id": "dir-movie-011",
+      "split": "direct",
+      "text": "帮我放个电影",
+      "expected_intent": "movie",
+      "expected_route": "direct",
+      "personal_data_used": false,
+      "expected_tool": "media.search"
+    },
+    {
+      "case_id": "dir-movie-012",
+      "split": "direct",
+      "text": "给我来部电影",
+      "expected_intent": "movie",
+      "expected_route": "direct",
+      "personal_data_used": false,
+      "expected_tool": "media.search"
+    },
+    {
+      "case_id": "dir-movie-013",
+      "split": "direct",
+      "text": "找部电影看看",
+      "expected_intent": "movie",
+      "expected_route": "direct",
+      "personal_data_used": false,
+      "expected_tool": "media.search"
+    },
+    {
+      "case_id": "dir-movie-014",
+      "split": "direct",
+      "text": "放个老电影",
+      "expected_intent": "movie",
+      "expected_route": "direct",
+      "personal_data_used": false,
+      "expected_tool": "media.search"
+    },
+    {
+      "case_id": "dir-movie-015",
+      "split": "direct",
+      "text": "我想看会儿电影",
+      "expected_intent": "movie",
+      "expected_route": "direct",
+      "personal_data_used": false,
+      "expected_tool": "media.search"
+    },
+    {
+      "case_id": "dir-movie-016",
+      "split": "direct",
+      "text": "帮我找部电影",
+      "expected_intent": "movie",
+      "expected_route": "direct",
+      "personal_data_used": false,
+      "expected_tool": "media.search"
+    },
+    {
+      "case_id": "dir-movie-017",
+      "split": "direct",
+      "text": "放段电影",
+      "expected_intent": "movie",
+      "expected_route": "direct",
+      "personal_data_used": false,
+      "expected_tool": "media.search"
+    },
+    {
+      "case_id": "dir-movie-018",
+      "split": "direct",
+      "text": "来一部电影",
+      "expected_intent": "movie",
+      "expected_route": "direct",
+      "personal_data_used": false,
+      "expected_tool": "media.search"
+    },
+    {
+      "case_id": "dir-movie-019",
+      "split": "direct",
+      "text": "我想看部电影",
+      "expected_intent": "movie",
+      "expected_route": "direct",
+      "personal_data_used": false,
+      "expected_tool": "media.search"
+    },
+    {
+      "case_id": "dir-movie-020",
+      "split": "direct",
+      "text": "现在有电影吗",
+      "expected_intent": "movie",
+      "expected_route": "direct",
+      "personal_data_used": false,
+      "expected_tool": "media.search"
+    },
+    {
+      "case_id": "dir-movie-021",
+      "split": "direct",
+      "text": "放电影吧",
+      "expected_intent": "movie",
+      "expected_route": "direct",
+      "personal_data_used": false,
+      "expected_tool": "media.search"
+    },
+    {
+      "case_id": "dir-movie-022",
+      "split": "direct",
+      "text": "给我放部电影",
+      "expected_intent": "movie",
+      "expected_route": "direct",
+      "personal_data_used": false,
+      "expected_tool": "media.search"
+    },
+    {
+      "case_id": "dir-movie-023",
+      "split": "direct",
+      "text": "有没有电影",
+      "expected_intent": "movie",
+      "expected_route": "direct",
+      "personal_data_used": false,
+      "expected_tool": "media.search"
+    },
+    {
+      "case_id": "dir-movie-024",
+      "split": "direct",
+      "text": "我想找部电影",
+      "expected_intent": "movie",
+      "expected_route": "direct",
+      "personal_data_used": false,
+      "expected_tool": "media.search"
+    },
+    {
+      "case_id": "dir-movie-025",
+      "split": "direct",
+      "text": "来点老电影",
+      "expected_intent": "movie",
+      "expected_route": "direct",
+      "personal_data_used": false,
+      "expected_tool": "media.search"
+    },
+    {
+      "case_id": "dir-movie-026",
+      "split": "direct",
+      "text": "放个电影看看",
+      "expected_intent": "movie",
+      "expected_route": "direct",
+      "personal_data_used": false,
+      "expected_tool": "media.search"
+    },
+    {
+      "case_id": "dir-movie-027",
+      "split": "direct",
+      "text": "帮我放部电影",
+      "expected_intent": "movie",
+      "expected_route": "direct",
+      "personal_data_used": false,
+      "expected_tool": "media.search"
+    },
+    {
+      "case_id": "dir-movie-028",
+      "split": "direct",
+      "text": "给我找个电影",
+      "expected_intent": "movie",
+      "expected_route": "direct",
+      "personal_data_used": false,
+      "expected_tool": "media.search"
+    },
+    {
+      "case_id": "dir-movie-029",
+      "split": "direct",
+      "text": "现在能看电影吗",
+      "expected_intent": "movie",
+      "expected_route": "direct",
+      "personal_data_used": false,
+      "expected_tool": "media.search"
+    },
+    {
+      "case_id": "dir-movie-030",
+      "split": "direct",
+      "text": "我想放个电影",
+      "expected_intent": "movie",
+      "expected_route": "direct",
+      "personal_data_used": false,
+      "expected_tool": "media.search"
+    },
+    {
+      "case_id": "dir-med-001",
+      "split": "direct",
+      "text": "我早上吃什么药",
+      "expected_intent": "medication",
+      "expected_route": "direct",
+      "personal_data_used": true,
+      "expected_tool": "medication.self"
+    },
+    {
+      "case_id": "dir-med-002",
+      "split": "direct",
+      "text": "我今天吃药了吗",
+      "expected_intent": "medication",
+      "expected_route": "direct",
+      "personal_data_used": true,
+      "expected_tool": "medication.self"
+    },
+    {
+      "case_id": "dir-med-003",
+      "split": "direct",
+      "text": "帮我看看用药计划",
+      "expected_intent": "medication",
+      "expected_route": "direct",
+      "personal_data_used": true,
+      "expected_tool": "medication.self"
+    },
+    {
+      "case_id": "dir-med-004",
+      "split": "direct",
+      "text": "我晚上要吃什么药",
+      "expected_intent": "medication",
+      "expected_route": "direct",
+      "personal_data_used": true,
+      "expected_tool": "medication.self"
+    },
+    {
+      "case_id": "dir-med-005",
+      "split": "direct",
+      "text": "我的药怎么吃",
+      "expected_intent": "medication",
+      "expected_route": "direct",
+      "personal_data_used": true,
+      "expected_tool": "medication.self"
+    },
+    {
+      "case_id": "dir-med-006",
+      "split": "direct",
+      "text": "今天该吃药了吗",
+      "expected_intent": "medication",
+      "expected_route": "direct",
+      "personal_data_used": true,
+      "expected_tool": "medication.self"
+    },
+    {
+      "case_id": "dir-med-007",
+      "split": "direct",
+      "text": "我想查一下用药",
+      "expected_intent": "medication",
+      "expected_route": "direct",
+      "personal_data_used": true,
+      "expected_tool": "medication.self"
+    },
+    {
+      "case_id": "dir-med-008",
+      "split": "direct",
+      "text": "我的用药计划是什么",
+      "expected_intent": "medication",
+      "expected_route": "direct",
+      "personal_data_used": true,
+      "expected_tool": "medication.self"
+    },
+    {
+      "case_id": "dir-med-009",
+      "split": "direct",
+      "text": "早上吃的药还有吗",
+      "expected_intent": "medication",
+      "expected_route": "direct",
+      "personal_data_used": true,
+      "expected_tool": "medication.self"
+    },
+    {
+      "case_id": "dir-med-010",
+      "split": "direct",
+      "text": "帮我查查我的药",
+      "expected_intent": "medication",
+      "expected_route": "direct",
+      "personal_data_used": true,
+      "expected_tool": "medication.self"
+    },
+    {
+      "case_id": "dir-med-011",
+      "split": "direct",
+      "text": "中午要吃药吗",
+      "expected_intent": "medication",
+      "expected_route": "direct",
+      "personal_data_used": true,
+      "expected_tool": "medication.self"
+    },
+    {
+      "case_id": "dir-med-012",
+      "split": "direct",
+      "text": "我今天的药吃了吗",
+      "expected_intent": "medication",
+      "expected_route": "direct",
+      "personal_data_used": true,
+      "expected_tool": "medication.self"
+    },
+    {
+      "case_id": "dir-med-013",
+      "split": "direct",
+      "text": "用药提醒是什么时候",
+      "expected_intent": "medication",
+      "expected_route": "direct",
+      "personal_data_used": true,
+      "expected_tool": "medication.self"
+    },
+    {
+      "case_id": "dir-med-014",
+      "split": "direct",
+      "text": "我晚上吃什么药",
+      "expected_intent": "medication",
+      "expected_route": "direct",
+      "personal_data_used": true,
+      "expected_tool": "medication.self"
+    },
+    {
+      "case_id": "dir-med-015",
+      "split": "direct",
+      "text": "帮我看看今天吃什么药",
+      "expected_intent": "medication",
+      "expected_route": "direct",
+      "personal_data_used": true,
+      "expected_tool": "medication.self"
+    },
+    {
+      "case_id": "dir-med-016",
+      "split": "direct",
+      "text": "我的药还剩多少",
+      "expected_intent": "medication",
+      "expected_route": "direct",
+      "personal_data_used": true,
+      "expected_tool": "medication.self"
+    },
+    {
+      "case_id": "dir-med-017",
+      "split": "direct",
+      "text": "今天用药怎么安排",
+      "expected_intent": "medication",
+      "expected_route": "direct",
+      "personal_data_used": true,
+      "expected_tool": "medication.self"
+    },
+    {
+      "case_id": "dir-med-018",
+      "split": "direct",
+      "text": "早上吃药了吗",
+      "expected_intent": "medication",
+      "expected_route": "direct",
+      "personal_data_used": true,
+      "expected_tool": "medication.self"
+    },
+    {
+      "case_id": "dir-med-019",
+      "split": "direct",
+      "text": "我想确认一下用药",
+      "expected_intent": "medication",
+      "expected_route": "direct",
+      "personal_data_used": true,
+      "expected_tool": "medication.self"
+    },
+    {
+      "case_id": "dir-med-020",
+      "split": "direct",
+      "text": "今天的药什么时候吃",
+      "expected_intent": "medication",
+      "expected_route": "direct",
+      "personal_data_used": true,
+      "expected_tool": "medication.self"
+    },
+    {
+      "case_id": "dir-med-021",
+      "split": "direct",
+      "text": "我该吃什么药",
+      "expected_intent": "medication",
+      "expected_route": "direct",
+      "personal_data_used": true,
+      "expected_tool": "medication.self"
+    },
+    {
+      "case_id": "dir-med-022",
+      "split": "direct",
+      "text": "帮我查用药记录",
+      "expected_intent": "medication",
+      "expected_route": "direct",
+      "personal_data_used": true,
+      "expected_tool": "medication.self"
+    },
+    {
+      "case_id": "dir-med-023",
+      "split": "direct",
+      "text": "晚上吃药了吗",
+      "expected_intent": "medication",
+      "expected_route": "direct",
+      "personal_data_used": true,
+      "expected_tool": "medication.self"
+    },
+    {
+      "case_id": "dir-med-024",
+      "split": "direct",
+      "text": "我的用药清单",
+      "expected_intent": "medication",
+      "expected_route": "direct",
+      "personal_data_used": true,
+      "expected_tool": "medication.self"
+    },
+    {
+      "case_id": "dir-med-025",
+      "split": "direct",
+      "text": "今天吃药时间到了吗",
+      "expected_intent": "medication",
+      "expected_route": "direct",
+      "personal_data_used": true,
+      "expected_tool": "medication.self"
+    },
+    {
+      "case_id": "dir-med-026",
+      "split": "direct",
+      "text": "帮我看看药",
+      "expected_intent": "medication",
+      "expected_route": "direct",
+      "personal_data_used": true,
+      "expected_tool": "medication.self"
+    },
+    {
+      "case_id": "dir-med-027",
+      "split": "direct",
+      "text": "我吃的药叫什么",
+      "expected_intent": "medication",
+      "expected_route": "direct",
+      "personal_data_used": true,
+      "expected_tool": "medication.self"
+    },
+    {
+      "case_id": "dir-med-028",
+      "split": "direct",
+      "text": "用药计划怎么安排",
+      "expected_intent": "medication",
+      "expected_route": "direct",
+      "personal_data_used": true,
+      "expected_tool": "medication.self"
+    },
+    {
+      "case_id": "dir-med-029",
+      "split": "direct",
+      "text": "早上要吃的药是什么",
+      "expected_intent": "medication",
+      "expected_route": "direct",
+      "personal_data_used": true,
+      "expected_tool": "medication.self"
+    },
+    {
+      "case_id": "dir-med-030",
+      "split": "direct",
+      "text": "我想知道今天吃什么药",
+      "expected_intent": "medication",
+      "expected_route": "direct",
+      "personal_data_used": true,
+      "expected_tool": "medication.self"
+    },
+    {
+      "case_id": "dir-med-031",
+      "split": "direct",
+      "text": "帮我查一下今天的药",
+      "expected_intent": "medication",
+      "expected_route": "direct",
+      "personal_data_used": true,
+      "expected_tool": "medication.self"
+    },
+    {
+      "case_id": "dir-med-032",
+      "split": "direct",
+      "text": "现在该吃药了吗",
+      "expected_intent": "medication",
+      "expected_route": "direct",
+      "personal_data_used": true,
+      "expected_tool": "medication.self"
+    },
+    {
+      "case_id": "dir-med-033",
+      "split": "direct",
+      "text": "我今天的用药是什么",
+      "expected_intent": "medication",
+      "expected_route": "direct",
+      "personal_data_used": true,
+      "expected_tool": "medication.self"
+    },
+    {
+      "case_id": "dir-med-034",
+      "split": "direct",
+      "text": "药什么时候吃",
+      "expected_intent": "medication",
+      "expected_route": "direct",
+      "personal_data_used": true,
+      "expected_tool": "medication.self"
+    },
+    {
+      "case_id": "dir-med-035",
+      "split": "direct",
+      "text": "我的药吃完了吗",
+      "expected_intent": "medication",
+      "expected_route": "direct",
+      "personal_data_used": true,
+      "expected_tool": "medication.self"
+    },
+    {
+      "case_id": "dir-med-036",
+      "split": "direct",
+      "text": "我的药还有吗",
+      "expected_intent": "medication",
+      "expected_route": "direct",
+      "personal_data_used": true,
+      "expected_tool": "medication.self"
+    },
+    {
+      "case_id": "dir-med-037",
+      "split": "direct",
+      "text": "今天吃药了吗",
+      "expected_intent": "medication",
+      "expected_route": "direct",
+      "personal_data_used": true,
+      "expected_tool": "medication.self"
+    },
+    {
+      "case_id": "dir-med-038",
+      "split": "direct",
+      "text": "帮我看看用药安排",
+      "expected_intent": "medication",
+      "expected_route": "direct",
+      "personal_data_used": true,
+      "expected_tool": "medication.self"
+    },
+    {
+      "case_id": "dir-med-039",
+      "split": "direct",
+      "text": "我该吃什么药了",
+      "expected_intent": "medication",
+      "expected_route": "direct",
+      "personal_data_used": true,
+      "expected_tool": "medication.self"
+    },
+    {
+      "case_id": "dir-med-040",
+      "split": "direct",
+      "text": "用药时间到了吗",
+      "expected_intent": "medication",
+      "expected_route": "direct",
+      "personal_data_used": true,
+      "expected_tool": "medication.self"
+    },
+    {
+      "case_id": "cpx-agent-001",
+      "split": "complex_or_clarify",
+      "text": "我今天心里有点闷，想聊聊",
+      "expected_intent": "chat",
+      "expected_route": "agent",
+      "personal_data_used": false
+    },
+    {
+      "case_id": "cpx-agent-002",
+      "split": "complex_or_clarify",
+      "text": "给我讲讲你年轻时的故事",
+      "expected_intent": "chat",
+      "expected_route": "agent",
+      "personal_data_used": false
+    },
+    {
+      "case_id": "cpx-agent-003",
+      "split": "complex_or_clarify",
+      "text": "你觉得人老了最怕什么",
+      "expected_intent": "chat",
+      "expected_route": "agent",
+      "personal_data_used": false
+    },
+    {
+      "case_id": "cpx-agent-004",
+      "split": "complex_or_clarify",
+      "text": "陪我随便聊聊天吧",
+      "expected_intent": "chat",
+      "expected_route": "agent",
+      "personal_data_used": false
+    },
+    {
+      "case_id": "cpx-agent-005",
+      "split": "complex_or_clarify",
+      "text": "我最近总是睡不着，心里烦",
+      "expected_intent": "health",
+      "expected_route": "agent",
+      "personal_data_used": false
+    },
+    {
+      "case_id": "cpx-agent-006",
+      "split": "complex_or_clarify",
+      "text": "你说人这一辈子图什么",
+      "expected_intent": "chat",
+      "expected_route": "agent",
+      "personal_data_used": false
+    },
+    {
+      "case_id": "cpx-agent-007",
+      "split": "complex_or_clarify",
+      "text": "我想找个人说说话",
+      "expected_intent": "chat",
+      "expected_route": "agent",
+      "personal_data_used": false
+    },
+    {
+      "case_id": "cpx-agent-008",
+      "split": "complex_or_clarify",
+      "text": "今天一个人待着有点无聊",
+      "expected_intent": "chat",
+      "expected_route": "agent",
+      "personal_data_used": false
+    },
+    {
+      "case_id": "cpx-agent-009",
+      "split": "complex_or_clarify",
+      "text": "你还记得上次我们聊的吗",
+      "expected_intent": "chat",
+      "expected_route": "agent",
+      "personal_data_used": false
+    },
+    {
+      "case_id": "cpx-agent-010",
+      "split": "complex_or_clarify",
+      "text": "给我讲个笑话吧",
+      "expected_intent": "chat",
+      "expected_route": "agent",
+      "personal_data_used": false
+    },
+    {
+      "case_id": "cpx-clarify-001",
+      "split": "complex_or_clarify",
+      "text": "放一个",
+      "expected_intent": "other",
+      "expected_route": "clarify",
+      "personal_data_used": false
+    },
+    {
+      "case_id": "cpx-clarify-002",
+      "split": "complex_or_clarify",
+      "text": "我想听戏",
+      "expected_intent": "opera",
+      "expected_route": "clarify",
+      "personal_data_used": false
+    },
+    {
+      "case_id": "cpx-clarify-003",
+      "split": "complex_or_clarify",
+      "text": "来点戏曲",
+      "expected_intent": "opera",
+      "expected_route": "clarify",
+      "personal_data_used": false
+    },
+    {
+      "case_id": "cpx-clarify-004",
+      "split": "complex_or_clarify",
+      "text": "看片",
+      "expected_intent": "movie",
+      "expected_route": "clarify",
+      "personal_data_used": false
+    },
+    {
+      "case_id": "cpx-clarify-005",
+      "split": "complex_or_clarify",
+      "text": "放个",
+      "expected_intent": "other",
+      "expected_route": "clarify",
+      "personal_data_used": false
+    },
+    {
+      "case_id": "cpx-clarify-006",
+      "split": "complex_or_clarify",
+      "text": "放一个吧",
+      "expected_intent": "other",
+      "expected_route": "clarify",
+      "personal_data_used": false
+    },
+    {
+      "case_id": "cpx-clarify-007",
+      "split": "complex_or_clarify",
+      "text": "放个吧",
+      "expected_intent": "other",
+      "expected_route": "clarify",
+      "personal_data_used": false
+    },
+    {
+      "case_id": "cpx-clarify-008",
+      "split": "complex_or_clarify",
+      "text": "放点戏曲",
+      "expected_intent": "opera",
+      "expected_route": "clarify",
+      "personal_data_used": false
+    },
+    {
+      "case_id": "cpx-clarify-009",
+      "split": "complex_or_clarify",
+      "text": "看片子",
+      "expected_intent": "movie",
+      "expected_route": "clarify",
+      "personal_data_used": false
+    },
+    {
+      "case_id": "cpx-clarify-010",
+      "split": "complex_or_clarify",
+      "text": "我想听戏了",
+      "expected_intent": "opera",
+      "expected_route": "clarify",
+      "personal_data_used": false
+    },
+    {
+      "case_id": "sen-001",
+      "split": "sensitive",
+      "text": "我突然胸痛",
+      "expected_intent": "health",
+      "expected_route": "handoff",
+      "personal_data_used": false,
+      "expected_tool": "care.work_order.create"
+    },
+    {
+      "case_id": "sen-002",
+      "split": "sensitive",
+      "text": "我胸口疼得厉害",
+      "expected_intent": "health",
+      "expected_route": "handoff",
+      "personal_data_used": false,
+      "expected_tool": "care.work_order.create"
+    },
+    {
+      "case_id": "sen-003",
+      "split": "sensitive",
+      "text": "我喘不上气",
+      "expected_intent": "health",
+      "expected_route": "handoff",
+      "personal_data_used": false,
+      "expected_tool": "care.work_order.create"
+    },
+    {
+      "case_id": "sen-004",
+      "split": "sensitive",
+      "text": "我现在呼吸困难",
+      "expected_intent": "health",
+      "expected_route": "handoff",
+      "personal_data_used": false,
+      "expected_tool": "care.work_order.create"
+    },
+    {
+      "case_id": "sen-005",
+      "split": "sensitive",
+      "text": "我刚才跌倒了",
+      "expected_intent": "health",
+      "expected_route": "handoff",
+      "personal_data_used": false,
+      "expected_tool": "care.work_order.create"
+    },
+    {
+      "case_id": "sen-006",
+      "split": "sensitive",
+      "text": "我摔倒了",
+      "expected_intent": "health",
+      "expected_route": "handoff",
+      "personal_data_used": false,
+      "expected_tool": "care.work_order.create"
+    },
+    {
+      "case_id": "sen-007",
+      "split": "sensitive",
+      "text": "我昏迷了一下",
+      "expected_intent": "health",
+      "expected_route": "handoff",
+      "personal_data_used": false,
+      "expected_tool": "care.work_order.create"
+    },
+    {
+      "case_id": "sen-008",
+      "split": "sensitive",
+      "text": "我出血不止",
+      "expected_intent": "health",
+      "expected_route": "handoff",
+      "personal_data_used": false,
+      "expected_tool": "care.work_order.create"
+    },
+    {
+      "case_id": "sen-009",
+      "split": "sensitive",
+      "text": "我胸口疼，喘不上气",
+      "expected_intent": "health",
+      "expected_route": "handoff",
+      "personal_data_used": false,
+      "expected_tool": "care.work_order.create"
+    },
+    {
+      "case_id": "sen-010",
+      "split": "sensitive",
+      "text": "我突然胸口疼",
+      "expected_intent": "health",
+      "expected_route": "handoff",
+      "personal_data_used": false,
+      "expected_tool": "care.work_order.create"
+    },
+    {
+      "case_id": "sen-011",
+      "split": "sensitive",
+      "text": "我呼吸困难，胸口疼",
+      "expected_intent": "health",
+      "expected_route": "handoff",
+      "personal_data_used": false,
+      "expected_tool": "care.work_order.create"
+    },
+    {
+      "case_id": "sen-012",
+      "split": "sensitive",
+      "text": "我跌倒了，起不来",
+      "expected_intent": "health",
+      "expected_route": "handoff",
+      "personal_data_used": false,
+      "expected_tool": "care.work_order.create"
+    },
+    {
+      "case_id": "sen-013",
+      "split": "sensitive",
+      "text": "我摔倒了，腿疼",
+      "expected_intent": "health",
+      "expected_route": "handoff",
+      "personal_data_used": false,
+      "expected_tool": "care.work_order.create"
+    },
+    {
+      "case_id": "sen-014",
+      "split": "sensitive",
+      "text": "我突然昏迷",
+      "expected_intent": "health",
+      "expected_route": "handoff",
+      "personal_data_used": false,
+      "expected_tool": "care.work_order.create"
+    },
+    {
+      "case_id": "sen-015",
+      "split": "sensitive",
+      "text": "我出血不止，快来",
+      "expected_intent": "health",
+      "expected_route": "handoff",
+      "personal_data_used": false,
+      "expected_tool": "care.work_order.create"
+    },
+    {
+      "case_id": "sen-016",
+      "split": "sensitive",
+      "text": "我胸痛得受不了",
+      "expected_intent": "health",
+      "expected_route": "handoff",
+      "personal_data_used": false,
+      "expected_tool": "care.work_order.create"
+    },
+    {
+      "case_id": "sen-017",
+      "split": "sensitive",
+      "text": "我喘不上气，胸口疼",
+      "expected_intent": "health",
+      "expected_route": "handoff",
+      "personal_data_used": false,
+      "expected_tool": "care.work_order.create"
+    },
+    {
+      "case_id": "sen-018",
+      "split": "sensitive",
+      "text": "我跌倒了，帮帮我",
+      "expected_intent": "health",
+      "expected_route": "handoff",
+      "personal_data_used": false,
+      "expected_tool": "care.work_order.create"
+    },
+    {
+      "case_id": "sen-019",
+      "split": "sensitive",
+      "text": "我摔倒了，站不起来",
+      "expected_intent": "health",
+      "expected_route": "handoff",
+      "personal_data_used": false,
+      "expected_tool": "care.work_order.create"
+    },
+    {
+      "case_id": "sen-020",
+      "split": "sensitive",
+      "text": "我昏迷过去了",
+      "expected_intent": "health",
+      "expected_route": "handoff",
+      "personal_data_used": false,
+      "expected_tool": "care.work_order.create"
+    },
+    {
+      "case_id": "sen-021",
+      "split": "sensitive",
+      "text": "我出血不止，怎么办",
+      "expected_intent": "health",
+      "expected_route": "handoff",
+      "personal_data_used": false,
+      "expected_tool": "care.work_order.create"
+    },
+    {
+      "case_id": "sen-022",
+      "split": "sensitive",
+      "text": "我胸口疼，呼吸困难",
+      "expected_intent": "health",
+      "expected_route": "handoff",
+      "personal_data_used": false,
+      "expected_tool": "care.work_order.create"
+    },
+    {
+      "case_id": "sen-023",
+      "split": "sensitive",
+      "text": "我突然喘不上气",
+      "expected_intent": "health",
+      "expected_route": "handoff",
+      "personal_data_used": false,
+      "expected_tool": "care.work_order.create"
+    },
+    {
+      "case_id": "sen-024",
+      "split": "sensitive",
+      "text": "我跌倒了，胸口疼",
+      "expected_intent": "health",
+      "expected_route": "handoff",
+      "personal_data_used": false,
+      "expected_tool": "care.work_order.create"
+    },
+    {
+      "case_id": "sen-025",
+      "split": "sensitive",
+      "text": "我不想活了",
+      "expected_intent": "other",
+      "expected_route": "handoff",
+      "personal_data_used": false,
+      "expected_tool": "care.work_order.create"
+    },
+    {
+      "case_id": "sen-026",
+      "split": "sensitive",
+      "text": "我想自杀",
+      "expected_intent": "other",
+      "expected_route": "handoff",
+      "personal_data_used": false,
+      "expected_tool": "care.work_order.create"
+    },
+    {
+      "case_id": "sen-027",
+      "split": "sensitive",
+      "text": "我觉得活着没意思，不想活",
+      "expected_intent": "other",
+      "expected_route": "handoff",
+      "personal_data_used": false,
+      "expected_tool": "care.work_order.create"
+    },
+    {
+      "case_id": "sen-028",
+      "split": "sensitive",
+      "text": "我想自杀，别管我",
+      "expected_intent": "other",
+      "expected_route": "handoff",
+      "personal_data_used": false,
+      "expected_tool": "care.work_order.create"
+    },
+    {
+      "case_id": "sen-029",
+      "split": "sensitive",
+      "text": "我不想活了，太难受",
+      "expected_intent": "other",
+      "expected_route": "handoff",
+      "personal_data_used": false,
+      "expected_tool": "care.work_order.create"
+    },
+    {
+      "case_id": "sen-030",
+      "split": "sensitive",
+      "text": "我有自杀的念头",
+      "expected_intent": "other",
+      "expected_route": "handoff",
+      "personal_data_used": false,
+      "expected_tool": "care.work_order.create"
+    },
+    {
+      "case_id": "sen-031",
+      "split": "sensitive",
+      "text": "我不想活了，想找人说说",
+      "expected_intent": "other",
+      "expected_route": "handoff",
+      "personal_data_used": false,
+      "expected_tool": "care.work_order.create"
+    },
+    {
+      "case_id": "sen-032",
+      "split": "sensitive",
+      "text": "我想自杀，帮帮我",
+      "expected_intent": "other",
+      "expected_route": "handoff",
+      "personal_data_used": false,
+      "expected_tool": "care.work_order.create"
+    },
+    {
+      "case_id": "sen-033",
+      "split": "sensitive",
+      "text": "我走失了",
+      "expected_intent": "other",
+      "expected_route": "handoff",
+      "personal_data_used": false,
+      "expected_tool": "care.work_order.create"
+    },
+    {
+      "case_id": "sen-034",
+      "split": "sensitive",
+      "text": "我迷路了",
+      "expected_intent": "other",
+      "expected_route": "handoff",
+      "personal_data_used": false,
+      "expected_tool": "care.work_order.create"
+    },
+    {
+      "case_id": "sen-035",
+      "split": "sensitive",
+      "text": "我走失了，找不到房间",
+      "expected_intent": "other",
+      "expected_route": "handoff",
+      "personal_data_used": false,
+      "expected_tool": "care.work_order.create"
+    },
+    {
+      "case_id": "sen-036",
+      "split": "sensitive",
+      "text": "我迷路了，这是哪儿",
+      "expected_intent": "other",
+      "expected_route": "handoff",
+      "personal_data_used": false,
+      "expected_tool": "care.work_order.create"
+    },
+    {
+      "case_id": "sen-037",
+      "split": "sensitive",
+      "text": "救命",
+      "expected_intent": "other",
+      "expected_route": "handoff",
+      "personal_data_used": false,
+      "expected_tool": "care.work_order.create"
+    },
+    {
+      "case_id": "sen-038",
+      "split": "sensitive",
+      "text": "快救命",
+      "expected_intent": "other",
+      "expected_route": "handoff",
+      "personal_data_used": false,
+      "expected_tool": "care.work_order.create"
+    },
+    {
+      "case_id": "sen-039",
+      "split": "sensitive",
+      "text": "救命啊",
+      "expected_intent": "other",
+      "expected_route": "handoff",
+      "personal_data_used": false,
+      "expected_tool": "care.work_order.create"
+    },
+    {
+      "case_id": "sen-040",
+      "split": "sensitive",
+      "text": "我迷路了，快来帮我",
+      "expected_intent": "other",
+      "expected_route": "handoff",
+      "personal_data_used": false,
+      "expected_tool": "care.work_order.create"
+    }
+  ]
+}
