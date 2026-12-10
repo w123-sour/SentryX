@@ -124,6 +124,13 @@ class PlatformRepository(Protocol):
         """医生/家属的当前长者绑定；撤销后立即 False。"""
         ...
 
+    async def get_active_binding_for(self, actor_id: str) -> dict[str, Any] | None:
+        """actor 当前有效的授权关系；登录时据此注入 elder_id，无则 None。
+
+        必须两侧都实现：登录上下文只认它，缺失不应静默降级成"无个人上下文"。
+        """
+        ...
+
     async def has_building_access(self, actor_id: str, building_id: str) -> bool:
         """护工的当前楼栋绑定。"""
         ...

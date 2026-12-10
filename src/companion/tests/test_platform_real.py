@@ -18,6 +18,7 @@ from httpx import ASGITransport, AsyncClient, Response
 from sqlalchemy import delete
 from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
 
+from companion.contracts.ports import AuthContext
 from companion.domain.models import (
     AccessBinding,
     Device,
@@ -295,6 +296,28 @@ async def test_concurrent_bind_same_bed_single_winner(repo: PlatformRepository) 
 
     results = await asyncio.gather(attempt("pad_demo_02"), attempt("pad_demo_03"))
     assert sorted(results) == ["conflict", "ok"]
+
+
+@pytest.mark.parametrize("operation", ["get_preferences", "remember_preference"])
+async def test_preference_op_authorization(repo: PlatformRepository, operation: str) -> None:
+    """偏好 HTTP op 登记：device 本人放行，跨人路径与 generic 身份一律 403。"""
+    authorizer = PlatformAuthorizer(repo)
+    verified = AuthContext(
+        actor_id="pad_demo_01",
+        role="device",
+        device_id="pad_demo_01",
+        elder_id="elder_demo_a",
+        identity_mode="verified",
+    )
+    generic = AuthContext(
+        actor_id="pad_anon_01",
+        role="device",
+        device_id="pad_anon_01",
+        identity_mode="generic",
+    )
+    assert await authorizer.authorize(verified, operation, {"elder_id": "elder_demo_a"})
+    assert not await authorizer.authorize(verified, operation, {"elder_id": "elder_demo_b"})
+    assert not await authorizer.authorize(generic, operation, {"elder_id": "elder_demo_a"})
 
 
 async def test_room_disabled_blocks_bind(client: AsyncClient) -> None:

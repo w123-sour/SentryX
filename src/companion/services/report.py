@@ -1,13 +1,12 @@
 """Day04/05 家属日报：DailyFact 脱敏摘要与语音生成，按 (elder_id, business_date) 存一条。"""
 
 from collections.abc import Mapping, Sequence
-from datetime import UTC, date, datetime, timedelta
+from datetime import UTC, date, datetime
 from typing import Protocol
-
-import jwt
 
 from companion.config import Settings
 from companion.infra.adapters.base import TtsAdapter
+from companion.platform.stream import issue_report_audio_token
 from companion.services.api import DailyReport
 
 # 日报语音默认音色（Edge-TTS 云端；进程内不启语音模型，硬规则1）
@@ -26,33 +25,6 @@ def build_summary(facts: Sequence[Mapping[str, object]]) -> str:
     """脱敏摘要：只取条数与 summary_fragment，绝不读 source_id/occurred_at/其他原始字段。"""
     fragments = "".join(str(fact["summary_fragment"]) for fact in facts)
     return f"今日有 {len(facts)} 条生活记录。{fragments}"
-
-
-def issue_report_audio_token(
-    elder_id: str,
-    business_date: date,
-    binding_version: int | None,
-    *,
-    stream_jwt_secret: str,
-    stream_jwt_ttl_seconds: int = 600,
-    jwt_algorithm: str = "HS256",
-) -> str:
-    """日报音频短寿命 token（口径1，机制六钉同 platform /stream）。
-
-    token 只证身份不授内容权，端点每请求重查绑定，解绑/过期即失效；
-    签发暂在 services 侧实现，`<audio src>` 直连的验签接缝待成员1回签后归位 platform。
-    """
-    now = datetime.now(UTC)
-    payload = {
-        "elder_id": elder_id,
-        "business_date": business_date.isoformat(),
-        "binding_version": binding_version,
-        "iat": int(now.timestamp()),
-        "exp": int((now + timedelta(seconds=stream_jwt_ttl_seconds)).timestamp()),
-        "iss": "companion-platform",
-        "aud": "report-audio",
-    }
-    return jwt.encode(payload, stream_jwt_secret, algorithm=jwt_algorithm)
 
 
 class DailyReportRepo:

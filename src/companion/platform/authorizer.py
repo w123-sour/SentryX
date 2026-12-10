@@ -71,6 +71,8 @@ _SERVICES_OPS = frozenset(
         "create_media",
         "update_media",
         "get_daily_report",
+        "get_preferences",
+        "remember_preference",
     }
 )
 
@@ -87,13 +89,12 @@ class PlatformAuthorizer:
         if account is None:
             # ★ 凭证错误返回 None，api.py 的 login() 会转成 401
             return None
-        # ★ 从 access_binding 查角色关联的 elder_id，注入 AuthContext
-        elder_id = None
-        if hasattr(self._repo, "get_active_binding_for"):
-            binding = await self._repo.get_active_binding_for(account["actor_id"])
-            if binding is not None:
-                elder_id = binding.get("elder_id")
-                binding.get("building_id")
+        # ★ 从 access_binding 查角色关联的 elder_id，注入 AuthContext。
+        # 必须直接调用协议方法：早前用 hasattr 探测，而真库仓储没实现该方法，
+        # 探测为假 → 家属/医生登录拿不到 elder_id、identity_mode 退化成 generic，
+        # 且不报错、只在真库形态静默失效（PR #60 家属日报 500 的另一半根因）。
+        binding = await self._repo.get_active_binding_for(account["actor_id"])
+        elder_id = binding.get("elder_id") if binding is not None else None
         context = AuthContext(
             actor_id=account["actor_id"],
             role=account["role"],
@@ -179,6 +180,11 @@ class PlatformAuthorizer:
                     else:
                         elder_id = getattr(actor, "elder_id", None)
                 return await self._can_read_elder(actor, elder_id)
+            if operation in ("get_preferences", "remember_preference"):
+                # 偏好是 elder 级数据：路径 elder_id 必须与本设备绑定一致，跨人 403。
+                # 复用 _can_read_elder：device 必须 verified，
+                # 且 actor.elder_id 等于路径 elder_id。
+                return await self._can_read_elder(actor, arguments.get("elder_id"))
             return actor.role in ("device", "staff", "operator")
         # ★ 白名单外一律拒绝：新增 operation 默认 fail-closed
         return False
