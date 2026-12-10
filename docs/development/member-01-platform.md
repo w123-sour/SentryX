@@ -391,7 +391,7 @@
 
 > 本节据实登记 Day03 结束后（`04369fd` 之后）成员 1 已合入的全部 PR 与代码范围，以及仍未完成的事项。其他成员读本节即可判断当前 dev 基线能消费什么、哪些还在 Mock。
 >
-> 注：Day01–Day10 为预先排好的开发日程（见第 9 节），本节标题不对应任何"DayN 完成了"——只是在 dev 合入若干 PR 后，统一收口一次方便查账。Day04 日程的核心项（SpeechPort 装配、三段启动）**尚未开始**，见 13.3。
+> 注：Day01–Day10 为预先排好的开发日程（见第 9 节），本节标题不对应任何"DayN 完成了"——只是在 dev 合入若干 PR 后，统一收口一次方便查账。Day04 日程的核心项（SpeechPort 装配、三段启动）**已完成**，见 13.3；E13 语音半边的钩子已接、重试队列仍缺。
 
 ### 13.1 dev 当前基线
 
@@ -422,11 +422,11 @@
 | --- | --- | --- |
 | **SpeechPort 装配**（Day04 第 ④ 条） | ✅ **已装配**：`main.py` L710-742 注入式，`SPEECH_INTERNAL_TOKEN` 非空即自动挂 `VoiceDomainPort` + `SignalingPort` + domain_ports["voice"]；空则 `_speech=None`、`signaling_port=None`，fail-closed | 无阻塞；config.py 已读全字段；成员 4 的信令服务用 Bearer `internal_token` 校验，companion 侧 token 自动从 `.env` 读 |
 | **三段启动**（Day04） | ✅ **已落地**：`scripts/dev.ps1` 段② 启动自建信令（voice_signaling_service.py，成员 4 Day03 交付），段① L3 门禁通过后段② 起 8765 并轮询端口就绪 30s，段③ Alembic 迁移后起 companion | 无阻塞；`docker-compose.yml` 已加 `voice-signaling` 服务（depends_on funasr healthy，映射 8765）；一键 `.\scripts\dev.ps1` 即可起全链 |
-| **SECURITY.md**（Day09） | 本地 untracked 有草稿，需单独 PR | 内容覆盖威胁模型、三道隔离、三条硬规则、未闭合项，可直接提 PR 入库 |
-| **真库 CAS / 换绑 / 撤销边界（E12/E13/E14/E20/E25）** | `store.py` 有 CAS 事务，但撤销绑定后语音侧会话关闭（E13 语音半边）**未实现** | 撤销换绑 → companion 通知语音服务 `DELETE /rtc/session/{id}`；失败进重试队列；与成员 4 联调 |
+| **SECURITY.md**（Day09） | ✅ **已入库**（`0bb8721`）：四块结构（威胁模型、三道隔离闸门、三条硬规则、未闭合项），四条未闭合项如实登记 | 已随文档 PR 合入 dev；后续若补 E13 重试队列、迁移回滚守卫、72h 清理，需回写未闭合项 |
+| **真库 CAS / 换绑 / 撤销边界（E12/E13/E14/E20/E25）** | `store.py` 有 CAS 事务；E13 语音半边**进程内已闭合**：`on_binding_revoked` 钩子已注入 `close_device`（`main.py:595/736`），撤销即关本进程 channel；**缺口**是失败重试队列与跨进程/重启失效保证 | 补重试队列（内存队列 + 指数退避 + 上限 + 落日志）并与成员 4 联调；跨进程失效留待 HTTPS/Day05 验证 |
 | **迁移回滚演练（Day09）** | 已做 `0006↔0007` 回退升级取证；`0004` 四列 NULL 计数非零不可真降 | 列入 Day09 演练清单；记录现状即可，不回改已应用的迁移 |
-| **coverage 门禁升到 70%（Day10）** | CI 未挂 coverage 阈值 | 列入 Day10 |
-| **`rtc_close` 撤销联动**（Day04） | 未实现 | 撤销换绑 → companion 调用语音服务关闭旧会话；与 SpeechPort 装配 + 成员 4 联调 |
+| **coverage 门禁升到 70%（Day10）** | ✅ **已抬**（`56c228d`）：`ci.yml:105` 由 `--cov-fail-under=50` 改为 `70`；实测 88.35%，门禁命令验证通过 | 只剩 Day10 取证留痕，阈值已提前落地 |
+| **`rtc_close` 撤销联动**（Day04） | 进程内已接（`close_device` 关本进程 channel）；失败重试与跨进程失效**未实现** | 补重试队列并与成员 4 联调，验证跨进程/重启后旧会话失效 |
 
 **各域 Mock / 真实现对照。**
 
