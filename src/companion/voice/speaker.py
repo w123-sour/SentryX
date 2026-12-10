@@ -44,9 +44,7 @@ def derive_voiceprint_ref(secret: str, elder_id: str) -> str:
     """稳定伪名：vpr_ + HMAC-SHA256(secret, elder_id)[:24]；密钥为空拒绝。"""
     if not secret:
         raise ValueError("VOICEPRINT_REF_SECRET 未配置")
-    digest = hmac.new(
-        secret.encode("utf-8"), elder_id.encode("utf-8"), hashlib.sha256
-    ).hexdigest()
+    digest = hmac.new(secret.encode("utf-8"), elder_id.encode("utf-8"), hashlib.sha256).hexdigest()
     return f"vpr_{digest[:24]}"
 
 

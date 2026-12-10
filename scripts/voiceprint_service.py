@@ -83,9 +83,7 @@ class CampPlusBackend:
         import importlib
 
         sherpa = importlib.import_module("sherpa_onnx")
-        config = sherpa.SpeakerEmbeddingExtractorConfig(
-            model=str(model_path), num_threads=1
-        )
+        config = sherpa.SpeakerEmbeddingExtractorConfig(model=str(model_path), num_threads=1)
         self._extractor = sherpa.SpeakerEmbeddingExtractor(config)
 
     def embed(self, pcm: bytes) -> list[float]:
