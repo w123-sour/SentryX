@@ -15,6 +15,7 @@ export const MOCK_ME_DEVICE_A = {
     actor_id: 'pad_demo_01', role: 'device',
     device_id: 'pad_demo_01',
     elder_id: 'elder_demo_a',
+    identity_mode: 'verified', // ★ 演示模式按单人间已锁定处理，让声纹条展示"已识别"
     display_name: '王奶奶',
     room_id: 'room_a', bed_no: 1,
     persona: { persona_id: 'persona_demo_01', display_name: '孙女', vrm_ref: 'vrm/granddaughter.vrm', voice_ref: 'voice/female_young.wav' },

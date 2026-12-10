@@ -41,8 +41,6 @@ const state = {
         turnId: null, partialText: '', pendingFinal: '', finalTimer: null,
         // 播报状态：playback={turnId, startedAt, startedAtMs, utterance|audio}
         speaking: false, playback: null, ttsPending: null,
-        // 待机唤醒：常开麦但只等“小伴小伴”，未命中不进对话
-        wakeEnabled: localStorage.getItem('pad.wake') !== 'off', standby: false,
     },
     // 播放进度：session_id / position_seconds / sequence 由 playback 授权返回
     playback: { mediaId: null, sessionId: null, sequence: 0, position: 0, timer: null },
@@ -75,7 +73,8 @@ function renderIdentity(me) {
     state.persona = me?.persona || state.persona;
     const nameEl = $('elder-name');
     if (!nameEl) return;
-    if (me?.identity_mode === 'verified') {
+    const verified = me?.identity_mode === 'verified';
+    if (verified) {
         nameEl.textContent = `已识别：${me.elder_id || me.actor_id}`;
         nameEl.dataset.identity = 'verified';
     } else {
@@ -83,6 +82,29 @@ function renderIdentity(me) {
         nameEl.dataset.identity = 'generic';
     }
     $('persona-tag').textContent = state.persona?.display_name || '小伴';
+    // ★ 声纹链路可视化：把 /auth/me 的 identity_mode 变化同步到声纹状态条
+    // generic=双人间还没认出人（不叫名字、不说隐私）；verified=声纹对上、可以个性化
+    renderVoiceStrip(verified, me);
+}
+
+/** ★ 声纹状态条：跟随身份结果切换文案与配色，不碰任何鉴权逻辑 */
+function renderVoiceStrip(verified, me) {
+    const strip = $('voice-strip');
+    if (!strip) return;
+    const textEl = $('voice-strip-text');
+    const subEl = $('voice-strip-sub');
+    const stateEl = $('voice-strip-state');
+    if (verified) {
+        textEl.textContent = '听出来了，是您';
+        subEl.textContent = `声纹已确认 · 可以说名字啦`;
+        stateEl.textContent = '已识别';
+        stateEl.className = 'vstate ok';
+    } else {
+        textEl.textContent = '还没听出是谁';
+        subEl.textContent = '先不叫名字，等声纹确认';
+        stateEl.textContent = '待声纹';
+        stateEl.className = 'vstate wait';
+    }
 }
 
 // 提升发生在「下一次已鉴权请求」：声纹判定回来前，启动时那次 /auth/me 还是 generic
@@ -123,6 +145,15 @@ function addBubble(text, who = 'companion') {
     return div;
 }
 function setAvatarStatus(s) { $('avatar-status').textContent = s; }
+
+/** ★ 开口光效：B 方向唯一动效——数字人说话瞬间光打亮一次，其余安静 */
+function pulseAvatarOnSpeak() {
+    const stage = document.querySelector('.avatar-stage');
+    if (!stage) return;
+    stage.classList.remove('speaking');
+    void stage.offsetWidth; // 触发重排，让连续两次说话都能重新播放动画
+    stage.classList.add('speaking');
+}
 function setTalkLabel(text) { const el = $('talk-label'); if (el) el.textContent = text; }
 
 // 在 companion 气泡下方挂一个 S1 路由徽标；needs_clarification 时叠加"待澄清"
@@ -177,8 +208,7 @@ async function boot() {
     await new Promise(r => setTimeout(r, 800));
     state.elder = MOCK_ME_DEVICE_A;
     state.persona = MOCK_ME_DEVICE_A.persona;
-    $('elder-name').textContent = MOCK_ME_DEVICE_A.display_name;
-    $('persona-tag').textContent = MOCK_ME_DEVICE_A.persona.display_name;
+    renderIdentity(MOCK_ME_DEVICE_A); // ★ 复用统一入口，声纹条一并更新（演示模式也认出长者）
     showView('chat');
     greet();
 }
@@ -268,8 +298,6 @@ function connectSignaling() {
             state.voice.connected = true;
             setSpeechBanner('语音已就绪，点我说话', '');
             setTimeout(() => { $('speech-banner').hidden = true; }, 2200);
-            // 语音唤醒：连上信令即进入待机（只等唤醒词，未命中不进入对话）
-            if (state.voice.wakeEnabled) startStandby();
         };
         ws.onmessage = (ev) => {
             let msg;
@@ -277,7 +305,6 @@ function connectSignaling() {
             if (msg.event_type === 'speech.transcript.v1') handleTranscript(msg.payload || {});
             else if (msg.type === 'tts_audio') handleTtsAudio(msg);
             else if (msg.type === 'tts_error') handleTtsError(msg);
-            else if (msg.type === 'wake') handleWake();
         };
         ws.onerror = () => setSpeechBanner('语音连接异常，可继续用文字输入', 'error');
         ws.onclose = () => {
@@ -460,6 +487,7 @@ function speakReply(text, turnId) {
     const clean = String(text || '').trim();
     if (!clean) return;
     cancelSpeech('interrupted'); // 新回复先打断旧播报
+    pulseAvatarOnSpeak(); // ★ 开口瞬间打亮一次光（B 方向记忆点）
     if (requestServerTts(clean, turnId)) return;
     speakLocal(clean, turnId);
 }
@@ -550,7 +578,6 @@ async function stopVoice() {
         state.voice.pc = null;
     }
     state.voice.listening = false;
-    state.voice.standby = false;
     $('btn-talk')?.classList.remove('voice-on');
     setTalkLabel('点我说话');
     if (state.voice.sessionId) {
@@ -560,40 +587,6 @@ async function stopVoice() {
     }
     setSpeechBanner('已结束本次说话', '');
     setTimeout(() => { $('speech-banner').hidden = true; }, 1800);
-}
-
-/** 待机监听：常开麦，只等“小伴小伴”；说其他话不会进入对话 */
-async function startStandby() {
-    if (state.voice.listening || state.voice.standby || !state.voice.wakeEnabled) return;
-    state.voice.standby = true;
-    await startVoice();
-    if (!state.voice.listening) { state.voice.standby = false; return; }
-    setTalkLabel('待机中·喊“小伴小伴”');
-    setSpeechBanner('说“小伴小伴”或点按钮唤醒', '');
-    setAvatarStatus('待机中');
-}
-
-/** 收到唤醒：打招呼并直接进入聆听 */
-function handleWake() {
-    if (!state.voice.listening) { startVoice(); return; }
-    state.voice.standby = false;
-    setTalkLabel('🔴 正在说话…');
-    setSpeechBanner('我在呢，您说～', 'active');
-    setAvatarStatus('聆听中…');
-    speakReply('诶，我在呢', `wake-${++state.turnSeq}`);
-}
-
-/** 语音唤醒开关：关掉即释放麦克风，只保留按键唤醒 */
-function toggleWake() {
-    state.voice.wakeEnabled = !state.voice.wakeEnabled;
-    localStorage.setItem('pad.wake', state.voice.wakeEnabled ? 'on' : 'off');
-    const btn = $('btn-wake');
-    if (btn) {
-        btn.textContent = state.voice.wakeEnabled ? '🎙 唤醒：开' : '🎙 唤醒：关';
-        btn.classList.toggle('off', !state.voice.wakeEnabled);
-    }
-    if (state.voice.wakeEnabled) startStandby();
-    else if (state.voice.standby) stopVoice();
 }
 
 function greet() {
@@ -652,21 +645,12 @@ async function handleUserInput(text) {
 // ========== 对话按钮 ==========
 // ✅ 已接入：点按走语音（WS + RTC），失败或语音未连接时降级文字输入
 $('btn-talk')?.addEventListener('click', () => {
-    if (state.voice.standby) {
-        handleWake();
-    } else if (state.voice.listening) {
+    if (state.voice.listening) {
         stopVoice();
     } else {
         startVoice();
     }
 });
-
-// 语音唤醒开关（默认开；关掉后只保留按键唤醒）
-$('btn-wake')?.addEventListener('click', toggleWake);
-if ($('btn-wake')) {
-    $('btn-wake').textContent = state.voice.wakeEnabled ? '🎙 唤醒：开' : '🎙 唤醒：关';
-    $('btn-wake').classList.toggle('off', !state.voice.wakeEnabled);
-}
 
 // ========== SOS ==========
 $('btn-sos')?.addEventListener('click', () => {

@@ -127,19 +127,27 @@ $env:VOICEPRINT_BASE_URL = $voiceprintBaseUrl
 if ($voiceprintToken) { $env:VOICEPRINT_INTERNAL_TOKEN = $voiceprintToken }
 if ($voiceprintRefSecret) { $env:VOICEPRINT_REF_SECRET = $voiceprintRefSecret }
 
-# CAMPPlus 权重：.env 没写就自动找 var/models/*campplus*.onnx，找到才传 --model
-# 找不到时 8766 仍起得来，但会回落 fixed 后端——只能验链路，不能识人
-$voiceprintModel = Get-EnvValue 'VOICEPRINT_MODEL_PATH'
-if (-not $voiceprintModel -and (Test-Path 'var/models')) {
-    $autoModel = Get-ChildItem -Path 'var/models' -Filter '*campplus*.onnx' -File -ErrorAction SilentlyContinue | Select-Object -First 1
-    if ($autoModel) { $voiceprintModel = $autoModel.FullName }
+# CAMPPlus 权重：.env 没写就按 .cache/audio-models → .cache/models → var/models 找
+# 这里只找不下载；找不到时 8766 仍起得来，但会回落 fixed 后端——只能验链路，不能识人
+function Find-CampplusModel {
+    $roots = @('.cache/audio-models/campplus', '.cache/audio-models', '.cache/models', 'var/models')
+    foreach ($root in $roots) {
+        if (-not (Test-Path -LiteralPath $root)) { continue }
+        $found = Get-ChildItem -Path $root -Filter '*campplus*.onnx' -File -ErrorAction SilentlyContinue |
+            Select-Object -First 1
+        if ($found) { return $found.FullName }
+    }
+    return $null
 }
+$voiceprintModel = Get-EnvValue 'VOICEPRINT_MODEL_PATH'
+if (-not $voiceprintModel) { $voiceprintModel = Find-CampplusModel }
 if ($voiceprintModel) { $env:VOICEPRINT_MODEL_PATH = $voiceprintModel }
 
-# ── 段0.5 Python 依赖自检：缺 dev/tts 依赖自动补齐 ──
+# ── 段0.5 Python 依赖自检：缺 dev/tts/audio 依赖自动补齐 ──
+# 注意：uv sync 默认只装本次指定的 extra，漏了 dev 会把 ruff/pytest 卸掉。
 if ($exe -eq 'uv') {
-    Write-Host "同步 Python 依赖（--extra dev --extra tts）..." -ForegroundColor Cyan
-    & uv sync --extra dev --extra tts
+    Write-Host "同步 Python 依赖（--extra dev --extra tts --extra audio）..." -ForegroundColor Cyan
+    & uv sync --extra dev --extra tts --extra audio
     if ($LASTEXITCODE -ne 0) {
         Write-Host "错误：uv sync 失败，检查网络、uv.lock 或代理设置。" -ForegroundColor Red
         exit 1
@@ -148,7 +156,27 @@ if ($exe -eq 'uv') {
 & $exe @pyArgs -c "import edge_tts" 2>&1 | Out-Null
 if ($LASTEXITCODE -ne 0) {
     Write-Host "提示：未安装 edge-tts，8765 无法云端合成，平板会回退浏览器本地合成。" -ForegroundColor Yellow
-    Write-Host "      修复：uv sync --extra dev --extra tts" -ForegroundColor Yellow
+    Write-Host "      修复：uv sync --extra dev --extra tts --extra audio" -ForegroundColor Yellow
+}
+& $exe @pyArgs -c "import sherpa_onnx" 2>&1 | Out-Null
+if ($LASTEXITCODE -ne 0) {
+    Write-Host "提示：未安装 sherpa-onnx，8766 起不了 CAMPPlus 后端，只能跑 fixed。" -ForegroundColor Yellow
+    Write-Host "      修复：uv sync --extra dev --extra tts --extra audio" -ForegroundColor Yellow
+}
+
+# ── 段0.6 模型权重：缺就按脚本里写死的 URL + sha256 下载到 .cache/audio-models ──
+# 地址不读台账：台账可改就等于可下载任意文件。校验不过脚本自己删半成品并退出 2。
+if (-not $voiceprintModel) {
+    Write-Host "CAMPPlus 权重缺失，按固定哈希下载（.cache/audio-models/campplus）..." -ForegroundColor Cyan
+    & $exe @pyArgs scripts/fetch_speech_models.py --what speaker
+    $fetchCode = $LASTEXITCODE
+    if ($fetchCode -eq 2) {
+        Write-Host "错误：权重哈希与脚本登记值不符，已删除半成品。检查网络/代理是否改写了文件。" -ForegroundColor Red
+    } elseif ($fetchCode -ne 0) {
+        Write-Host "错误：权重下载失败（退出码 $fetchCode）。可手动重试上面的命令。" -ForegroundColor Red
+    }
+    $voiceprintModel = Find-CampplusModel
+    if ($voiceprintModel) { $env:VOICEPRINT_MODEL_PATH = $voiceprintModel }
 }
 
 # ── 段① FunASR（10096）：复用现成容器；端口空闲才由 Compose 拉起路线 A 镜像 ──

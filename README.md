@@ -75,11 +75,15 @@ docker load -i sentryx-funasr-routeA.tar
 
 **声纹联调取证**：`uv run python scripts/verify_voiceprint_chain.py`（先 `scripts/dev.ps1` 把 8765/8766/FunASR 起好）。
 
-- 阶段一（8766 直连）：整段注册 → 末尾 3 秒比对，验 enroll / ref / token 链路，并额外出一个「同人跨窗」分数；
-- 阶段二（8765 全链路）：把 wav 当平板麦克风走真 WebRTC → ASR final → 8765 取末尾 3 秒 → 8766 → `speaker_match`；
+- 阶段一（8766 直连）：整段注册 → 末尾音频窗比对，验 enroll / ref / token 链路，并额外出一个「同人跨窗」分数；
+- 阶段二（8765 全链路）：把 wav 当平板麦克风走真 WebRTC → ASR final → 8765 取末尾音频窗 → 8766 → `speaker_match`；
 - fixed 后端在两段上分别表现为「同字节 1.0」与「opus 化后必然 miss（判 EXPECTED-MISS，不算失败）」；
-- 只想验接口、不连 8765 时加 `--skip-chain`。
-- CAMPPlus 权重放 `var/models/3dspeaker_speech_campplus_sv_zh-cn_16k-common.onnx`（不入库），`dev.ps1`/`dev.sh` 自动发现并传 `--model`；找不到就回落 fixed 并明确提示「只验链路、不能识人」。
+- 只想验接口、不连 8765 时加 `--skip-chain`；
+- 窗口秒数与判定地板**默认从服务端源码读**（`voice_signaling_service.PCM_TAIL_BYTES`、`voiceprint_service.MIN_SIMILARITY`），服务端调了脚本自动跟上；`--window-seconds`/`--min-similarity` 只用于复现别的口径。`/health` 现在只回 `{"status":"ok"}`，`model_version` 从 match 响应里取。
+
+数字口径（别混用）：同段录音内部跨窗（整段 vs 头/尾）只能证明模型对同信道同内容稳定，CAMPPlus 上通常 0.91–0.95，**不能当跨会话识人依据**；真人跨会话实测同人 6 s 0.70–0.78、15 s 注册 0.76–0.78、3 s 窗 0.60–0.66，异人 0.53–0.67。所以「3 秒窗 + 0.80 地板」在真人身上必然 miss，是窗长与信道问题，不是链路 bug；定档要先凑 ≥5 同人 + ≥5 异人样本出分布与误识率。
+
+**CAMPPlus 权重（clone 后不用手工拷）**：`uv run python scripts/fetch_speech_models.py --what speaker`（`--check` 只校验），落 `.cache/audio-models/campplus/`（`.cache/` 已 gitignore）。地址与 sha256 固定写在脚本里、**不从台账读**——台账可改就等于可下任意文件；校验不过脚本自己删半成品并退出 2。`dev.ps1`/`dev.sh` 先按 `.cache/audio-models` → `.cache/models` → `var/models` 找，找不到就调这个脚本下，再找不到才回落 fixed 并提示「只验链路、不能识人」。跑 CAMPPlus 要 `uv sync --extra dev --extra tts --extra audio`（uv 只装本次指定的 extra，漏 `--extra dev` 会把 ruff/pytest 卸掉）。台账唯一口径见 `docs/voice-models.md` 第 2 节。
 
 **信令上游 8765 为 repo 自建服务**：`scripts/voice_signaling_service.py`（成员 4，Python 3.12.8，aiortc；媒体直连本机 FunASR 10096，课堂 asr 进程仅作参考、不纳入启动链路）。默认 `ws://127.0.0.1:8765`（加 `--certfile/--keyfile` 可启 wss；`--token` 建议与 `SPEECH_INTERNAL_TOKEN` 一致）；companion `SPEECH_SIGNALING_URL` 须与协议一致（默认 ws 时设 `ws://127.0.0.1:8765/ws`）。登记：执行人 成员 1（部署拉起）／时间 2026-12-09；`scripts/verify_voice_signaling_service.py` 实测 PASS（真实 WebRTC 音频→转写）。
 

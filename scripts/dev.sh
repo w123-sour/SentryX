@@ -53,10 +53,25 @@ elif curl -fsS "http://127.0.0.1:${VOICEPRINT_PORT}/health" >/dev/null 2>&1; the
   echo "端口 ${VOICEPRINT_PORT} 已有声纹服务在监听，复用。"
 else
   echo "启动声纹服务（${VOICEPRINT_PORT}）..."
-  # CAMPPlus 权重：.env 没写就找 var/models 下的 campplus onnx；找不到回落 fixed（只验链路）
+  # CAMPPlus 权重：.env 没写就按 .cache/audio-models → .cache/models → var/models 找；
+  # 都找不到才按 scripts/fetch_speech_models.py 里写死的 URL + sha256 下载（地址不读台账）。
+  # 下载失败/哈希不符只回落 fixed，不阻断服务（只验链路、不能识人）。
   VP_MODEL="${VOICEPRINT_MODEL_PATH:-$(read_env VOICEPRINT_MODEL_PATH)}"
-  if [ -z "${VP_MODEL}" ] && [ -d var/models ]; then
-    VP_MODEL="$(ls var/models/*campplus*.onnx 2>/dev/null | head -n 1)"
+  if [ -z "${VP_MODEL}" ]; then
+    for _root in .cache/audio-models/campplus .cache/audio-models .cache/models var/models; do
+      [ -d "${_root}" ] || continue
+      VP_MODEL="$(ls "${_root}"/*campplus*.onnx 2>/dev/null | head -n 1)"
+      [ -n "${VP_MODEL}" ] && break
+    done
+  fi
+  if [ -z "${VP_MODEL}" ]; then
+    echo "CAMPPlus 权重缺失，按固定哈希下载（.cache/audio-models/campplus）..."
+    ${PY_RUN} scripts/fetch_speech_models.py --what speaker || echo "警告：权重获取失败，回落 fixed。"
+    for _root in .cache/audio-models/campplus .cache/audio-models; do
+      [ -d "${_root}" ] || continue
+      VP_MODEL="$(ls "${_root}"/*campplus*.onnx 2>/dev/null | head -n 1)"
+      [ -n "${VP_MODEL}" ] && break
+    done
   fi
   VP_MODEL_FLAG=""
   if [ -n "${VP_MODEL}" ]; then
@@ -64,6 +79,9 @@ else
     VP_MODEL_FLAG="--model ${VP_MODEL}"
   else
     echo "声纹后端：fixed（未找到 campplus onnx，只验链路、不能识人）"
+  fi
+  if ! ${PY_RUN} -c "import sherpa_onnx" >/dev/null 2>&1; then
+    echo "提示：未安装 sherpa-onnx，CAMPPlus 起不来，先跑 uv sync --extra audio --extra dev。" >&2
   fi
   ${PY_RUN} scripts/voiceprint_service.py --host 127.0.0.1 --port "${VOICEPRINT_PORT}" \
     --token "${VOICEPRINT_INTERNAL_TOKEN}" ${VP_MODEL_FLAG} &
