@@ -8,12 +8,15 @@ CAS、床位容量、重复授权等数据完整性规则在仓储实现内（�
 
 from __future__ import annotations
 
+import logging
 from collections.abc import Awaitable, Callable
 from typing import Any, cast
 
 from companion.contracts.ports import AuthContext
 from companion.platform.http import ContractError
 from companion.platform.repository import ID_FIELD, PlatformRepository
+
+logger = logging.getLogger(__name__)
 
 
 class PlatformPort:
@@ -79,8 +82,15 @@ class PlatformPort:
                 body.expected_version,
             )
             # E13：换绑递增 binding_version，旧语音通道立即关闭（不等下次 offer 懒关闭）
+            # 撤销回调属于业务提交后的副作用，失败只能记日志，绝不能回滚已完成的绑定或让请求 500
             if self._on_binding_revoked is not None:
-                await self._on_binding_revoked(device_id)
+                try:
+                    await self._on_binding_revoked(device_id)
+                except Exception:
+                    logger.exception(
+                        "E13 撤销回调执行失败（绑定已提交，不影响本次结果）: device=%s",
+                        device_id,
+                    )
             return result
         if operation == "revoke_access_binding":
             return await self._repo.revoke_access_binding(cast(str, arguments["binding_id"]))

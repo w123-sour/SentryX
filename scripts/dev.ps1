@@ -267,12 +267,13 @@ if ($NoApp) {
     exit 0
 }
 
-Write-Host "启动 FastAPI：http://127.0.0.1:8000/docs" -ForegroundColor Green
+Write-Host "启动 FastAPI：127.0.0.1:8000/docs（协议由 .env 的 TLS_CERTFILE/TLS_KEYFILE 决定）" -ForegroundColor Green
+# 走 companion console script → main.py::run()，TLS 与 Origin 配置在单一入口读取（Day05）
 if (Get-Command uv -ErrorAction SilentlyContinue) {
-    uv run uvicorn companion.main:app --reload --port 8000
-} elseif (Test-Path -LiteralPath ".venv\Scripts\uvicorn.exe") {
-    & ".venv\Scripts\uvicorn.exe" companion.main:app --reload --port 8000
+    uv run companion
+} elseif (Test-Path -LiteralPath ".venv\Scripts\companion.exe") {
+    & ".venv\Scripts\companion.exe"
 } else {
-    Write-Host "错误：未找到 uvicorn，先完成 uv sync --extra dev。" -ForegroundColor Red
+    Write-Host "错误：未找到 companion 命令，先完成 uv sync --extra dev。" -ForegroundColor Red
     exit 1
 }

@@ -36,15 +36,15 @@ fi
 echo "执行数据库迁移（通过 ${PY_RUN} alembic）..."
 ${PY_RUN} alembic upgrade head
 
-echo "启动 FastAPI：http://127.0.0.1:8000/docs"
-# uvicorn 不走 -m，直接用可执行脚本
+echo "启动 FastAPI：127.0.0.1:8000/docs（协议由 .env 的 TLS_CERTFILE/TLS_KEYFILE 决定）"
+# 走 companion console script → main.py::run()，TLS 与 Origin 配置在单一入口读取（Day05）
 if command -v uv >/dev/null 2>&1; then
-  uv run uvicorn companion.main:app --reload --port 8000
-elif [ -x ".venv/Scripts/uvicorn.exe" ]; then
-  .venv/Scripts/uvicorn.exe companion.main:app --reload --port 8000
-elif [ -x ".venv/bin/uvicorn" ]; then
-  .venv/bin/uvicorn companion.main:app --reload --port 8000
+  uv run companion
+elif [ -x ".venv/Scripts/companion.exe" ]; then
+  .venv/Scripts/companion.exe
+elif [ -x ".venv/bin/companion" ]; then
+  .venv/bin/companion
 else
-  echo "错误：未找到 uvicorn。请先完成依赖安装。" >&2
+  echo "错误：未找到 companion 命令。请先完成依赖安装。" >&2
   exit 1
 fi
