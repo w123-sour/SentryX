@@ -17,6 +17,14 @@ from companion.platform import seed
 from companion.platform.http import ContractError
 from companion.platform.repository import ID_FIELD, Session
 
+# occupancy 只在仓储内部用于声纹候选；对外 DTO 由 contracts/platform 的 Room 定义，不含该字段
+_ROOM_INTERNAL_KEYS = frozenset({"occupant_ids"})
+
+
+def _public_room(room: dict[str, Any]) -> dict[str, Any]:
+    """剥掉房间的内部字段，保持与真库 _room_dict 同形。"""
+    return {key: value for key, value in room.items() if key not in _ROOM_INTERNAL_KEYS}
+
 
 class PlatformStore:
     """平台数据的唯一写入点（内存实现）。
@@ -89,14 +97,17 @@ class PlatformStore:
 
     async def get_room(self, room_id: str) -> dict[str, Any] | None:
         room = self.rooms.get(room_id)
-        return dict(room) if room is not None else None
+        return _public_room(room) if room is not None else None
 
     async def list_entities(self, kind: str) -> list[dict[str, Any]]:
-        return [dict(item) for item in self._collection(kind).values()]
+        items = [dict(item) for item in self._collection(kind).values()]
+        return [_public_room(item) for item in items] if kind == "rooms" else items
 
     async def get_entity(self, kind: str, entity_id: str) -> dict[str, Any] | None:
         entity = self._collection(kind).get(entity_id)
-        return dict(entity) if entity is not None else None
+        if entity is None:
+            return None
+        return _public_room(entity) if kind == "rooms" else dict(entity)
 
     async def create_entity(self, kind: str, prefix: str, entity: dict[str, Any]) -> dict[str, Any]:
         new_id = self._next_id(prefix)
@@ -104,7 +115,7 @@ class PlatformStore:
         stored[ID_FIELD[kind]] = new_id
         stored["version"] = 1
         self._collection(kind)[new_id] = stored
-        return dict(stored)
+        return _public_room(stored) if kind == "rooms" else dict(stored)
 
     async def update_entity(
         self, kind: str, entity_id: str, changes: dict[str, Any], expected_version: int
@@ -125,7 +136,7 @@ class PlatformStore:
                     raise ContractError(409, "STATE_CONFLICT", "减小容量会影响现有床位占用。")
         entity.update(changes)
         entity["version"] += 1
-        return dict(entity)
+        return _public_room(entity) if kind == "rooms" else dict(entity)
 
     async def bind_device(
         self,
@@ -215,12 +226,16 @@ class PlatformStore:
         return device["binding"]["elder_id"]
 
     async def room_candidates(self, device_id: str) -> list[str]:
-        """给声纹适配器的房间候选：只列本房间已绑定个人的长者。"""
+        """给声纹适配器的房间候选：房间住客 + 同房间已绑定个人的长者，去重保序。"""
         candidates: list[str] = []
         device = self.devices.get(device_id)
         if device is None or device.get("binding") is None:
             return candidates
         room_id = device["binding"]["room_id"]
+        room = self.rooms.get(room_id) or {}
+        for elder_id in room.get("occupant_ids") or []:
+            if elder_id and elder_id not in candidates:
+                candidates.append(elder_id)
         for other in self.devices.values():
             binding = other.get("binding")
             # ★ and 短路：先判 binding 非空，后面才敢取 binding["room_id"]

@@ -60,7 +60,18 @@ docker load -i sentryx-funasr-routeA.tar
 
 镜像亦已推送阿里云 ACR（个人版实例域名，公开）：`crpi-92xazalt3x5pqy0z.cn-hangzhou.personal.cr.aliyuncs.com/sentryx/sentryx-funasr:0.1.13-routeA`。`docker-compose.yml` 的 funasr 已指向该地址，新人 clone 后 `compose up` 自动 pull，无需 tar 或模型源文件；tar 仅作离线兜底。镜像 manifest digest `sha256:b7b10d9ebf31c3f9df4d3408857644294e3c51fc93998a3641f85115e6b2f9e9`。重建/推送注意：damo 按子目录拆 COPY 层；build 加 `--provenance=false --sbom=false`（个人版 ACR 不认 OCI attestation manifest）；大层上传建议 daemon `max-concurrent-uploads: 1`。
 
-`docker-compose.yml` 的 `funasr` 服务引用该镜像（10096→10095，无模型挂载）。`scripts/dev.ps1` 按三段启动：① FunASR 容器（10096 已被课堂 FunASR 占用时复用、不另起）→ L3 探针门禁 → ③ companion；迁移与建表在中间执行。声纹/VAD（sherpa-onnx/）不进镜像，随外部语音服务目录分发。
+`docker-compose.yml` 的 `funasr` 服务引用该镜像（10096→10095，无模型挂载）。`scripts/dev.ps1` 按三段启动：① FunASR 容器（10096 已被课堂 FunASR 占用时复用、不另起）→ L3 探针门禁 → ③ companion；②自建信令 8765 与 ②.5 声纹 8766 夹在 L3 门禁之后、companion 之前。迁移与建表在中间执行。声纹/VAD（sherpa-onnx/）不进镜像，随外部语音服务目录分发。
+
+**端口登记表（本机开发）**
+
+| 端口 | 归属 | 协议 | 启动者 | 不可用时的行为 |
+| --- | --- | --- | --- | --- |
+| 10096 | FunASR（容器 `sentryx-funasr`，课堂容器可复用） | wss | `dev.ps1` 段① | 语音全链路不可用，`/pad` 降级文字 |
+| 8765 | 自建语音信令 `scripts/voice_signaling_service.py` | ws/wss | `dev.ps1` 段② | `/rtc/*` 503、`/ws/signaling` 1013 |
+| 8766 | 声纹服务 `scripts/voiceprint_service.py`（**宿主进程，不进 docker-compose**） | http | `dev.ps1` 段②.5（`VOICEPRINT_INTERNAL_TOKEN` 为空则跳过） | 双人间保持 generic，ASR/TTS 与主链路不受影响 |
+| 8000 | companion（FastAPI） | http/https | `dev.ps1` 段③ | — |
+
+声纹服务的 token 必须独立：`VOICEPRINT_INTERNAL_TOKEN` 不回落 `SPEECH_INTERNAL_TOKEN`，语音服务无权调声纹服务；`VOICEPRINT_REF_SECRET` 为空时 companion 不下发候选（fail-closed）。8766 只接收 `voiceprint_ref` 与 `candidate_token`，不接收 `elder_id`；向量只存内存、72 h TTL、不落盘。
 
 **信令上游 8765 为 repo 自建服务**：`scripts/voice_signaling_service.py`（成员 4，Python 3.12.8，aiortc；媒体直连本机 FunASR 10096，课堂 asr 进程仅作参考、不纳入启动链路）。默认 `ws://127.0.0.1:8765`（加 `--certfile/--keyfile` 可启 wss；`--token` 建议与 `SPEECH_INTERNAL_TOKEN` 一致）；companion `SPEECH_SIGNALING_URL` 须与协议一致（默认 ws 时设 `ws://127.0.0.1:8765/ws`）。登记：执行人 成员 1（部署拉起）／时间 2026-12-09；`scripts/verify_voice_signaling_service.py` 实测 PASS（真实 WebRTC 音频→转写）。
 

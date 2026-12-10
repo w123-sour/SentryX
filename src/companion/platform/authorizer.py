@@ -8,6 +8,7 @@ AuthContext 只在本模块由服务端构造；绝不采信客户端 header、�
 
 from __future__ import annotations
 
+import logging
 from typing import cast
 
 from companion.contracts.ports import (
@@ -17,6 +18,24 @@ from companion.contracts.ports import (
     LoginOut,
 )
 from companion.platform.repository import PlatformRepository
+from companion.platform.speaker_state import CandidateBook, PendingPromotionStore
+from companion.voice.speaker import (
+    IdentityDecision,
+    SpeakerMatch,
+    decide_identity,
+    derive_voiceprint_ref,
+)
+
+LOG = logging.getLogger(__name__)
+
+# 单人间 / 已锁定本人时不比对；双人间的两个候选才值得跑声纹
+_MIN_CANDIDATES_FOR_VOICEPRINT = 2
+
+
+def _mask(value: str) -> str:
+    """日志掩码：device_id 只留前 6 位。"""
+    return value[:6] + "…" if len(value) > 6 else value
+
 
 # ★ 除 get_elder / metrics 外，platform 域的 16 个 operation 全是运营配置类
 _OPERATOR_OPS = frozenset(
@@ -80,8 +99,19 @@ _SERVICES_OPS = frozenset(
 class PlatformAuthorizer:
     """实现 contracts.ports.Authorizer 协议。"""
 
-    def __init__(self, repo: PlatformRepository) -> None:
+    def __init__(
+        self,
+        repo: PlatformRepository,
+        *,
+        voiceprint_ref_secret: str = "",
+        candidates: CandidateBook | None = None,
+        pending: PendingPromotionStore | None = None,
+    ) -> None:
         self._repo = repo
+        # 空密钥 = 声纹候选整体关闭（不派生 ref、不下发 token），fail-closed
+        self._ref_secret = voiceprint_ref_secret
+        self._candidates = candidates if candidates is not None else CandidateBook()
+        self._pending = pending if pending is not None else PendingPromotionStore()
 
     async def login(self, payload: LoginIn) -> LoginOut | None:
         """人员登录：账号 + 密码通过教学配置校验，返回短期凭证。"""
@@ -148,8 +178,32 @@ class PlatformAuthorizer:
             current = await self._repo.current_binding_version(actor.device_id)
             if current != actor.binding_version:
                 await self._repo.delete_session(token)
+                # 绑定变了，旧候选 token 与待提升结论一起作废
+                self.clear_device_identity(actor.device_id)
                 return None
+            # ★ 上次声纹判定的兑现点：这里一定握着原始 session token，
+            #   而 WS 侧推 speaker_match 时没有「已鉴权 HTTP 请求」，所以只能在下一个请求上提升
+            actor = await self._promote_pending(token, actor)
         return actor
+
+    async def _promote_pending(self, token: str, actor: AuthContext) -> AuthContext:
+        """兑现待提升结论；失败一律留 generic，绝不因声纹判定阻断正常请求。"""
+        device_id = actor.device_id
+        assert device_id is not None
+        pending = self._pending.take(device_id, actor.binding_version)
+        if pending is None:
+            return actor
+        if not await self.promote_device_identity(token, pending.elder_id):
+            # 只留设备掩码，日志不出现 elder_id、姓名或房间号
+            LOG.warning(
+                "声纹提升被拒 device=%s mode=%s score=%.4f",
+                _mask(device_id),
+                pending.mode,
+                pending.confidence,
+            )
+            return actor
+        refreshed = await self._repo.get_session(token)
+        return refreshed.context if refreshed is not None else actor
 
     async def authorize(
         self, actor: AuthContext, operation: str, arguments: dict[str, object]
@@ -223,3 +277,59 @@ class PlatformAuthorizer:
             update={"elder_id": elder_id, "identity_mode": "verified"}
         )
         return await self._repo.replace_session_context(token, promoted)
+
+    # ---------- U4 声纹：候选下发与判定兑现（成员 1 装配面） ----------
+
+    async def candidates_for(self, actor: AuthContext) -> list[str]:
+        """本设备房间候选长者；只认服务端 device_id，不采信任何调用方入参。"""
+        if actor.role != "device" or actor.device_id is None:
+            return []
+        return await self._repo.room_candidates(actor.device_id)
+
+    async def voiceprint_candidates(self, actor: AuthContext) -> list[dict[str, str]]:
+        """给 voice 域下发候选：companion 留 token，8765/8766 只见 token 与伪名 ref。
+
+        三种情况返回空：非设备、已锁定本人（单人间）、候选不足两人或密钥未配。
+        """
+        if actor.role != "device" or actor.device_id is None:
+            return []
+        if actor.identity_mode == "verified":
+            return []
+        if not self._ref_secret:
+            LOG.warning("VOICEPRINT_REF_SECRET 未配置：声纹候选关闭，保持 generic")
+            return []
+        elder_ids = await self._repo.room_candidates(actor.device_id)
+        if len(elder_ids) < _MIN_CANDIDATES_FOR_VOICEPRINT:
+            return []
+        issued = self._candidates.issue(actor.device_id, actor.binding_version, elder_ids)
+        return [
+            {"token": token, "voiceprint_ref": derive_voiceprint_ref(self._ref_secret, elder_id)}
+            for token, elder_id in issued.items()
+        ]
+
+    async def on_speaker_match(
+        self, device_id: str, candidate_token: str, similarity: float
+    ) -> IdentityDecision:
+        """收 8765 回传的比对结果：四档判定，只有 verified/confirm 才留下待提升结论。
+
+        相似度本身不授权：token 解析不出 elder_id、或分数不够，一律 generic。
+        """
+        tokens = self._candidates.mapping(device_id)
+        decision = decide_identity(
+            SpeakerMatch(candidate_token=candidate_token, similarity=similarity),
+            tokens,
+        )
+        if decision.mode in ("verified", "confirm") and decision.elder_id is not None:
+            self._pending.put(
+                device_id,
+                elder_id=decision.elder_id,
+                mode=decision.mode,
+                confidence=decision.confidence,
+                binding_version=await self._repo.current_binding_version(device_id),
+            )
+        return decision
+
+    def clear_device_identity(self, device_id: str) -> None:
+        """换绑/撤销/关闭会话时清掉该设备的候选 token 与待提升结论（向量不删）。"""
+        self._candidates.clear(device_id)
+        self._pending.clear(device_id)

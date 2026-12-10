@@ -144,6 +144,17 @@ async def test_device_login_double_room_generic(client: AsyncClient) -> None:
     assert me.json()["data"]["elder_id"] is None
 
 
+async def test_room_candidates_follow_room_occupants(repo: PlatformRepository) -> None:
+    """声纹候选：双人间两名住客都要给到，单人间只有本人，无绑定设备为空。
+
+    双人间那块平板床位未绑个人，候选只能来自 rooms.occupant_ids；
+    真库与内存必须同结果，否则声纹在真库形态下会永远拿不到候选。
+    """
+    assert await repo.room_candidates("pad_demo_02") == ["elder_demo_b", "elder_demo_c"]
+    assert await repo.room_candidates("pad_demo_01") == ["elder_demo_a"]
+    assert await repo.room_candidates("pad_demo_03") == []
+
+
 async def test_e12_cross_person_denied(client: AsyncClient) -> None:
     """设备只能读自己房间绑定的长者，路径改 ID 也无效。"""
     result = await client.post(
