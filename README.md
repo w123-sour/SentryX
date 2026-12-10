@@ -2,7 +2,9 @@
 
 项目需求和各成员开发手册见 [项目文档索引](./docs/README.md)。
 
-Python 包为 `companion`，开发分支为 `dev`。这是 PRD v1.6 和《五人并行开发实现与契约手册》的 Day01 技术基线。课程使用教学档案和模拟外部业务接口，核心业务待各模块实现并取证。
+Python 包为 `companion`，开发分支为 `dev`。这是 PRD v1.6 和《五人并行开发实现与契约手册》的实现基线。课程使用教学档案和模拟外部业务接口，核心业务待各模块实现并取证。
+
+> **当前进度（2026-12-10，dev `331687b`，Day05 集成版本日）**：T1 HTTPS 启动 + cookie/Origin 收敛、T3① `close_device` 失败重试已合入；T4 200 条冻结评测集已由成员 1 复核签字、T2 RTC/HTTP 权限语义核对 + 9/9 跨设备/过期会话拒绝实测已出（证据见 `docs/development/day05-t*.md`）；0008/0009 迁移经真库验收；U4 声纹全链路与唤醒词已合入 dev。**未闭合**：T3② 跨进程/重启失效需与成员 4 联调、直连 vs 代理耗时对比缺成员 4 的 P50/P95 数据、真机平板 HTTPS 未实测、原始音频 72h 自动删除未落地。详见 [SECURITY.md](./SECURITY.md) 与 `docs/development/member-01-platform.md` §13.6。
 
 ## 项目边界
 
@@ -68,7 +70,7 @@ docker load -i sentryx-funasr-routeA.tar
 | 10096 | FunASR（容器 `sentryx-funasr`，课堂容器可复用） | wss | `dev.ps1` 段① | 语音全链路不可用，`/pad` 降级文字 |
 | 8765 | 自建语音信令 `scripts/voice_signaling_service.py` | ws/wss | `dev.ps1` 段② | `/rtc/*` 503、`/ws/signaling` 1013 |
 | 8766 | 声纹服务 `scripts/voiceprint_service.py`（**宿主进程，不进 docker-compose**） | http | `dev.ps1` 段②.5（`VOICEPRINT_INTERNAL_TOKEN` 为空则跳过） | 双人间保持 generic，ASR/TTS 与主链路不受影响 |
-| 8000 | companion（FastAPI） | http/https | `dev.ps1` 段③ | — |
+| 8000 | companion（FastAPI） | http/https（**条件启用**：配齐 `TLS_CERTFILE`/`TLS_KEYFILE` 才以 TLS 起，未配则明文，见 `main.py:806-816`） | `dev.ps1` 段③ | — |
 
 声纹服务的 token 必须独立：`VOICEPRINT_INTERNAL_TOKEN` 不回落 `SPEECH_INTERNAL_TOKEN`，语音服务无权调声纹服务；`VOICEPRINT_REF_SECRET` 为空时 companion 不下发候选（fail-closed）。8766 只接收 `voiceprint_ref` 与 `candidate_token`，不接收 `elder_id`；向量只存内存、72 h TTL、不落盘。
 

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import logging
+import socket
 from collections.abc import AsyncIterator, Mapping
 from contextlib import asynccontextmanager
 from datetime import UTC, datetime
@@ -776,9 +777,27 @@ _speech = (
     if _settings.speech_internal_token
     else None
 )
-_signaling_origins = tuple(
-    origin.strip() for origin in _settings.signaling_origins.split(",") if origin.strip()
-)
+
+
+def _local_ipv4() -> list[str]:
+    """枚举本机非回环 IPv4，与 make_dev_cert.py 同款，让各成员的局域网地址自动进白名单。"""
+    addresses: set[str] = set()
+    try:
+        for info in socket.getaddrinfo(socket.gethostname(), None, socket.AF_INET):
+            host = info[4][0]
+            if isinstance(host, str):
+                addresses.add(host)
+    except OSError:
+        pass
+    return sorted(addr for addr in addresses if not addr.startswith("127."))
+
+
+# 配置里的静态 origin + 本机所有 IPv4 的 http/https:8000：平板用局域网 IP 访问时 WS 不再 403
+# 每个成员 clone 后无需手填自己的 IP——本机网卡地址在启动时自动放行
+_origin_list = [o.strip() for o in _settings.signaling_origins.split(",") if o.strip()]
+for _ip in _local_ipv4():
+    _origin_list.extend((f"http://{_ip}:8000", f"https://{_ip}:8000"))
+_signaling_origins = tuple(dict.fromkeys(_origin_list))
 _domain_ports: dict[str, DomainPort] = {
     "platform": PlatformPort(_default_store, on_binding_revoked=_on_binding_revoked),
     "care": _MockCarePort(),
@@ -806,11 +825,11 @@ def run() -> None:
     if _settings.tls_certfile and _settings.tls_keyfile:
         uvicorn.run(
             "companion.main:app",
-            host="127.0.0.1",
+            host="0.0.0.0",
             port=8000,
             reload=True,
             ssl_certfile=_settings.tls_certfile,
             ssl_keyfile=_settings.tls_keyfile,
         )
     else:
-        uvicorn.run("companion.main:app", host="127.0.0.1", port=8000, reload=True)
+        uvicorn.run("companion.main:app", host="0.0.0.0", port=8000, reload=True)
