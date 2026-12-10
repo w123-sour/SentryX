@@ -359,7 +359,7 @@
 **已决（2026-12-08）。**
 
 1. PRD §13 允许删改（选 A）：桌面版正文升 v1.7、文件名不变；仓库 `docs/PRD.md` 待单独 PR 同步（见第 10 节末注）。
-2. 迁移编号：`0004` 兼容迁移（**已合入 `#10` / `420f945`**）→ `0005` 声纹列放宽（已裁决，分支 `feat/voiceprint-embedding-optional`）→ `0006` 成员 5 三表 → `0007` 成员 3 提醒与工单（拆表 `0008`）。
+2. 迁移编号：`0004` 兼容迁移（**已合入 `#10` / `420f945`**）→ `0005` 声纹列放宽（已裁决，分支 `feat/voiceprint-embedding-optional`）→ `0006` 成员 5 三表 → `0007` 房间状态补列 → `0008_care_persistence`（成员一从 `0007` 统一追加，Care 的 E07/E25 持久化表；原"0007 提醒与工单拆 0008"编号按此定稿）。
 3. 语音链路四点回签：A 选 ①（延迟 FK + 修正顺序）、B 选 B-1（两表分键）、C 照暂定值冻结、D 接受主键改名。
 4. 成员 5 细节闭环（E 点）：显式外键名、`ON DELETE NO ACTION`、`daily_reports` 列名与 `created_at`、`report_version >= 1` 全部确认，`0006` 可定稿开写。
 
@@ -395,9 +395,9 @@
 
 ### 13.1 dev 当前基线
 
-- 迁移链 head：`0007_platform_room_status`（`alembic heads` 单头）
-- revision 链：`0001_initial → 0002_add_room_no → 0003_platform_contract → 0004_platform_legacy_relax → 0005_voiceprint_embedding_optional → 0006_services_ledger_tables → 0007_platform_room_status`
-- ORM 表：`22 张`（`domain/models.py`），含成员 5 提案的 `preferences / daily_reports / simulated_notifications`（`0006` 建），成员 1 补的 `rooms.status`（`0007` 补）
+- 迁移链 head：`0008_care_persistence`（`alembic heads` 单头；分支 `feat/care-0008-migration` 待推）
+- revision 链：`0001_initial → 0002_add_room_no → 0003_platform_contract → 0004_platform_legacy_relax → 0005_voiceprint_embedding_optional → 0006_services_ledger_tables → 0007_platform_room_status → 0008_care_persistence`
+- ORM 表：`27 张`（`domain/models.py`），含成员 5 提案的 `preferences / daily_reports / simulated_notifications`（`0006` 建），成员 1 补的 `rooms.status`（`0007` 补），以及 `0008` 落库的 5 张 Care 表（`reminder_instances / reminder_call_attempts / care_call_outbox / medication_plan_changes / care_idempotency_receipts`）和旧表新列
 - CI：`.github/workflows/ci.yml` 4 job（lint / typecheck / test / migrations），PR 合入前必须全绿
 
 ### 13.2 已合 PR 清单（成员 1 主责或关键合入）
@@ -428,13 +428,26 @@
 | **迁移回滚演练（Day09）** | 已做 `0006↔0007` 回退升级取证；`0004` 四列 NULL 计数非零不可真降 | 列入 Day09 演练清单；记录现状即可，不回改已应用的迁移 |
 | **coverage 门禁升到 70%（Day10）** | ✅ **已抬**（`56c228d`）：`ci.yml:105` 由 `--cov-fail-under=50` 改为 `70`；实测 **294 passed / 33 skipped、覆盖率 88.63%**，门禁命令验证通过 | 只剩 Day10 取证留痕，阈值已提前落地 |
 | **`rtc_close` 撤销联动**（Day04） | 进程内已接（`close_device` 关本进程 channel），失败重试**已实现**（Day05，指数退避上限 3 次）；跨进程失效**仍未实现** | 与成员 4 联调验证跨进程/重启后旧会话失效（T3②） |
+| **Care 持久化 `0008`**（Day04/Day07 交接） | ✅ **已落地**（分支 `feat/care-0008-migration`，PR #67）：从 `0007` 追加 `0008_care_persistence`，5 张 Care 表 + 旧表新列 + ORM 同口径；离线 DDL / ruff / mypy / 全量测试全绿 | 本机无 PostgreSQL/Docker，真库用例 skip；成员三接仓储后跑 E07/E25 真库验收取证；与 HTTPS/E13 重试（PR #66 已合入）分开合入 |
+
+#### 13.3.1 `0008` 两处口径（成员一确认，回成员三）
+
+| 事项 | 定稿口径 |
+| --- | --- |
+| 旧工单缺可信来源 | `source_event_id` 新列**可空**，历史行留 NULL 不臆造；仅对非空建唯一索引（`uq_work_orders_source`），新写入由 `OrderIn` 必填。 |
+| 旧工单缺楼栋 | `building_id` 新列**可空**；按 `device_bindings.elder_id → rooms.building_id` 回填"该长者仅落一个楼栋"的行，歧义/无绑定留 NULL，由查询权限收敛。 |
+| `kind` / 旧 `type` 兼容 | **不新建 kind 列**：复用 `type` 承载契约 kind，`missed_medication → missed_dose`、`sensitive_alert → sensitive_event`，其余原样；CHECK 约束五个枚举值。 |
+| `elder_id` 非空 | **保持 NOT NULL**：旧工单均有长者；身份未确认 help_request 用可信占位长者 + `source_event_id=turn_id`，不放宽外键，避免无主工单。 |
+| 旧计划 → Care 映射 | `medication_label ← drug_name`、`schedule_times ← schedule->'times'`、`starts_on/ends_on ← start_date/end_date`；旧列全部保留；`dose` 契约未收纳故不映射。 |
+| 存量版本 | **一律初始化为 1**（`server_default='1'` + `CHECK >= 1`），与 E25 `base_plan_version` 从 1 起、夹具 `plan_version=1` 一致。 |
+| 幂等回执 | 平台无通用表，新建 `care_idempotency_receipts`：申请按 `(operation, actor_id, key)`，认领/审批按 `(operation, target_id, actor_id, key)` 两类唯一；审批建议沿用 target 口径（请成员三确认）。 |
 
 **各域 Mock / 真实现对照。**
 
 | 域 | 状态 | 证据 |
 | --- | --- | --- |
 | **platform** | ✅ 真实现 | `SqlPlatformRepository` + 种子脚本 + 边界回归测试 |
-| **care**（工单、审批、健康采集） | 🔶 MockPort | `_MockCarePort` 提供 seed 数据 + 对齐 `care/api.py` Contract schema，前后端能跑，但数据不落库；成员 3 接真库时替换 |
+| **care**（工单、审批、健康采集） | 🔶 MockPort（表结构已就绪） | `_MockCarePort` 提供 seed 数据 + 对齐 `care/api.py` Contract schema，前后端能跑，但数据不落库；`0008` 已落库 5 张 Care 表，真库仓储由成员三接手 |
 | **services**（SupportGateway、日报） | 🔶 骨架 | `SupportGateway` 事件分发 + 内存仓储；成员 5 接 |
 | **dialogue** | 🔶 Mock + 冻结断言 | Day01 样例冻结；成员 2 接 |
 | **voice** | ✅ **已接**（条件） | `SPEECH_INTERNAL_TOKEN` 非空 → main.py 自动挂 voice 域 + SignalingPort；直连信令 → FunASR 全链路验收 PASS（`verify_voice_chain_real.py`）。空 token 则 fail-closed，全部 `/rtc/*` 503、WS close 1013 |

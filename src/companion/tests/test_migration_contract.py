@@ -24,11 +24,16 @@ from sqlalchemy.ext.asyncio import AsyncEngine
 
 from companion.config import get_settings
 from companion.domain.models import (
+    CareIdempotencyReceipt,
     DailyReport,
+    MedicationPlan,
+    MedicationPlanChange,
     Preference,
+    ReminderInstance,
     Room,
     SimulatedNotification,
     Voiceprint,
+    WorkOrder,
 )
 from companion.infra.db import create_engine
 
@@ -41,8 +46,8 @@ def script() -> ScriptDirectory:
 
 
 def test_revision_chain_is_single_head(script: ScriptDirectory) -> None:
-    """版本链必须是 0001 → … → 0006 → 0007 单 head。"""
-    assert script.get_heads() == ["0007_platform_room_status"]
+    """版本链必须是 0001 → … → 0007 → 0008 单 head。"""
+    assert script.get_heads() == ["0008_care_persistence"]
     assert script.get_revision("0002_add_room_no").down_revision == "0001_initial"
     assert script.get_revision("0003_platform_contract").down_revision == "0002_add_room_no"
     rev4 = script.get_revision("0004_platform_legacy_relax")
@@ -53,6 +58,8 @@ def test_revision_chain_is_single_head(script: ScriptDirectory) -> None:
     assert rev6.down_revision == "0005_voiceprint_embedding_optional"
     rev7 = script.get_revision("0007_platform_room_status")
     assert rev7.down_revision == "0006_services_ledger_tables"
+    rev8 = script.get_revision("0008_care_persistence")
+    assert rev8.down_revision == "0007_platform_room_status"
     # ★ alembic 版本列已扩到 64；任何 revision ID 不得超过它，否则真库盖章失败
     assert max(len(rev.revision) for rev in script.walk_revisions()) <= 64
 
@@ -62,6 +69,32 @@ def test_room_status_column_in_orm() -> None:
     rooms = cast(Table, Room.__table__)
     assert rooms.c.status.nullable is False
     assert rooms.c.status.server_default is not None
+
+
+def test_care_persistence_models_match_0008() -> None:
+    """0008 之后 ORM 与迁移同口径：旧表新列 + 5 张 Care 表与两类幂等键。"""
+    wo = cast(Table, WorkOrder.__table__)
+    for name in ("source_event_id", "building_id", "detail", "closed_at", "resolution"):
+        assert wo.c[name].nullable is True
+    assert wo.c["version"].nullable is False
+    assert wo.c["version"].server_default is not None
+    assert any(c.name == "ck_work_orders_kind" for c in wo.constraints)
+
+    plan = cast(Table, MedicationPlan.__table__)
+    for name in ("medication_label", "schedule_times", "starts_on", "ends_on", "version"):
+        assert name in plan.c
+    assert plan.c["medication_label"].nullable is False
+    assert plan.c["version"].server_default is not None
+
+    for model, table_name in (
+        (ReminderInstance, "reminder_instances"),
+        (MedicationPlanChange, "medication_plan_changes"),
+        (CareIdempotencyReceipt, "care_idempotency_receipts"),
+    ):
+        assert cast(Table, model.__table__).name == table_name
+    idem = cast(Table, CareIdempotencyReceipt.__table__)
+    assert any(c.name == "uq_care_idem_actor_key" for c in idem.constraints)
+    assert any(c.name == "uq_care_idem_target_key" for c in idem.constraints)
 
 
 def test_voiceprint_embedding_is_nullable_in_orm() -> None:
@@ -132,6 +165,24 @@ def test_offline_ddl_has_platform_tables_and_constraints() -> None:
     assert "ck_simulated_notifications_receipt" in sql
     # ★ 0007 只补 rooms.status 一列，非空带默认，不删任何列
     assert "ADD COLUMN status" in sql
+    # ★ 0008 Care 持久化：旧表只加列（版本存量 1），E07/E25/幂等表与唯一约束落进 DDL
+    for table in (
+        "reminder_instances",
+        "reminder_call_attempts",
+        "care_call_outbox",
+        "medication_plan_changes",
+        "care_idempotency_receipts",
+    ):
+        assert f"CREATE TABLE {table}" in sql
+    assert "uq_reminder_plan_schedule" in sql
+    assert "uq_reminder_attempt_no" in sql
+    assert "uq_reminder_attempt_call" in sql
+    assert "uq_care_outbox_call" in sql
+    assert "uq_work_orders_source" in sql
+    assert "uq_care_idem_actor_key" in sql
+    assert "uq_care_idem_target_key" in sql
+    assert "ck_medication_plans_version" in sql
+    assert "ADD COLUMN version" in sql
 
 
 @pytest_asyncio.fixture
@@ -258,6 +309,84 @@ async def test_database_room_status_column(db_engine: AsyncEngine) -> None:
         ).one()
         assert row[0] == "NO"
         assert "active" in row[1]
+
+
+async def test_database_care_persistence(db_engine: AsyncEngine) -> None:
+    """真连库：0008 之后 Care 的 5 张表、来源/楼栋唯一与存量版本 1 必须都在。"""
+    async with db_engine.connect() as conn:
+        tables = set(
+            (await conn.execute(text("select tablename from pg_tables where schemaname='public'")))
+            .scalars()
+            .all()
+        )
+        assert {
+            "reminder_instances",
+            "reminder_call_attempts",
+            "care_call_outbox",
+            "medication_plan_changes",
+            "care_idempotency_receipts",
+        } <= tables
+        # 旧表新增列：来源/楼栋可空，版本非空默认 1；计划映射列齐全
+        wo_cols: dict[str, str] = dict(
+            (
+                await conn.execute(
+                    text(
+                        "select column_name, is_nullable from information_schema.columns "
+                        "where table_name='work_orders'"
+                    )
+                )
+            ).all()
+        )
+        assert wo_cols["source_event_id"] == "YES"
+        assert wo_cols["building_id"] == "YES"
+        wo_version = (
+            await conn.execute(
+                text(
+                    "select column_default from information_schema.columns "
+                    "where table_name='work_orders' and column_name='version'"
+                )
+            )
+        ).scalar_one()
+        assert "1" in wo_version
+        plan_cols = set(
+            (
+                await conn.execute(
+                    text(
+                        "select column_name from information_schema.columns "
+                        "where table_name='medication_plans'"
+                    )
+                )
+            )
+            .scalars()
+            .all()
+        )
+        assert {
+            "medication_label",
+            "schedule_times",
+            "starts_on",
+            "ends_on",
+            "version",
+        } <= plan_cols
+        # 来源唯一索引只覆盖非空行；幂等两种口径各自唯一
+        src_idx = (
+            await conn.execute(
+                text("select indexdef from pg_indexes where indexname='uq_work_orders_source'")
+            )
+        ).scalar_one()
+        assert "WHERE" in src_idx and "IS NOT NULL" in src_idx
+        idem = set(
+            (
+                await conn.execute(
+                    text(
+                        "select conname from pg_constraint where conname in "
+                        "('uq_care_idem_actor_key','uq_care_idem_target_key')"
+                    )
+                )
+            )
+            .scalars()
+            .all()
+        )
+        assert idem == {"uq_care_idem_actor_key", "uq_care_idem_target_key"}
 
 
 async def test_database_version_table_wide(db_engine: AsyncEngine) -> None:
