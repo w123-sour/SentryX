@@ -57,6 +57,13 @@ function Append-Utf8NoBom([string]$path, [string]$text) {
     [System.IO.File]::AppendAllText($path, $text, (New-Object System.Text.UTF8Encoding($false)))
 }
 
+# 读 .env 里的单值（声纹段用它取 token / 伪名密钥；缺键返回空串）
+function Get-EnvValue([string]$key) {
+    $match = [regex]::Match($envText, "(?m)^\s*$key\s*=\s*(.*)$")
+    if ($match.Success) { return $match.Groups[1].Value.Trim() }
+    return ""
+}
+
 # 解释器调用前缀：uv 需要 “run python”，.venv 直接是 python.exe
 $pyArgs = if ($exe -eq 'uv') { @('run', 'python') } else { @() }
 
@@ -85,10 +92,14 @@ if (-not (Test-Path -LiteralPath ".env")) {
 }
 
 $requiredKeys = [ordered]@{
-    'SPEECH_SIGNALING_URL'  = 'ws://127.0.0.1:8765'
-    'SPEECH_INTERNAL_TOKEN' = 'dev-token'
-    'SPEECH_AGENT_UID'      = 'agent001'
-    'SIGNALING_ORIGINS'     = 'http://127.0.0.1:8000'
+    'SPEECH_SIGNALING_URL'       = 'ws://127.0.0.1:8765'
+    'SPEECH_INTERNAL_TOKEN'      = 'dev-token'
+    'SPEECH_AGENT_UID'           = 'agent001'
+    'SIGNALING_ORIGINS'          = 'http://127.0.0.1:8000'
+    # 声纹段：缺这三项时旧 .env 不会自动补，声纹类联调会静默保持 generic
+    'VOICEPRINT_BASE_URL'        = 'http://127.0.0.1:8766'
+    'VOICEPRINT_INTERNAL_TOKEN'  = 'dev-voiceprint-token'
+    'VOICEPRINT_REF_SECRET'      = 'dev-voiceprint-ref-secret'
 }
 $envPath = (Resolve-Path ".env").Path
 $envText = [System.IO.File]::ReadAllText($envPath)
@@ -222,6 +233,51 @@ if ($signalListener) {
     }
 }
 Write-Host "自建信令 READY（$signalingPort）。" -ForegroundColor Green
+
+# ── 段②.5 声纹服务（8766）：成员 4 voiceprint_service.py，宿主进程，不进 docker-compose ──
+# 只承载候选比对；未配置或起不来时双人间保持 generic，ASR/TTS 与主链路不受影响
+$voiceprintPort = if ($env:VOICEPRINT_PORT) { [int]$env:VOICEPRINT_PORT } else { 8766 }
+$voiceprintToken = Get-EnvValue 'VOICEPRINT_INTERNAL_TOKEN'
+$voiceprintRefSecret = Get-EnvValue 'VOICEPRINT_REF_SECRET'
+if (-not $voiceprintToken) {
+    Write-Host "声纹段跳过：VOICEPRINT_INTERNAL_TOKEN 为空（声纹关闭，双人间保持 generic）。" -ForegroundColor Yellow
+} elseif (Get-NetTCPConnection -LocalPort $voiceprintPort -State Listen -ErrorAction SilentlyContinue) {
+    Write-Host "端口 $voiceprintPort 已有声纹服务在监听，复用。" -ForegroundColor Yellow
+} else {
+    if (-not $voiceprintRefSecret) {
+        Write-Host "提示：VOICEPRINT_REF_SECRET 为空，companion 不会下发候选，声纹实际不生效。" -ForegroundColor Yellow
+    }
+    Write-Host "启动声纹服务（8766）..." -ForegroundColor Cyan
+    $voiceprintArgs = @(
+        'scripts/voiceprint_service.py',
+        '--host', '127.0.0.1',
+        '--port', "$voiceprintPort",
+        '--token', $voiceprintToken
+    )
+    if ($exe -eq 'uv') {
+        $voiceprintProc = Start-Process -FilePath 'uv' -ArgumentList (@('run', 'python') + $voiceprintArgs) -NoNewWindow -PassThru
+    } else {
+        $voiceprintProc = Start-Process -FilePath $exe -ArgumentList $voiceprintArgs -NoNewWindow -PassThru
+    }
+    # 健康门禁：/health 回 status=ok 才算就绪，不把「进程起了」当成功
+    $deadline = (Get-Date).AddSeconds(30)
+    $voiceprintReady = $false
+    while ((Get-Date) -lt $deadline) {
+        Start-Sleep -Milliseconds 500
+        try {
+            $health = Invoke-RestMethod -Uri "http://127.0.0.1:$voiceprintPort/health" -TimeoutSec 2
+            if ($health.status -eq 'ok') { $voiceprintReady = $true; break }
+        } catch {
+            # 服务还在起：继续轮询
+        }
+    }
+    if (-not $voiceprintReady) {
+        Write-Host "警告：声纹服务 30 秒内未就绪，声纹降级为 generic，语音主链路不受影响。" -ForegroundColor Yellow
+    }
+}
+if ($voiceprintToken) {
+    Write-Host "声纹服务 READY（$voiceprintPort）。" -ForegroundColor Green
+}
 
 # ── 段③ 平板静态资源：dist 缺失或源码更新时自动重建 ──
 # 不重建会导致 companion 启动时挂载旧页面，出现「改了前端但页面没变」的假故障
