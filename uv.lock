@@ -295,6 +295,11 @@ dev = [
     { name = "ruff" },
 ]
 
+[package.dev-dependencies]
+test = [
+    { name = "pytest" },
+]
+
 [package.metadata]
 requires-dist = [
     { name = "aiortc", specifier = ">=1.9" },
@@ -325,6 +330,9 @@ requires-dist = [
     { name = "websockets", specifier = ">=15" },
 ]
 provides-extras = ["dev", "audio"]
+
+[package.metadata.requires-dev]
+test = [{ name = "pytest", specifier = ">=9.2.0" }]
 
 [[package]]
 name = "coverage"
