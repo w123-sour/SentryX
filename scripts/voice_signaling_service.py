@@ -12,11 +12,16 @@ from __future__ import annotations
 
 import argparse
 import asyncio
+import base64
 import contextlib
+import hashlib
 import json
 import logging
+import re
 import ssl
+import time
 from dataclasses import dataclass, field
+from pathlib import Path
 from typing import Any
 
 import av
@@ -32,6 +37,23 @@ LOG = logging.getLogger("voice-signaling")
 CHUNK_MS = 60
 SAMPLE_RATE = 16000
 CHUNK_BYTES = SAMPLE_RATE * 2 * CHUNK_MS // 1000
+
+# FunASR 2pass-offline 可能把一句话切成碎片（"还没" + "吃"）。
+# 按文档 §7.2：少于 2 个字且与上一句间隔 <800ms 的离线句并入上一句。
+MIN_MERGE_CHARS = 2
+MERGE_WINDOW_S = 0.8
+
+_DIGITS = re.compile(r"\d+(?:\.\d+)?")
+
+
+def sanitize_for_tts(text: str) -> tuple[str, bool]:
+    """TTS 出网前把数字换成「若干」，返回（可播报文本, 是否发生脱敏）。
+
+    例：'苯磺酸氨氯地平片 5mg' → '苯磺酸氨氯地平片 若干mg'
+    只做替换不删句，保证播报自然；是否脱敏只写日志，不记录原文。
+    """
+    cleaned = _DIGITS.sub("若干", text)
+    return cleaned, cleaned != text
 
 
 def _asr_init(wav_name: str) -> dict[str, Any]:
@@ -63,6 +85,13 @@ class FunAsrBridge:
         self._sent = 0
         self._seen = 0
         self.on_text: Any = None  # async (kind: str, text: str) -> None
+        # 句子级状态：partial 需拼成整句草稿，final 需去重并做最小合并
+        self._partial = ""
+        # 上游回包没有 index 时退化为 timestamp；两者都缺则不去重
+        self._last_key: Any = None
+        self._pending = ""
+        self._pending_at = 0.0
+        self._pending_task: asyncio.Task[None] | None = None
 
     def _ssl(self) -> ssl.SSLContext | None:
         if self._url.startswith("ws://"):
@@ -96,13 +125,69 @@ class FunAsrBridge:
                 if not isinstance(content, str) or not content.strip():
                     continue
                 if mode == "2pass-online":
-                    await self.on_text("partial", content.strip())
+                    await self._handle_online(content.strip())
                 elif mode == "2pass-offline":
-                    await self.on_text("final", content.strip())
+                    await self._handle_offline(payload, content.strip())
         except (ConnectionClosed, asyncio.CancelledError):
             return
         except Exception:
             LOG.exception("FunASR 读循环异常")
+
+    async def _emit(self, kind: str, text: str) -> None:
+        if self.on_text is not None and text:
+            await self.on_text(kind, text)
+
+    async def _handle_online(self, text: str) -> None:
+        """在线结果是增量片段，这里拼成整句草稿再上报（契约要求 partial 是整句）。"""
+        self._partial = text if text.startswith(self._partial) else self._partial + text
+        await self._emit("partial", self._partial)
+
+    async def _handle_offline(self, payload: dict[str, Any], text: str) -> None:
+        """离线整段结果：按句标识去重，短碎片在 800ms 窗口内并入上一句。"""
+        # 本机 FunASR 2pass 回包不带 index，用 timestamp 充当句标识
+        key = payload.get("index")
+        if key is None:
+            key = payload.get("timestamp")
+        if key is not None and key == self._last_key:
+            return  # 同一句被 flush 重发，只上报一次
+        if key is not None:
+            self._last_key = key
+        self._partial = ""
+        now = time.monotonic()
+        if self._pending:
+            if now - self._pending_at < MERGE_WINDOW_S:
+                # 上一句是短碎片且仍在窗口内：合并成一句上报
+                text = self._pending + text
+                self._clear_pending()
+            else:
+                await self._flush_pending()
+        if len(text) < MIN_MERGE_CHARS:
+            self._pending = text
+            self._pending_at = now
+            self._pending_task = asyncio.create_task(self._flush_after(MERGE_WINDOW_S))
+            return
+        await self._emit("final", text)
+
+    async def _flush_after(self, delay: float) -> None:
+        try:
+            await asyncio.sleep(delay)
+            self._pending_task = None
+            await self._flush_pending()
+        except asyncio.CancelledError:
+            return
+
+    async def _flush_pending(self) -> None:
+        text = self._pending
+        self._clear_pending()
+        await self._emit("final", text)
+
+    def _clear_pending(self) -> None:
+        task = self._pending_task
+        self._pending_task = None
+        self._pending = ""
+        # 只取消“别人”的定时器；从定时器内部调用时不能取消自己
+        if task is not None and task is not asyncio.current_task():
+            task.cancel()
 
     async def send_audio(self, pcm: bytes) -> None:
         if self._closed or self._ws is None:
@@ -119,6 +204,9 @@ class FunAsrBridge:
         if self._closed:
             return
         self._closed = True
+        # 收尾前把窗口里没等到下一句的短碎片发出去，避免吞掉半句
+        with contextlib.suppress(Exception):
+            await self._flush_pending()
         if self._ws is not None:
             with contextlib.suppress(Exception):
                 await self._ws.send(json.dumps({"is_speaking": False, "is_end": True}))
@@ -157,11 +245,23 @@ def _ice_ready(pc: RTCPeerConnection) -> bool:
 class SignalingService:
     """协议处理与 WebRTC 生命周期。"""
 
-    def __init__(self, funasr_url: str, insecure: bool, token: str, devices: set[str]) -> None:
+    def __init__(
+        self,
+        funasr_url: str,
+        insecure: bool,
+        token: str,
+        devices: set[str],
+        tts_voice: str = "zh-CN-XiaoxiaoNeural",
+        tts_cache_dir: str = "deploy/tts_cache",
+        tts_max_chars: int = 300,
+    ) -> None:
         self._funasr_url = funasr_url
         self._insecure = insecure
         self._token = token
         self._devices = devices
+        self._tts_voice = tts_voice
+        self._tts_cache_dir = tts_cache_dir
+        self._tts_max_chars = tts_max_chars
 
     def _authorized(self, ws: ServerConnection) -> bool:
         if not self._token:
@@ -200,6 +300,8 @@ class SignalingService:
                         await self._add_candidate(session, msg.get("candidate"))
                 elif kind == "hangup":
                     break
+                elif kind == "tts":
+                    await self._synthesize(ws, msg)
         except (ConnectionClosed, asyncio.CancelledError):
             pass
         except Exception:
@@ -207,6 +309,56 @@ class SignalingService:
         finally:
             if session is not None:
                 await session.close()
+
+    async def _send(self, ws: ServerConnection, payload: dict[str, Any]) -> None:
+        with contextlib.suppress(ConnectionClosed):
+            await ws.send(json.dumps(payload, ensure_ascii=False))
+
+    async def _synthesize(self, ws: ServerConnection, msg: dict[str, Any]) -> None:
+        """把平板发来的回复文本合成 mp3 回推；失败只回 tts_error，由前端回退本地合成。"""
+        turn_id = str(msg.get("turn_id") or "")
+        text = str(msg.get("text") or "").strip()
+        if not turn_id or not text:
+            return
+        clean, masked = sanitize_for_tts(text[: self._tts_max_chars])
+        try:
+            audio = await self._tts_clip(clean)
+        except Exception:
+            LOG.warning("TTS 合成失败 turn=%s", turn_id, exc_info=True)
+            await self._send(
+                ws, {"type": "tts_error", "turn_id": turn_id, "reason": "TTS_UNAVAILABLE"}
+            )
+            return
+        if masked:
+            LOG.info("TTS 文本已脱敏 turn=%s", turn_id)
+        await self._send(
+            ws,
+            {
+                "type": "tts_audio",
+                "turn_id": turn_id,
+                "audio_ref": f"tts-{turn_id}",
+                "format": "mp3",
+                "audio_b64": base64.b64encode(audio).decode("ascii"),
+            },
+        )
+
+    async def _tts_clip(self, text: str) -> bytes:
+        """edge-tts 合成并按文本哈希缓存，避免重复出网。"""
+        import edge_tts  # 延迟导入：未安装时只影响 TTS，不影响 ASR
+
+        cache = Path(self._tts_cache_dir)
+        cache.mkdir(parents=True, exist_ok=True)
+        key = hashlib.sha256(f"{self._tts_voice}:{text}".encode()).hexdigest()
+        clip = cache / f"{key}.mp3"
+        if not clip.exists():
+            part = clip.with_suffix(".part")
+            with part.open("wb") as fp:
+                stream = edge_tts.Communicate(text, self._tts_voice).stream()
+                async for chunk in stream:
+                    if chunk.get("type") == "audio":
+                        fp.write(chunk["data"])
+            part.replace(clip)
+        return clip.read_bytes()
 
     async def _build_session(
         self, ws: ServerConnection, device_code: str, offer_sdp: str
@@ -346,12 +498,23 @@ async def main() -> None:
         "--token", default="", help="为空则不校验 Bearer；建议与 SPEECH_INTERNAL_TOKEN 一致"
     )
     parser.add_argument("--devices", default="", help="允许的 device_code，逗号分隔；空=不限制")
+    parser.add_argument("--tts-voice", default="zh-CN-XiaoxiaoNeural", help="edge-tts 音色")
+    parser.add_argument("--tts-cache-dir", default="deploy/tts_cache", help="合成结果缓存目录")
+    parser.add_argument("--tts-max-chars", type=int, default=300, help="单次播报最大字符数")
     parser.add_argument("--certfile", default="")
     parser.add_argument("--keyfile", default="")
     args = parser.parse_args()
 
     devices = {item.strip() for item in args.devices.split(",") if item.strip()}
-    service = SignalingService(args.funasr_url, args.funasr_insecure, args.token, devices)
+    service = SignalingService(
+        args.funasr_url,
+        args.funasr_insecure,
+        args.token,
+        devices,
+        tts_voice=args.tts_voice,
+        tts_cache_dir=args.tts_cache_dir,
+        tts_max_chars=args.tts_max_chars,
+    )
     async with serve(
         service.handle,
         args.host,

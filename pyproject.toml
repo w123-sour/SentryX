@@ -44,6 +44,10 @@ audio = [
     "numpy>=1.26",
     "psutil>=5.9",
 ]
+# 云端 TTS：只在 8765 语音进程使用；未安装时 TTS 自动降级，不影响 ASR
+tts = [
+    "edge-tts>=6.1,<8",
+]
 
 [project.scripts]
 companion = "companion.main:run"

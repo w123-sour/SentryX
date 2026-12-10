@@ -49,3 +49,6 @@ deploy/voice/**/*.crt
 # AC7 断句样例：清单入库，合成音频与运行结果本地生成
 scripts/fixtures/ac7/
 scripts/fixtures/ac7_results.json
+
+# 本地 TTS 合成缓存（可由 8765 重新生成）
+deploy/tts_cache/

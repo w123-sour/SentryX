@@ -25,9 +25,9 @@ COPY --from=ghcr.io/astral-sh/uv:latest /uv /usr/local/bin/uv
 
 WORKDIR /app
 
-# 依赖锁：只装 voice_signaling_service 需要的 aiortc + websockets + av
+# 依赖锁：aiortc + websockets + av，外加云端 TTS（edge-tts）
 COPY pyproject.toml uv.lock ./
-RUN uv sync --frozen --no-dev
+RUN uv sync --frozen --no-dev --extra tts
 
 # 代码
 COPY scripts/voice_signaling_service.py scripts/
