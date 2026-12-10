@@ -422,7 +422,7 @@
 | --- | --- | --- |
 | **SpeechPort 装配**（Day04 第 ④ 条） | ✅ **已装配**：`main.py` L710-742 注入式，`SPEECH_INTERNAL_TOKEN` 非空即自动挂 `VoiceDomainPort` + `SignalingPort` + domain_ports["voice"]；空则 `_speech=None`、`signaling_port=None`，fail-closed | 无阻塞；config.py 已读全字段；成员 4 的信令服务用 Bearer `internal_token` 校验，companion 侧 token 自动从 `.env` 读 |
 | **三段启动**（Day04） | ✅ **已落地**：`scripts/dev.ps1` 段② 启动自建信令（voice_signaling_service.py，成员 4 Day03 交付），段① L3 门禁通过后段② 起 8765 并轮询端口就绪 30s，段③ Alembic 迁移后起 companion | 无阻塞；`docker-compose.yml` 已加 `voice-signaling` 服务（depends_on funasr healthy，映射 8765）；一键 `.\scripts\dev.ps1` 即可起全链 |
-| **Day05 HTTPS 启动 + cookie/Origin 收敛** | ✅ **本地闭合**（Day05，本地提交 `8156365`）：`config.py` 的 `signaling_origins` 含 https 回环源、新增成对的 `tls_certfile`/`tls_keyfile`；`main.py::run()` 证书成对即以 TLS 启动；`dev.sh`/`dev.ps1` 改走 `companion` 入口使 TLS 生效；`scripts/make_dev_cert.py` 生成自签证书（gitignore）。实测 `https` 200、`wss` + secure cookie 握手 101、恶意 Origin 403 | 本地 HTTPS 已通；**真机平板 HTTPS 未实测**（成员 4 侧 L2），待 G2 取证；本地 `.env` 已配证书路径，未入库 |
+| **Day05 HTTPS 启动 + cookie/Origin 收敛** | ✅ **本地闭合**（Day05，本地提交 `8156365`）：`config.py` 的 `signaling_origins` 含 https 回环源、新增成对的 `tls_certfile`/`tls_keyfile`；`main.py::run()` 证书成对即以 TLS 启动；`dev.sh`/`dev.ps1` 改走 `companion` 入口使 TLS 生效；`scripts/make_dev_cert.py` 由 #83 生成本地 CA 签发的服务器证书（`ca.pem` 根 CA + `cert.pem` 叶子证书，`issuer≠subject`，gitignore）。实测 `https` 200、`wss` + secure cookie 握手 101、恶意 Origin 403 | 本地 HTTPS 已通；**真机平板 HTTPS 未实测**（成员 4 侧 L2），待 G2 取证；平板装一次 `ca.pem` 即可信任全部签发证书；本地 `.env` 已配证书路径，未入库 |
 | **SECURITY.md**（Day09） | ✅ **已入库**（`0bb8721`）：四块结构（威胁模型、三道隔离闸门、三条硬规则、未闭合项）；Day05 已回写未闭合项——`close_device` 重试已补、HTTPS 本地已闭合 | 仍登记的缺口：E13 跨进程/重启、`0004` downgrade 守卫、72h 音频清理、真机平板 HTTPS |
 | **真库 CAS / 换绑 / 撤销边界（E12/E13/E14/E20/E25）** | `store.py` 有 CAS 事务；E13 语音半边**进程内已闭合**：钩子 `main.py:595/736` 注入 `close_device`；Day05 补**失败重试队列**（`voice/runtime.py:405`，同步摘表 + 后台指数退避重试，上限 3 次、落日志），`port.py` 回调兜底；**缺口**仅剩跨进程/重启失效 | 与成员 4 联调跨进程/重启场景（T3②，本次未做）；跨进程失效可复用 `_ensure_channel` 的 `binding_version` 比对，不另造会话 ID |
 | **迁移回滚演练（Day09）** | 已做 `0006↔0007` 回退升级取证；`0004` 四列 NULL 计数非零不可真降 | 列入 Day09 演练清单；记录现状即可，不回改已应用的迁移 |
@@ -489,3 +489,24 @@ uv run python scripts/verify_voice_signaling_service.py --url ws://127.0.0.1:876
 | `doctor_demo_a` | `teach-doctor` | doctor | 健康趋势、审批用药变更 |
 | `family_demo_a` | `teach-family` | family | 家属 H5（日报） |
 | `pad_demo_01` | `reg-pad-01` | device | 平板设备登录（种子未绑定房间，模拟未绑定设备路径） |
+
+### 13.6 Day05 进度补记（2026-12-10，dev `331687b`）
+
+> 本节按当日实读代码/测试与 git 状态补记，不照抄分工表。此前 13.x 中的"仍未完成"以本节为准。
+
+**已闭合（成员 1 主责）：**
+
+| 项 | 状态 | 证据 |
+| --- | --- | --- |
+| T1 HTTPS + cookie/Origin 收敛 | ✅ 合入 dev | `config.py` 成对 TLS 字段 + `main.py:806-816` 条件启动；本地 `https://127.0.0.1:8000` 200、wss 握手 101、恶意 Origin 403。注意 HTTPS 是**条件启用**：配齐 `TLS_CERTFILE`/`TLS_KEYFILE` 才以 TLS 起，未配则明文；真机平板 HTTPS 仍未实测（`SECURITY.md` 未闭合项） |
+| T3① `close_device` 失败重试 | ✅ 合入 dev | `voice/runtime.py` 同步摘表 + 指数退避重试；`test_day05_https_e13.py` 8 用例；跨进程/重启仍缺（T3②） |
+| T4 复核 200 条评测集 | ✅ 已签字 | 分布 140/20/40、ID 唯一、敏感 40 条 handoff 且不触个人数据，校验器 + 11 单测通过；结论见 `day05-t4-eval-signoff.md` |
+| T2 权限语义核对 + 跨设备实测 | ✅ 已闭合 | WS 与 HTTP `/rtc/*` 均以 `actor.device_id` 为锚；`scripts/verify_t2_auth_semantics.py` 9/9 拒绝用例通过；见 `day05-t2-auth-semantics.md` |
+| 0008 Care 迁移 + 0009 部分索引 + CHECK 顺序修复 | ✅ 合入 dev 且真库验收 | #67/#69/#70，成员三回签通过；E07/E25 的业务层取证仍由成员三做 |
+
+**仍未闭合（非成员 1 独立可做）：**
+
+- T3②：`close_device` 跨进程/重启失效，需与成员 4 约共建窗口。
+- T2 直连签收：`member-04-voice.md:602` 的直连 vs 代理耗时对比，成员 4 无 P50/P95 数据，不预签。
+- 声纹阈值口径已随实战重标定为 `0.75/0.70/0.65`（`voice/speaker.py:18-20`），原 `0.90/0.85/0.80` 为规格假设值；四档判定与待提升兑现归平台侧（#72/#73/#75）。
+- 本基线之后，dev 又合入 #75/#76/#78/#79/#80（U4 传输层、联调取证、台账、唤醒词、前端美化），当前 dev `331687b`。
