@@ -997,24 +997,137 @@ async function loadAccess() {
             <td><span class="badge ${b.status==='active'?'badge-success':'badge-muted'}">${b.status}</span></td>
         </tr>`).join('');
 }
-function renderOperatorMedia() {
+async function renderOperatorMedia() {
     const pc = document.getElementById('page-content');
+    let items = MOCK.media;
+    let fromApi = false;
+    try {
+        // 对齐后端MediaList分页契约；失败回退离线样例
+        const page = await http.get('/api/v1/media', { limit: 100 });
+        if (page.items?.length) { items = page.items; fromApi = true; }
+        else if (Array.isArray(page) && page.length) { items = page; fromApi = true; }
+    } catch (e) {
+        console.warn('[media list] API 失败，用离线样例:', e.message);
+    }
     pc.innerHTML = `
 <div class="card">
-    <div class="card-header"><div class="card-title">媒体资源（戏曲 / 老电影）</div>
-        <button class="btn btn-success" onclick="alert('🔧开发中：表单待做，必须填 license_ref 版权字段')">+ 新增媒体</button>
+    <div class="card-header"><div class="card-title">媒体资源（戏曲 / 老电影）${fromApi?'':' <span style="font-size:11px;color:var(--text-muted);">(离线数据)</span>'}</div>
+        <button class="btn btn-success" onclick="mediaForm('create')">+ 新增媒体</button>
     </div>
-    <table><thead><tr><th>类型</th><th>标题</th><th>流派</th><th>年代</th><th>时长(s)</th><th>版权</th><th>状态</th></tr></thead>
-    <tbody>${MOCK.media.map(m => `
+    <table><thead><tr><th>类型</th><th>标题</th><th>流派</th><th>年代</th><th>时长(s)</th><th>版权</th><th>状态</th><th>操作</th></tr></thead>
+    <tbody>${items.length ? items.map(m => `
         <tr>
             <td><span class="badge ${m.media_type==='opera'?'badge-info':'badge-warning'}">${m.media_type}</span></td>
             <td>${m.title}</td><td>${m.genre||'—'}</td><td>${m.era||'—'}</td>
             <td>${m.duration_seconds}</td><td style="color:var(--text-muted);font-size:12px;">${m.license_ref}</td>
             <td><span class="badge ${m.status==='published'?'badge-success':'badge-muted'}">${m.status}</span></td>
-        </tr>`).join('')}</tbody></table>
+            <td><button class="btn btn-sm btn-outline" onclick="mediaForm('edit', ${JSON.stringify(m).replace(/"/g,'&quot;')})">编辑</button></td>
+        </tr>`).join('') : `<tr><td colspan="8" style="text-align:center;color:var(--text-muted);padding:40px;">暂无媒体</td></tr>`}</tbody></table>
     <p style="margin-top:16px;color:var(--text-muted);font-size:12px;">⚠️ 版权硬约束：仅 public_domain / licensed / teaching 三种值可用。不得导入版权内容。</p>
 </div>`;
 }
+
+/** 媒体新增/编辑真表单：对接 POST /api/v1/media 与 PATCH /api/v1/media/{id} */
+window.mediaForm = (mode, media) => {
+    const edit = mode === 'edit' && media;
+    const mediaId = edit ? media.media_id : null;
+    const version = edit ? (media.version || 1) : 1;
+    const backdrop = document.createElement('div');
+    backdrop.className = 'modal-backdrop';
+    backdrop.id = 'media-modal';
+    backdrop.innerHTML = `
+<div class="modal">
+    <h3>${edit?'编辑媒体':'新增媒体'}</h3>
+    <div class="form-row">
+        <div class="form-group"><label class="form-label">类型 *</label>
+            <select class="form-input select" id="mf-type"><option value="opera">戏曲 opera</option><option value="movie">电影 movie</option></select></div>
+        <div class="form-group"><label class="form-label">时长(秒) *</label>
+            <input class="form-input" id="mf-duration" type="number" min="1" placeholder="如 280"></div>
+    </div>
+    <div class="form-group"><label class="form-label">标题 *</label>
+        <input class="form-input" id="mf-title" placeholder="如 红楼梦·天上掉下个林妹妹"></div>
+    <div class="form-row">
+        <div class="form-group"><label class="form-label">流派</label>
+            <input class="form-input" id="mf-genre" placeholder="如 越剧"></div>
+        <div class="form-group"><label class="form-label">年代</label>
+            <input class="form-input" id="mf-era" placeholder="如 1980s"></div>
+    </div>
+    <div class="form-group"><label class="form-label">版权标识 *（硬约束）</label>
+        <select class="form-input select" id="mf-license">
+            <option value="public_domain">public_domain（公有领域）</option>
+            <option value="licensed">licensed（已授权）</option>
+            <option value="teaching">teaching（教学模拟）</option>
+        </select></div>
+    <div class="form-group"><label class="form-label">素材引用 *（asset_ref）</label>
+        <input class="form-input" id="mf-asset" placeholder="如 media/opera/hongloumeng"></div>
+    <div class="form-group"><label class="form-label">状态</label>
+        <select class="form-input select" id="mf-status">
+            <option value="draft">draft（草稿）</option>
+            <option value="published">published（发布）</option>
+            <option value="disabled">disabled（停用）</option>
+        </select></div>
+    <div class="error-msg" id="mf-error"></div>
+    <div class="modal-actions">
+        <button class="btn btn-outline" onclick="document.getElementById('media-modal').remove()">取消</button>
+        <button class="btn btn-primary" style="width:auto" id="mf-save">${edit?'保存修改':'创建'}</button>
+    </div>
+</div>`;
+    document.body.appendChild(backdrop);
+    backdrop.addEventListener('click', e => { if (e.target === backdrop) backdrop.remove(); });
+
+    // 编辑模式：预填当前媒体值（asset_ref 不在列表契约里，留空由用户输入）
+    if (edit) {
+        document.getElementById('mf-type').value = media.media_type || 'opera';
+        document.getElementById('mf-title').value = media.title || '';
+        document.getElementById('mf-duration').value = media.duration_seconds || '';
+        document.getElementById('mf-genre').value = media.genre || '';
+        document.getElementById('mf-era').value = media.era || '';
+        document.getElementById('mf-license').value = media.license_ref || 'public_domain';
+        document.getElementById('mf-status').value = media.status || 'draft';
+    }
+
+    document.getElementById('mf-save').onclick = async () => {
+        const errEl = document.getElementById('mf-error');
+        errEl.textContent = '';
+        const title = document.getElementById('mf-title').value.trim();
+        const duration = Number(document.getElementById('mf-duration').value);
+        const assetRef = document.getElementById('mf-asset').value.trim();
+        const licenseRef = document.getElementById('mf-license').value;
+        if (!title) { errEl.textContent = '请填写标题'; return; }
+        if (!Number.isInteger(duration) || duration <= 0) { errEl.textContent = '时长须为正整数（秒）'; return; }
+        if (!edit && !assetRef) { errEl.textContent = '请填写素材引用 asset_ref'; return; }
+        if (!['public_domain','licensed','teaching'].includes(licenseRef)) { errEl.textContent = '版权标识不合法'; return; }
+        const genre = document.getElementById('mf-genre').value.trim();
+        const era = document.getElementById('mf-era').value.trim();
+        try {
+            if (edit) {
+                // PATCH 要求 expected_version 乐观锁；只带非空变更，asset_ref 留空则不提交
+                const patch = {
+                    expected_version: version,
+                    media_type: document.getElementById('mf-type').value,
+                    title, duration_seconds: duration,
+                    genre: genre || null, era: era || null,
+                    license_ref: licenseRef,
+                    status: document.getElementById('mf-status').value,
+                };
+                if (assetRef) patch.asset_ref = assetRef;
+                await http.patch(`/api/v1/media/${mediaId}`, patch);
+            } else {
+                await http.post('/api/v1/media', {
+                    media_type: document.getElementById('mf-type').value,
+                    title, duration_seconds: duration,
+                    genre: genre || null, era: era || null,
+                    license_ref: licenseRef, asset_ref: assetRef,
+                    status: document.getElementById('mf-status').value,
+                });
+            }
+            backdrop.remove();
+            renderOperatorMedia();
+        } catch (e) {
+            errEl.textContent = '保存失败：' + e.message;
+        }
+    };
+};
 
 async function opList(resKey, title, colDefs, mockData) {
     const endpoint = '/api/v1/' + resKey;
