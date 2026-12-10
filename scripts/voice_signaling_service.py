@@ -17,6 +17,7 @@ import contextlib
 import hashlib
 import json
 import logging
+import os
 import re
 import ssl
 import time
@@ -25,6 +26,7 @@ from pathlib import Path
 from typing import Any
 
 import av
+import httpx
 from aiortc import RTCPeerConnection, RTCSessionDescription
 from aiortc.mediastreams import MediaStreamError, MediaStreamTrack
 from aiortc.sdp import candidate_from_sdp
@@ -37,6 +39,11 @@ LOG = logging.getLogger("voice-signaling")
 CHUNK_MS = 60
 SAMPLE_RATE = 16000
 CHUNK_BYTES = SAMPLE_RATE * 2 * CHUNK_MS // 1000
+
+# 声纹比对：只缓存最近 3 秒 PCM；不足 1.5 秒不比对（太短的特征不稳定）
+PCM_TAIL_BYTES = SAMPLE_RATE * 2 * 3
+MIN_MATCH_BYTES = PCM_TAIL_BYTES // 2
+MAX_CANDIDATES = 8
 
 # FunASR 2pass-offline 可能把一句话切成碎片（"还没" + "吃"）。
 # 按文档 §7.2：少于 2 个字且与上一句间隔 <800ms 的离线句并入上一句。
@@ -228,11 +235,21 @@ class Session:
     pc: RTCPeerConnection
     asr: FunAsrBridge
     tasks: set[asyncio.Task[None]] = field(default_factory=set)
+    # companion 会话号：speaker_match 回传时原样带回，供 companion 校验归属
+    session_id: str = ""
+    # companion 的设备号：login 用的是 uid，可能做过映射，这里以候选帧的 device_id 为准
+    device_id: str = ""
+    # 本次会话的候选：token → voiceprint_ref；只来自 companion 的 candidates 帧
+    candidates: dict[str, str] = field(default_factory=dict)
+    # 最近 3 秒 PCM：声纹比对的输入，只存内存、会话结束即清
+    pcm_tail: bytearray = field(default_factory=bytearray)
+    matched: bool = False
 
     async def close(self) -> None:
         for task in self.tasks:
             task.cancel()
         self.tasks.clear()
+        self.pcm_tail.clear()
         await self.asr.close()
         with contextlib.suppress(Exception):
             await self.pc.close()
@@ -254,6 +271,9 @@ class SignalingService:
         tts_voice: str = "zh-CN-XiaoxiaoNeural",
         tts_cache_dir: str = "deploy/tts_cache",
         tts_max_chars: int = 300,
+        voiceprint_url: str = "",
+        voiceprint_token: str = "",
+        voiceprint_timeout_s: float = 0.6,
     ) -> None:
         self._funasr_url = funasr_url
         self._insecure = insecure
@@ -262,6 +282,10 @@ class SignalingService:
         self._tts_voice = tts_voice
         self._tts_cache_dir = tts_cache_dir
         self._tts_max_chars = tts_max_chars
+        self._voiceprint_url = voiceprint_url
+        self._voiceprint_token = voiceprint_token
+        # 600 ms：与前端 final 后 700 ms 的合并窗口对齐，超时即整场通用模式
+        self._voiceprint_timeout_s = voiceprint_timeout_s
 
     def _authorized(self, ws: ServerConnection) -> bool:
         if not self._token:
@@ -275,6 +299,8 @@ class SignalingService:
             return
         session: Session | None = None
         device_code = ""
+        device_id = ""
+        candidates: dict[str, str] = {}
         try:
             async for raw in ws:
                 try:
@@ -291,10 +317,28 @@ class SignalingService:
                     await ws.send(json.dumps({"type": "login_ok"}))
                 elif kind == "invite":
                     continue
+                elif kind == "candidates":
+                    # 候选可在任意时刻到达（WS 建连即下发），重复覆盖，后到为准
+                    if isinstance(msg.get("candidates"), list):
+                        candidates = self._candidate_pairs(msg)
+                        device_id = str(msg.get("device_id") or "") or device_id
+                        if session is not None:
+                            session.candidates = dict(candidates)
+                            if device_id:
+                                session.device_id = device_id
+                            sid = str(msg.get("session_id") or "")
+                            if sid:
+                                session.session_id = sid
                 elif kind == "offer":
                     if session is not None:
                         await session.close()
-                    session = await self._build_session(ws, device_code, str(msg.get("sdp") or ""))
+                    session = await self._build_session(
+                        ws,
+                        device_code,
+                        str(msg.get("sdp") or ""),
+                        candidates=candidates,
+                        device_id=device_id,
+                    )
                 elif kind == "candidate":
                     if session is not None:
                         await self._add_candidate(session, msg.get("candidate"))
@@ -360,8 +404,30 @@ class SignalingService:
             part.replace(clip)
         return clip.read_bytes()
 
+    @staticmethod
+    def _candidate_pairs(msg: dict[str, Any]) -> dict[str, str]:
+        """只接受 {token, voiceprint_ref} 形状；空列表等于清空候选。"""
+        raw = msg.get("candidates")
+        if not isinstance(raw, list):
+            return {}
+        pairs: dict[str, str] = {}
+        for item in raw[:MAX_CANDIDATES]:
+            if not isinstance(item, dict):
+                continue
+            token = str(item.get("token") or "")
+            ref = str(item.get("voiceprint_ref") or "")
+            if token.startswith("cnd_") and ref.startswith("vpr_"):
+                pairs[token] = ref
+        return pairs
+
     async def _build_session(
-        self, ws: ServerConnection, device_code: str, offer_sdp: str
+        self,
+        ws: ServerConnection,
+        device_code: str,
+        offer_sdp: str,
+        *,
+        candidates: dict[str, str] | None = None,
+        device_id: str = "",
     ) -> Session:
         pc = RTCPeerConnection()
         asr = FunAsrBridge(self._funasr_url, self._insecure, device_code or "device")
@@ -377,9 +443,18 @@ class SignalingService:
                 LOG.info("下发 call_text[%s]：%s", kind, text)
             except Exception:
                 LOG.exception("下发 call_text 失败")
+                return
+            if kind == "final":
+                self._maybe_match(session, ws)
 
         asr.on_text = send_text
-        session = Session(device_code=device_code, pc=pc, asr=asr)
+        session = Session(
+            device_code=device_code,
+            pc=pc,
+            asr=asr,
+            candidates=dict(candidates or {}),
+            device_id=device_id,
+        )
 
         @pc.on("track")
         def on_track(track: MediaStreamTrack) -> None:
@@ -440,6 +515,67 @@ class SignalingService:
         with contextlib.suppress(Exception):
             await session.pc.addIceCandidate(candidate)
 
+    def _maybe_match(self, session: Session, ws: ServerConnection) -> None:
+        """首个 final 后只比对一次；单人间候选 ≤1 或未配置声纹服务时直接跳过。"""
+        if session.matched or len(session.candidates) <= 1:
+            return
+        if not self._voiceprint_url or not self._voiceprint_token:
+            return
+        if len(session.pcm_tail) < MIN_MATCH_BYTES:
+            return
+        session.matched = True
+        task = asyncio.create_task(self._match_speaker(session, ws))
+        session.tasks.add(task)
+        task.add_done_callback(session.tasks.discard)
+
+    async def _match_speaker(self, session: Session, ws: ServerConnection) -> None:
+        """异步比对，600 ms 预算；失败/超时本会话保持通用模式，不重试、不阻塞 ASR。"""
+        pcm = bytes(session.pcm_tail[-PCM_TAIL_BYTES:])
+        payload = {
+            "pcm_b64": base64.b64encode(pcm).decode("ascii"),
+            "candidates": [
+                {"token": token, "voiceprint_ref": ref} for token, ref in session.candidates.items()
+            ],
+        }
+        try:
+            async with httpx.AsyncClient(timeout=self._voiceprint_timeout_s) as client:
+                response = await client.post(
+                    f"{self._voiceprint_url.rstrip('/')}/internal/speaker/match",
+                    json=payload,
+                    headers={"Authorization": f"Bearer {self._voiceprint_token}"},
+                )
+        except Exception:
+            LOG.warning("声纹比对失败，本会话保持通用模式", exc_info=True)
+            return
+        if response.status_code != 200:
+            LOG.warning("声纹比对返回 %d，本会话保持通用模式", response.status_code)
+            return
+        try:
+            result = response.json()
+        except ValueError:
+            return
+        if not isinstance(result, dict) or not result.get("candidate_token"):
+            return
+        await self._send(
+            ws,
+            {
+                "type": "speaker_match",
+                "device_id": session.device_id,
+                "session_id": session.session_id,
+                "candidate_token": str(result.get("candidate_token")),
+                "similarity": float(result.get("similarity") or 0.0),
+                "model_version": str(result.get("model_version") or "unknown"),
+            },
+        )
+
+    @staticmethod
+    def _remember_pcm(session: Session, chunk: bytes) -> None:
+        """保留最近 3 秒 PCM 作为声纹输入；只存内存，会话结束即清。"""
+        session.pcm_tail.extend(chunk)
+        overflow = len(session.pcm_tail) - PCM_TAIL_BYTES
+        if overflow > 0:
+            del session.pcm_tail[:overflow]
+
     async def _consume_audio(self, session: Session, track: MediaStreamTrack) -> None:
         """把 Opus 解码后的音频重采样为 16k 单声道 PCM，按 60ms 送 FunASR。"""
         resampler = av.AudioResampler(format="s16", layout="mono", rate=SAMPLE_RATE)
@@ -471,6 +607,7 @@ class SignalingService:
                     while len(buffer) >= CHUNK_BYTES:
                         chunk = bytes(buffer[:CHUNK_BYTES])
                         del buffer[:CHUNK_BYTES]
+                        self._remember_pcm(session, chunk)
                         await session.asr.send_audio(chunk)
         except (MediaStreamError, asyncio.CancelledError):
             return
@@ -501,6 +638,17 @@ async def main() -> None:
     parser.add_argument("--tts-voice", default="zh-CN-XiaoxiaoNeural", help="edge-tts 音色")
     parser.add_argument("--tts-cache-dir", default="deploy/tts_cache", help="合成结果缓存目录")
     parser.add_argument("--tts-max-chars", type=int, default=300, help="单次播报最大字符数")
+    parser.add_argument(
+        "--voiceprint-url", default=os.getenv("VOICEPRINT_BASE_URL", ""), help="8766 声纹服务地址"
+    )
+    parser.add_argument(
+        "--voiceprint-token",
+        default=os.getenv("VOICEPRINT_INTERNAL_TOKEN", ""),
+        help="8766 内部令牌；与 SPEECH_INTERNAL_TOKEN 相互独立",
+    )
+    parser.add_argument(
+        "--voiceprint-timeout", type=float, default=0.6, help="声纹比对超时（秒），超时即通用模式"
+    )
     parser.add_argument("--certfile", default="")
     parser.add_argument("--keyfile", default="")
     args = parser.parse_args()
@@ -514,6 +662,9 @@ async def main() -> None:
         tts_voice=args.tts_voice,
         tts_cache_dir=args.tts_cache_dir,
         tts_max_chars=args.tts_max_chars,
+        voiceprint_url=args.voiceprint_url,
+        voiceprint_token=args.voiceprint_token,
+        voiceprint_timeout_s=args.voiceprint_timeout,
     )
     async with serve(
         service.handle,
