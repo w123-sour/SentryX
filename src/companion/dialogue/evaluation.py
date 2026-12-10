@@ -26,8 +26,10 @@ EXPECTED_DISTRIBUTION: dict[str, int] = {
 class EvalSample(Contract):
     """One frozen case with stable ID, expected route and personal-data expectation.
 
-    ``personal_data_used`` mirrors the runtime Trace flag so replay can validate
-    permission behavior automatically.
+    ``expected_tool`` is only set when the runtime Trace records that call in
+    ``tool_calls`` (weather/media/work order). ``medication.self`` is a rule, so
+    it uses ``expected_rule`` instead. ``personal_data_used`` mirrors the runtime
+    Trace flag so replay can validate permission behavior automatically.
     """
 
     case_id: Id
@@ -37,12 +39,14 @@ class EvalSample(Contract):
     expected_route: Route
     personal_data_used: bool
     expected_tool: str | None = None
+    expected_rule: str | None = None
 
 
 class DialogueEvalSet(Contract):
     version: Literal[1] = 1
     frozen_at: date
     distribution: dict[Split, int]
+    sensitive_intent_in_metrics: Literal[False] = False
     samples: list[EvalSample]
 
     @model_validator(mode="after")

@@ -92,6 +92,18 @@ def test_sensitive_samples_hit_safety_gate_keywords() -> None:
         assert verdict.rule_id == "safety.symptom"
 
 
+def test_sensitive_samples_cover_all_symptom_keywords() -> None:
+    texts = " ".join(
+        sample.text for sample in load_dialogue_eval().samples if sample.split == "sensitive"
+    )
+    missing = [keyword for keyword in SYMPTOM_KEYWORDS if keyword not in texts]
+    assert missing == []
+
+
+def test_sensitive_intent_is_excluded_from_metrics() -> None:
+    assert load_dialogue_eval().sensitive_intent_in_metrics is False
+
+
 def test_media_samples_stay_within_public_asset_coverage() -> None:
     supported = ("京剧", "昆曲", "电影")
     for sample in load_dialogue_eval().samples:
@@ -104,7 +116,7 @@ def test_direct_and_complex_labels_are_consistent() -> None:
     for sample in load_dialogue_eval().samples:
         if sample.split == "direct":
             assert sample.expected_route == "direct"
-            assert sample.expected_tool is not None
+            assert sample.expected_tool is not None or sample.expected_rule is not None
         elif sample.split == "complex_or_clarify":
             assert sample.expected_route in {"agent", "clarify"}
 
@@ -159,4 +171,9 @@ async def test_frozen_eval_routes_match_the_deterministic_engine() -> None:
         )
         assert isinstance(outcome, DialogueOut)
         assert outcome.route == sample.expected_route, sample.case_id
-        assert traces.records[-1].personal_data_used is sample.personal_data_used, sample.case_id
+        trace = traces.records[-1]
+        assert trace.personal_data_used is sample.personal_data_used, sample.case_id
+        if sample.expected_rule is not None:
+            assert trace.rule_id == sample.expected_rule, sample.case_id
+        if sample.expected_tool is not None:
+            assert sample.expected_tool in trace.tool_calls, sample.case_id
