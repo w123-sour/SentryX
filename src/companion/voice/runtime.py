@@ -197,6 +197,10 @@ class SpeechRuntime:
                     channel.answer.set_result(str(msg.get("sdp") or ""))
                 if msg.get("type") == "error" and channel.answer and not channel.answer.done():
                     channel.answer.set_exception(self._classify_error(msg))
+                # 声纹比对结果只在 companion 内部消费，绝不下发平板
+                if msg.get("type") == "speaker_match":
+                    await self._handle_speaker_match(channel, msg)
+                    continue
                 # 转写帧已归一为项目契约事件下发，不再透传上游原始帧
                 if await self._emit_transcript(channel, msg):
                     continue
@@ -272,6 +276,38 @@ class SpeechRuntime:
             with suppress(Exception):
                 await self.on_transcript(event)
         return True
+
+    async def _handle_speaker_match(self, channel: DeviceChannel, msg: dict[str, Any]) -> None:
+        """8765 的内部帧：只交给注入的 on_speaker，绝不下发平板。
+
+        四档判定与待提升结论由 platform 侧完成；这里只传 device_id、token 与分数，
+        elder_id 不进入本模块。
+        """
+        if str(msg.get("session_id") or "") != channel.session_id:
+            return
+        token = msg.get("candidate_token")
+        similarity = msg.get("similarity")
+        if not isinstance(token, str) or isinstance(similarity, bool):
+            return
+        if not isinstance(similarity, (int, float)):
+            return
+        if self.on_speaker is None:
+            return
+        LOG.info(
+            "声纹内部帧 token=%s score=%.4f session=%s",
+            token[:8],
+            float(similarity),
+            channel.session_id,
+        )
+        frame = {
+            "device_id": channel.device_id,
+            "session_id": channel.session_id,
+            "candidate_token": token,
+            "similarity": float(similarity),
+            "model_version": str(msg.get("model_version") or "unknown"),
+        }
+        with suppress(Exception):
+            await self.on_speaker(frame)
 
     # ---------- RTC ----------
 
@@ -424,7 +460,13 @@ class SpeechRuntime:
 
     # ---------- WebSocket 代理 ----------
 
-    async def serve(self, socket: WebSocket, actor: AuthContext) -> None:
+    async def serve(
+        self,
+        socket: WebSocket,
+        actor: AuthContext,
+        *,
+        candidates: list[dict[str, str]] | None = None,
+    ) -> None:
         if actor.device_id is None:
             await socket.close(code=1008)
             return
@@ -435,6 +477,19 @@ class SpeechRuntime:
             await socket.close(code=1013)
             return
         channel.client = socket
+        if candidates:
+            # 候选只在 companion 与语音服务之间流动：平板拿不到 token 与 ref
+            with suppress(Exception):
+                await channel.ws.send(
+                    json.dumps(
+                        {
+                            "type": "candidates",
+                            "device_id": channel.device_id,
+                            "session_id": channel.session_id,
+                            "candidates": candidates,
+                        }
+                    )
+                )
         try:
             while True:
                 text = await socket.receive_text()

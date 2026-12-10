@@ -1,5 +1,6 @@
 """Authenticated RTC registration, upload boundaries, and signaling handoff."""
 
+from contextlib import suppress
 from typing import Annotated, Literal, Protocol
 
 from fastapi import APIRouter, File, Form, HTTPException, Request, UploadFile, WebSocket
@@ -68,7 +69,13 @@ class AudioOut(Contract):
 
 
 class SignalingPort(Protocol):
-    async def serve(self, socket: WebSocket, actor: AuthContext) -> None: ...
+    async def serve(
+        self,
+        socket: WebSocket,
+        actor: AuthContext,
+        *,
+        candidates: list[dict[str, str]] | None = None,
+    ) -> None: ...
 
 
 router = APIRouter(tags=["voice"])
@@ -133,4 +140,10 @@ async def signaling(socket: WebSocket, device_id: Id) -> None:
     if port is None:
         await socket.close(1013)
         return
-    await port.serve(socket, actor)
+    # 候选由平台侧派生（单人间/已 verified/密钥未配置时为空），voice 域只做转发
+    candidates: list[dict[str, str]] = []
+    lister = getattr(provider, "voiceprint_candidates", None)
+    if lister is not None:
+        with suppress(Exception):
+            candidates = list(await lister(actor))
+    await port.serve(socket, actor, candidates=candidates)

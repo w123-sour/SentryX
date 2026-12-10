@@ -1,7 +1,7 @@
 # 成员 4 · 下一步实施计划（Day04–Day06）
 
-> 基线：`dev` `a1d57e1`（#66/#67/#68 已合入）。U1/U2 已在 #63（`a2f2bfa`）合入，原「本地未合入」表述作废。
-> U4 接口层（U4-A）已按实测定稿落地：`speaker.py` + 8766 服务 + CLI 注册；U4-B 尚待接线。
+> 基线：`dev` `063b6bb`（#71 U4-A、#72 房间候选、#73 声纹装配已合入）；U4-B 传输层由成员 4 落地。
+> U4-A 已按实测定稿落地：`speaker.py` + 8766 服务 + CLI 注册；U4-B 见 §4.3。
 > 本文件只做规划，不含任何远端操作。所有新增代码在实现前需过 `ruff + pytest + mypy`。
 
 ---
@@ -27,7 +27,7 @@
 | U1 | 语音侧 partial 整句 + 去重 + 800 ms 合并 | 已合入 dev（#63） | 无 | ✅ |
 | U2 | TTS 播放骨架 | 已合入 dev（#63） | 无 | ✅ |
 | U3 | 真实 TTS 出声 | 已由 8765 `_synthesize` 实现（云端音色 + 缓存 + 失败回落本地） | 出网文本范围登记未做 | P1 |
-| U4 | CAMPPlus 声纹跨进程 | 接口层已落地（U4-A：`voice/speaker.py`、`scripts/voiceprint_service.py`、`scripts/enroll_voiceprint.py`）；U4-B（8765 比对 + runtime/api 接线）待做 | 真实 CAMPPlus 模型未定位、`audio` extra 未安装 | P1 |
+| U4 | CAMPPlus 声纹跨进程 | U4-A 已合入 dev（#71）；平台侧候选/判定/待提升已合入（#72/#73）；传输层（8765 候选帧 + 3 s PCM + 600 ms 比对、runtime 拦截、api 下发）由成员 4 实现 | 真实 CAMPPlus 模型未定位、`audio` extra 未安装 | P1 |
 | U5 | 主动来电投递与平板响铃 | 只有事件构造，无调度、无投递、无 UI | care 调度器归属（成员 2/3） | P2 |
 | U6 | `/api/v1/audio/upload` | 固定 503 | 无明确需求 | P2（建议保持不支持并写清边界） |
 | U7 | 局域网 HTTPS | 计划 v1.1 待审核 | 用户审核 | P2 |
@@ -42,7 +42,7 @@
 第 1 步  U1/U2 两分支按序合入（fix/voice-sentence-assembly → feat/voice-tts-playback）
 第 2 步  U8 工程化补齐（改 dev.ps1 + 文档，半天内可完成，收益最高）
 第 3 步  U3 真实 TTS（新增 tts_service + companion 代理 + 前端 priority 播放）
-第 4 步  U4 声纹接口（U4-A 已落地；剩下 U4-B：8765 比对 + runtime/api 接线）
+第 4 步  U4 声纹接口（U4-A 与平台侧均已合入；传输层在本分支，等模型到位再验识人）
 第 5 步  U5 来电投递（等 care 调度器落地后接）
 第 6 步  U6/U7/U9 收尾与取证
 ```
@@ -219,16 +219,17 @@ async function speakReply(text, turnId) {
 
 ### 4.2 边界
 
-- 8765/8766 只见 `token` / `ref` / `score`，**永不接触 `elder_id`**；提升由 companion 调 `promote_device_identity`，platform 再校验本房间候选。
-- 单人间候选 ≤1 时不做比对；一次会话只比对一次，600 ms 超时即 `generic`，不重试、不阻塞 ASR/TTS。
-- 撤销绑定只清会话候选与 PCM 缓冲，**不删向量**；退房才 `DELETE /internal/speaker/{ref}`。
+- 8765/8766 只见 `token` / `ref` / `score`，**永不接触 `elder_id`**；四档判定与待提升结论在 platform（`authorizer.on_speaker_match`），下一个已鉴权请求上兑现，分数本身不授权。
+- 单人间或已 `verified` 时平台返回空候选，不发起比对；一次会话只比对一次，600 ms 超时即 `generic`，不重试、不阻塞 ASR/TTS。
+- 撤销绑定只清会话候选、待提升结论与 PCM 缓冲，**不删向量**；退房才 `DELETE /internal/speaker/{ref}`。
 - `VOICEPRINT_REF_SECRET` 轮换会使全部已注册向量失联，轮换必须清 8766 并重新注册。
 
-### 4.3 待做（U4-B）
+### 4.3 已落地（U4-B 传输层）
 
-- `scripts/voice_signaling_service.py`：接收候选帧、维护 3 s PCM 尾缓冲、首个 final 后 600 ms 调 8766、回传 `speaker_match`。
-- `src/companion/voice/runtime.py`：在透传前拦截 `speaker_match`（不得进平板 Console）、四档判定、`verified` 时回调提升。
-- `src/companion/voice/api.py`：WS 端点下发候选与 `session_id`、绑定 `on_speaker`；依赖成员 1 的 `voiceprint_candidates`（约 6 行，不改 Protocol）。
+- `scripts/voice_signaling_service.py`：接收 `candidates` 帧（含 `device_id` / `session_id`）、保留最近 3 s PCM、首个 `asr_final` 后 600 ms 调 8766、回传 `speaker_match`。
+- `src/companion/voice/runtime.py`：`serve()` 向下游下发候选帧；`_read()` 在透传前拦截 `speaker_match`，转交构造注入的 `on_speaker`（内部帧不入平板）。
+- `src/companion/voice/api.py`：WS 端点经 `getattr` 取 `voiceprint_candidates` 并随 `serve()` 下发；平台未提供或返回空时整场 `generic`。
+- 平台侧（#73）：`CandidateBook` 稳定 token、`on_speaker_match` 四档判定、`PendingPromotionStore` 下次请求兑现。
 
 ### 4.4 阻塞
 
@@ -351,7 +352,7 @@ speakReply(reply, state.voice.lastAsrTurn || turnId);
 | --- | --- | --- |
 | U1/U2 | `pytest src/companion/tests/test_voice_*.py -q`；`verify_ac7_segmentation.py` | 全绿；AC7 12/12 |
 | U3 | 断网/停 8767 各测一次 | 有网听云端音色，断网回退本地合成 |
-| U4 | `pytest src/companion/tests/test_voiceprint_day04.py`；`scripts/verify_voiceprint_service.py`；日志 grep | 12/12 通过；同音频 ≥0.99、异音频与删除后 `null`、`RESULT: PASS`；日志无身份字段 |
+| U4 | `pytest src/companion/tests/test_voiceprint_day04.py src/companion/tests/test_voice_identity_day04.py`；`scripts/verify_voiceprint_service.py`；日志 grep | 全绿；同音频 ≥0.99、异音频与删除后 `null`、`RESULT: PASS`；内部帧不入平板；日志无身份字段 |
 | U5 | 手动触发 `call.requested.v1` | 平板 1 s 内响铃，接听后建立会话 |
 | U8 | 新克隆目录跑 `dev.ps1` | 一条命令起三进程且 `/pad/` 直接可用 |
 
@@ -361,6 +362,6 @@ speakReply(reply, state.voice.lastAsrTurn || turnId);
 
 | 对象 | 事项 |
 | --- | --- |
-| 成员 1 | `voiceprint_candidates`（`authorizer.py` 约 6 行，U4-B 依赖，不改 Protocol）；`docker-compose.yml` 是否纳入 8766；后续平台注册接口与 `0009` 唯一索引 |
+| 成员 1 | 已完成（#72/#73：`voiceprint_candidates`、`on_speaker_match`、待提升兑现）；若补 `voiceprints` 元数据约束，迁移编号须从 **0010** 起（0009 已被幂等部分唯一索引占用）；`docker-compose.yml` 是否纳入 8766 |
 | 成员 2/3 | care 调度器与设备绑定查询，U5 才能真正联调 |
 | 你 | U7 HTTPS 方案审核；U3 出网文本范围确认（只播报脱敏文本）；8766 是否纳入 Compose |
