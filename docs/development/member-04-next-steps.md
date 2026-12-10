@@ -1,7 +1,7 @@
 # 成员 4 · 下一步实施计划（Day04–Day06）
 
-> 基线：`origin/dev` `46347f0`（#60），本地已提交未推送两条分支：
-> `fix/voice-sentence-assembly`（62b6afd）、`feat/voice-tts-playback`（137ab00）。
+> 基线：`dev` `a1d57e1`（#66/#67/#68 已合入）。U1/U2 已在 #63（`a2f2bfa`）合入，原「本地未合入」表述作废。
+> U4 接口层（U4-A）已按实测定稿落地：`speaker.py` + 8766 服务 + CLI 注册；U4-B 尚待接线。
 > 本文件只做规划，不含任何远端操作。所有新增代码在实现前需过 `ruff + pytest + mypy`。
 
 ---
@@ -24,10 +24,10 @@
 
 | 编号 | 未完成项 | 现状 | 阻塞点 | 优先级 |
 | --- | --- | --- | --- | --- |
-| U1 | 语音侧 partial 整句 + 去重 + 800 ms 合并 | 本地已实现（62b6afd），未合入 dev | 无 | P0（合入） |
-| U2 | TTS 播放骨架 | 本地已实现（137ab00），未合入 dev | 无 | P0（合入） |
-| U3 | 真实 TTS 出声 | 只有浏览器本地合成 | 依赖变更需成员 1 签收；出网文本登记 | P1 |
-| U4 | CAMPPlus 声纹跨进程 | 0 实现 | **模型文件不在仓库/本地** | P1 |
+| U1 | 语音侧 partial 整句 + 去重 + 800 ms 合并 | 已合入 dev（#63） | 无 | ✅ |
+| U2 | TTS 播放骨架 | 已合入 dev（#63） | 无 | ✅ |
+| U3 | 真实 TTS 出声 | 已由 8765 `_synthesize` 实现（云端音色 + 缓存 + 失败回落本地） | 出网文本范围登记未做 | P1 |
+| U4 | CAMPPlus 声纹跨进程 | 接口层已落地（U4-A：`voice/speaker.py`、`scripts/voiceprint_service.py`、`scripts/enroll_voiceprint.py`）；U4-B（8765 比对 + runtime/api 接线）待做 | 真实 CAMPPlus 模型未定位、`audio` extra 未安装 | P1 |
 | U5 | 主动来电投递与平板响铃 | 只有事件构造，无调度、无投递、无 UI | care 调度器归属（成员 2/3） | P2 |
 | U6 | `/api/v1/audio/upload` | 固定 503 | 无明确需求 | P2（建议保持不支持并写清边界） |
 | U7 | 局域网 HTTPS | 计划 v1.1 待审核 | 用户审核 | P2 |
@@ -42,7 +42,7 @@
 第 1 步  U1/U2 两分支按序合入（fix/voice-sentence-assembly → feat/voice-tts-playback）
 第 2 步  U8 工程化补齐（改 dev.ps1 + 文档，半天内可完成，收益最高）
 第 3 步  U3 真实 TTS（新增 tts_service + companion 代理 + 前端 priority 播放）
-第 4 步  U4 声纹接口（先接口 + 固定向量，模型到位后替换）
+第 4 步  U4 声纹接口（U4-A 已落地；剩下 U4-B：8765 比对 + runtime/api 接线）
 第 5 步  U5 来电投递（等 care 调度器落地后接）
 第 6 步  U6/U7/U9 收尾与取证
 ```
@@ -50,6 +50,8 @@
 ---
 
 ## 三、U3 真实 TTS 接入
+
+> 现状：U3 已由 8765 `_synthesize`（云端音色 + 缓存 + 失败回落本地）实现，本节保留为备选，不再单独落地 `tts_service.py`。
 
 ### 3.1 方法
 
@@ -205,67 +207,38 @@ async function speakReply(text, turnId) {
 
 ## 四、U4 CAMPPlus 声纹
 
-### 4.1 方法
+### 4.1 已落地（U4-A，本期）
 
-独立进程 `scripts/voiceprint_service.py`（FastAPI，8766，sherpa-onnx 取 `audio` extra），
-只提供 `enroll / match / delete` 三个内部接口；companion 通过 `SpeakerPort` 调用，
-拿到 `candidate_token + similarity` 后按阈值回退，**语音侧不返回可授权凭证**。
+| 文件 | 职责 |
+| --- | --- |
+| `src/companion/voice/speaker.py` | `derive_voiceprint_ref`（`vpr_` + HMAC-SHA256 前 24 位）、`decide_identity` 四档（0.90 / 0.85 / 0.80）、`CandidateRegistry`（`cnd_` token，会话内一次性） |
+| `scripts/voiceprint_service.py` | 8766，`enroll` / `match` / `delete` 三个内部接口，ref 键控，内存向量 72 h TTL；默认 fixed 后端，`--model` 且装 `audio` extra 时启用 CAMPPlus 并预热 |
+| `scripts/enroll_voiceprint.py` | 离线注册 CLI：WAV/PCM → 派生 ref → 调 8766，可写同意 JSONL |
+| `scripts/verify_voiceprint_service.py` | 手工验收：注册 → 同/异音频 → 删除 → 再比对 |
+| `src/companion/tests/test_voiceprint_day04.py` | 12 条单测：四档阈值、伪名稳定性、注册表、服务闭环、无令牌 401 |
 
-### 4.2 为什么
+### 4.2 边界
 
-1. 红线：companion 不加载声纹权重，模型进程独立；
-2. 契约要求：语音侧只回 token 与分数，`elder_id` 由 companion 四层锚点映射；
-3. 与 TTS 同构：都是「语音侧 HTTP 微服务 + companion 代理」，运维只多两个端口；
-4. 阈值回退可单测：0.90 直接锁定 / 0.85 主动确认 / 0.80 候选提示 / 低于 0.80 通用模式。
+- 8765/8766 只见 `token` / `ref` / `score`，**永不接触 `elder_id`**；提升由 companion 调 `promote_device_identity`，platform 再校验本房间候选。
+- 单人间候选 ≤1 时不做比对；一次会话只比对一次，600 ms 超时即 `generic`，不重试、不阻塞 ASR/TTS。
+- 撤销绑定只清会话候选与 PCM 缓冲，**不删向量**；退房才 `DELETE /internal/speaker/{ref}`。
+- `VOICEPRINT_REF_SECRET` 轮换会使全部已注册向量失联，轮换必须清 8766 并重新注册。
 
-### 4.3 具体实现
+### 4.3 待做（U4-B）
 
-**（1）服务端**
+- `scripts/voice_signaling_service.py`：接收候选帧、维护 3 s PCM 尾缓冲、首个 final 后 600 ms 调 8766、回传 `speaker_match`。
+- `src/companion/voice/runtime.py`：在透传前拦截 `speaker_match`（不得进平板 Console）、四档判定、`verified` 时回调提升。
+- `src/companion/voice/api.py`：WS 端点下发候选与 `session_id`、绑定 `on_speaker`；依赖成员 1 的 `voiceprint_candidates`（约 6 行，不改 Protocol）。
 
-```python
-class SpeakerMatch(BaseModel):
-    candidate_token: str
-    similarity: float
-    model_version: str
+### 4.4 阻塞
 
+模型 `3dspeaker_speech_campplus_sv_zh-cn_16k-common.onnx` 未定位，`sherpa_onnx` / `numpy` 未安装（`audio` extra）；模型来源、字节数与哈希已在 `docs/voice-version-manifest.md` 登记，由成员 4 自行复核。fixed 后端实测不同录音 cosine≈0，只做链路与阈值验收，**不宣称识人**；E27 顺延为「接口就绪，受模型与依赖阻塞」。
 
-@app.post("/internal/speaker/match", response_model=SpeakerMatch | None)
-async def match(pcm: bytes = Body(...)) -> SpeakerMatch | None:
-    samples = decode_pcm16(pcm)  # 16k mono 归一化
-    embedding = extract_embedding(samples)  # CAMPPlus onnx
-    best_token, best_score = search(embedding)  # 与已注册向量做 cosine
-    if best_score < 0.80:
-        return None
-    return SpeakerMatch(
-        candidate_token=best_token, similarity=round(best_score, 4), model_version=MODEL_VERSION
-    )
-```
+### 4.5 验收（已实测）
 
-**（2）companion 阈值回退**
-
-```python
-async def resolve_speaker(self, pcm: bytes, candidates: list[str]) -> IdentityResult:
-    match = await self._speaker.match(pcm) if self._speaker else None
-    if match is None:
-        return IdentityResult(source="generic", confidence=0.0)
-    if match.similarity >= 0.90 and match.candidate_token in candidates:
-        return IdentityResult(source="voiceprint", confidence=match.similarity)
-    if match.similarity >= 0.85 and match.candidate_token in candidates:
-        return IdentityResult(source="confirm", confidence=match.similarity)  # 数字人主动确认
-    return IdentityResult(source="generic", confidence=match.similarity)
-```
-
-### 4.4 阻塞与替代
-
-模型文件 `3dspeaker_speech_campplus_sv_zh-cn_16k-common.onnx` 当前既不在仓库也不在 `deploy/`。
-替代方案：先用固定随机向量跑通「注册→比对→四档回退→日志无 elder_id」的接口与单测，
-真实模型到位后只替换 `extract_embedding`，不动接口。需要向成员 1/教师确认权重来源。
-
-### 4.5 验收
-
-- 同一段音频重复 `match` 分数稳定（±0.01）；
-- 伪造 `candidate_token` 不在本房间候选内 → 降级通用模式；
-- 服务日志 grep 不到 `elder_id`、姓名、房间号。
+- 单测 12/12 通过；`ruff` 与 `mypy src/companion` 无新增告警；`export_contracts.py --check` 仍通过（未新增路由）。
+- `verify_voiceprint_service.py`：同音频 1.0、异音频 0.1338 → `null`、delete 后 `null`、`RESULT: PASS`。
+- 8766 应用日志只有掩码后的 `ref` / `token`，无 `elder_id`、姓名、房间号。
 
 ---
 
@@ -378,7 +351,7 @@ speakReply(reply, state.voice.lastAsrTurn || turnId);
 | --- | --- | --- |
 | U1/U2 | `pytest src/companion/tests/test_voice_*.py -q`；`verify_ac7_segmentation.py` | 全绿；AC7 12/12 |
 | U3 | 断网/停 8767 各测一次 | 有网听云端音色，断网回退本地合成 |
-| U4 | 声纹单测 + 日志 grep | 四档回退正确；日志无身份字段 |
+| U4 | `pytest src/companion/tests/test_voiceprint_day04.py`；`scripts/verify_voiceprint_service.py`；日志 grep | 12/12 通过；同音频 ≥0.99、异音频与删除后 `null`、`RESULT: PASS`；日志无身份字段 |
 | U5 | 手动触发 `call.requested.v1` | 平板 1 s 内响铃，接听后建立会话 |
 | U8 | 新克隆目录跑 `dev.ps1` | 一条命令起三进程且 `/pad/` 直接可用 |
 
@@ -388,7 +361,6 @@ speakReply(reply, state.voice.lastAsrTurn || turnId);
 
 | 对象 | 事项 |
 | --- | --- |
-| 成员 1 | `tts_service`/`voiceprint_service` 依赖签收（`pyproject` 高风险）；`docker-compose.yml` 加两个端口；`.env.example` 补 TTS/VOICEPRINT 变量 |
+| 成员 1 | `voiceprint_candidates`（`authorizer.py` 约 6 行，U4-B 依赖，不改 Protocol）；`docker-compose.yml` 是否纳入 8766；后续平台注册接口与 `0009` 唯一索引 |
 | 成员 2/3 | care 调度器与设备绑定查询，U5 才能真正联调 |
-| 教师 | CAMPPlus 权重来源与授权 |
-| 你 | U7 HTTPS 方案审核；U3 出网文本范围确认（只播报脱敏文本） |
+| 你 | U7 HTTPS 方案审核；U3 出网文本范围确认（只播报脱敏文本）；8766 是否纳入 Compose |
