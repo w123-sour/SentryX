@@ -22,10 +22,12 @@
 <section id="view-chat" class="view">
     <header class="chat-header">
         <div class="elder-info">
-            <span id="elder-name" class="elder-name">—</span>
+            <span id="elder-name" class="elder-name" data-identity="generic">—</span>
             <span class="persona-tag" id="persona-tag">—</span>
         </div>
         <button id="btn-wake" class="icon-btn wake-btn" title="语音唤醒开关">🎙 唤醒：开</button>
+        <!-- 声纹判定是异步的：手动补一次 /auth/me，立刻看到 generic → verified -->
+        <button id="btn-identity" class="icon-btn" title="刷新身份">🔄</button>
         <button id="btn-settings" class="icon-btn" title="设置">⚙️</button>
     </header>
 

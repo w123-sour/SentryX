@@ -121,7 +121,8 @@ async def test_service_round_trip() -> None:
     transport = httpx.ASGITransport(app=app)
     async with httpx.AsyncClient(transport=transport, base_url="http://vpr") as client:
         health = await client.get("/health")
-        assert health.json()["model_version"] == "fixed-sha256-192"
+        # 门禁只认 status；模型版本在 enroll/match 响应里
+        assert health.json() == {"status": "ok"}
         enrolled = await client.post(
             "/internal/speaker/enroll",
             json={"pcm_b64": _b64(PCM_A), "voiceprint_ref": ref},

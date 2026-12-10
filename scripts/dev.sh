@@ -53,8 +53,20 @@ elif curl -fsS "http://127.0.0.1:${VOICEPRINT_PORT}/health" >/dev/null 2>&1; the
   echo "端口 ${VOICEPRINT_PORT} 已有声纹服务在监听，复用。"
 else
   echo "启动声纹服务（${VOICEPRINT_PORT}）..."
+  # CAMPPlus 权重：.env 没写就找 var/models 下的 campplus onnx；找不到回落 fixed（只验链路）
+  VP_MODEL="${VOICEPRINT_MODEL_PATH:-$(read_env VOICEPRINT_MODEL_PATH)}"
+  if [ -z "${VP_MODEL}" ] && [ -d var/models ]; then
+    VP_MODEL="$(ls var/models/*campplus*.onnx 2>/dev/null | head -n 1)"
+  fi
+  VP_MODEL_FLAG=""
+  if [ -n "${VP_MODEL}" ]; then
+    echo "声纹后端：CAMPPlus（${VP_MODEL}）"
+    VP_MODEL_FLAG="--model ${VP_MODEL}"
+  else
+    echo "声纹后端：fixed（未找到 campplus onnx，只验链路、不能识人）"
+  fi
   ${PY_RUN} scripts/voiceprint_service.py --host 127.0.0.1 --port "${VOICEPRINT_PORT}" \
-    --token "${VOICEPRINT_INTERNAL_TOKEN}" &
+    --token "${VOICEPRINT_INTERNAL_TOKEN}" ${VP_MODEL_FLAG} &
   for _ in $(seq 1 30); do
     sleep 1
     if curl -fsS "http://127.0.0.1:${VOICEPRINT_PORT}/health" >/dev/null 2>&1; then

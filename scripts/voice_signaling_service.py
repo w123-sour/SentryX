@@ -667,7 +667,7 @@ class SignalingService:
 
     @staticmethod
     def _remember_pcm(session: Session, chunk: bytes) -> None:
-        """保留最近 3 秒 PCM 作为声纹输入；只存内存，会话结束即清。"""
+        """保留最近 6 秒 PCM 作为声纹输入；只存内存，会话结束即清。"""
         session.pcm_tail.extend(chunk)
         overflow = len(session.pcm_tail) - PCM_TAIL_BYTES
         if overflow > 0:

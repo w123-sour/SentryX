@@ -188,7 +188,8 @@ def create_app(token: str, backend: EmbeddingBackend | None = None) -> FastAPI:
 
     @app.get("/health")
     async def health() -> dict[str, str]:
-        return {"status": "ok", "model_version": active.model_version}
+        # 只回 status，便于门禁做严格相等判断；模型版本见 enroll/match 响应
+        return {"status": "ok"}
 
     @app.post("/internal/speaker/enroll")
     async def enroll(

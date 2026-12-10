@@ -20,11 +20,31 @@ Windows 启动基线：进入 `D:\Sentry颐养`，`uv sync --extra dev --locked`
 
 ## 本域代码现状及开工顺序
 
-**已有和缺口。** `care/api.py` 已注册新确认枚举、计划变更、健康复核和工单 DTO，但调度、事务、实库和业务端口未实现。旧 `MedicationConfirmRequest.confirmed: bool`、`bp` 文本、路由中的 `MOCK-WO-*` 及计划 JSON 只作为迁移核对，不能用作当前输出。`PlanIn` 拒绝重复或非法 `HH:mm`、反向日期；计划 PATCH 只允许显式清空 `ends_on`，与原计划合并后再验完整起止。健康收缩压、舒张压为可空严格正整数，睡眠可空 0–24。表单接收 `HealthIn`，服务端生成分级、来源和审核状态。`DateList` 拒绝反向日期。
+**已有和缺口。** `care/api.py` 已注册新确认枚举、计划变更、健康复核和工单 DTO。Day 04 候选提交 `99d271f` 已实现单次调度、来电回执消费、T+15 转单和看板 HTTP 样例，使用内存 Fake 验收。Care 的 PostgreSQL 仓储、应用定时触发和真实语音装配待接入，数据库基线见下节。旧 `MedicationConfirmRequest.confirmed: bool`、`bp` 文本、路由中的 `MOCK-WO-*` 及计划 JSON 只作为迁移核对，不能用作当前输出。`PlanIn` 拒绝重复或非法 `HH:mm`、反向日期；计划 PATCH 只允许显式清空 `ends_on`，与原计划合并后再验完整起止。健康收缩压、舒张压为可空严格正整数，睡眠可空 0–24。表单接收 `HealthIn`，服务端生成分级、来源和审核状态。`DateList` 拒绝反向日期。
 
 **按顺序实现。** ① 用 FakeClock 和 FakeCallPublisher 建提醒实例、投递记录、状态和 Outbox，在同一数据库事务锁定实例与去重记录；从原计划时刻重放，不重复补拨过期来电。② 对有 `idempotent=True` 的确认、审批、复核和工单操作，读取 `arguments["idempotency_key"]`，先查当前授权再读原回执。③ 实现角色状态机：护工黄、授权医生红、通用求助只进护工，医生确认红色后才发模拟医院；避免把同一对话的多个健康记录误映射到一个待复核 `thread_id`。④ 写正常时间的 M-08、冲突和重启测试，Day07 用实际工单 API 给看板，医院接口继续模拟。
 
 **并行的消费者合同。** 给成员 2 `confirm_reminder` 与受信任工单事件样例，不允许模型自设权限；给成员 4 `call.requested.v1` 的 `call_id/device_id/purpose/reference_id/expires_at`，只消费 `call.delivery.v1` 的状态而不把拒接作拒服；给成员 5 已过滤 `DailyFact`（`source_id/kind/occurred_at/summary_fragment`），不开放 Care 表给日报。本人只改 `care/` 和自己的 `test_care*.py`，迁移提案包括计划时刻、工单来源、审批版本和 Outbox 唯一性，由成员 1 合入。
+
+### Care 数据库基线与真库验收
+
+Day 05 的 Care 仓储从包含 #70 合并提交 `b0d11b1` 的 `dev` 接入。迁移链为 `0007_platform_room_status → 0008_care_persistence → 0009_care_idem_partial_unique`。`c4bd077` 是 #67 的 `0008` 初始提交，`fee5498` 是 #69 的部分唯一索引修订。顺序修复在 #70 的 `8727c9e`，正式合并基线用 `b0d11b1`。 [#67](https://github.com/w123-sour/SentryX/pull/67) · [#69](https://github.com/w123-sour/SentryX/pull/69) · [#70](https://github.com/w123-sour/SentryX/pull/70)
+
+- **提醒、尝试与 Outbox。** `reminder_instances` 唯一键为 `(plan_id, scheduled_at)`。`reminder_call_attempts` 按 `(reminder_id, attempt_no)` 和 `call_id` 分别唯一，回执更新同一次尝试。`care_call_outbox` 按 `event_id` 唯一，每个 `call_id` 对应一条完整的发布事件。预留尝试和写 Outbox 同事务；发布重放复用原事件和 `call_id`。T+15 从原 `scheduled_at` 计算。
+- **工单。** 契约 `kind` 映射到物理列 `type`。`source_event_id` 仅非空值唯一，旧记录缺可信来源时留 `NULL`。楼栋按 `device_bindings → rooms` 回填唯一可信结果，无法归属或有歧义时留 `NULL`，护工列表按授权楼栋过滤。`elder_id` 保持数据库非空，身份未确认的通用求助需用服务端可信占位长者，来源用可信 `turn_id`。`ck_work_orders_kind` 在楼栋回填完成后以 `NOT VALID` 创建，保留未知旧类型并约束之后的写入。
+- **用药计划。** `medication_label ← drug_name`、`schedule_times ← schedule->'times'`、`starts_on/ends_on ← start_date/end_date`。原列保留，`dose` 留在旧列。存量计划默认 `status=active`、`version=1`；申请保存 `base_plan_version`，批准时锁定申请和计划，校验版本后在同一事务更新计划、审批结果及回执。
+
+| 操作 | `care_idempotency_receipts.target_id` | 部分唯一索引 |
+| --- | --- | --- |
+| 提交用药变更申请 | `NULL` | `uq_care_idem_actor_key`，按 `(operation, actor_id, idempotency_key)` |
+| 审批用药变更 | `change_id` | `uq_care_idem_target_key`，按 `(operation, target_id, actor_id, idempotency_key)` |
+| 认领工单 | `order_id` | `uq_care_idem_target_key`，按 `(operation, target_id, actor_id, idempotency_key)` |
+
+先验证当前授权，再读取回执。同一去重范围内，同键同载荷返回原结果，同键改载荷返回 `409 IDEMPOTENCY_CONFLICT`。同一医生可在不同申请中复用同一个键。
+
+**已在 PostgreSQL 取证。** 在正式提交 `b0d11b1` 上验证 `0007 → 0009`。未知旧 `type` 且有唯一楼栋绑定的工单保留原类型并填入楼栋，未绑定的保留 `building_id=NULL`。新写入未知类型返回 `23514`。旧版 `0008` 因未知旧类型失败时事务回滚到 `0007`，新版可重新执行；曾成功升过旧版 `0008` 的库可继续升到 `0009`。两类部分唯一索引互不干扰，同一医生跨申请复用同键可插入，同一范围内重复被拒绝。`test_0008_kind_check_built_after_building_backfill` 用离线 DDL 持续检查操作顺序。
+
+**业务真库验收待完成。** E07 用新进程或新仓储会话验证 `T+5` 续跑、`T+15` 后恢复就直接转单，以及按同一 `source_event_id` 重跑只留一张工单。E25 验证审批前发生计划版本冲突、批准只更新一次、同一申请同键重放和跨申请同键成功。上述数据库取证覆盖迁移和唯一索引，E07/E25 业务结果以 Care 仓储接入后的测试为准。
 
 ## 代码生成的 HTTP 与模型清单
 
@@ -163,7 +183,7 @@ Windows 启动基线：进入 `D:\Sentry颐养`，`uv sync --extra dev --locked`
 | **Day02 · G1** | 用假时钟实现计划实例生成、原时间窗口和 `not_taken`；建立医生审批和角色测试框架 | 同一个计划时刻不会生成多实例；未服仍等待、状态可独立自测。提交迁移提案，由成员 1 管理迁移 PR |
 | **Day03** | 实现超时、拒绝转单、原子认领和计划变更申请；先用 Mock 身份及来电 | E07/E08 的状态和去重部分通过；护工提出变更时原计划不动，等待授权医生 |
 | **Day04** | 接提醒调度、公共事件、来电发布和投递结果；给全员共建提供看板列表、详情和错误样例 | 不等真机即可用 `CallPublisher` Fake 跑 T/T+5/T+10/T+15，准确看到开始时间和未确认原因 |
-| **Day05 · G2** | 补离线、未服、重启补执行、迟到确认、审批冲突；与成员 1 对齐权限 | E06–E09、E25 的业务测试具备可重复的时间轴与数据库断言；看板尚可先联调 Mock |
+| **Day05 · G2** | 基于 `b0d11b1` 接 Care PostgreSQL 仓储，补离线、未服、重启补执行、迟到确认和审批冲突；与成员 1 对齐权限 | E06–E09、E25 的业务测试具备可重复的时间轴与数据库断言；看板尚可先联调 Mock |
 | **Day06** | 实现健康采集、绿色/黄/红/未判定，提供真实工单查询接口给共建前端 | 收缩压 159/160/179/180 的结果分别命中预期，且医生确认前无模拟医院调用日志 |
 | **Day07 · G3** | 接上成员 4 的主动语音来电；在实际看板演示查看、认领、关闭；联调计划审批 | 指定设备上用模拟计划走口头确认和未确认转单两条链。实际看板可操作，记候选提交及 E06–E09 证据 |
 | **Day08** | 接健康复核入口，测缺项、红色主诉、通用求助和两类同时出现；修人和角色归属 | E10/E11/E15 结果有提交前后对照，通用求助无模拟医院调用；权限错误没有写入 |
