@@ -23,6 +23,7 @@ from sqlalchemy import (
     func,
     text,
 )
+from sqlalchemy.dialects.postgresql import JSONB
 from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column
 
 
@@ -124,7 +125,7 @@ class Persona(Base):
 
 
 class MedicationPlan(Base):
-    """用药计划，schedule 为确定性调度描述（JSON）。"""
+    """用药计划。旧列为历史兼容，Care 契约字段由 0008 补齐，同名共存不删列。"""
 
     __tablename__ = "medication_plans"
 
@@ -135,6 +136,20 @@ class MedicationPlan(Base):
     schedule: Mapped[dict[str, Any]] = mapped_column(JSON, nullable=False)
     start_date: Mapped[date | None] = mapped_column(Date, nullable=True)
     end_date: Mapped[date | None] = mapped_column(Date, nullable=True)
+    # 0008：medication_label 由 drug_name 回填，存量 version 一律 1
+    medication_label: Mapped[str] = mapped_column(String(128), nullable=False)
+    schedule_times: Mapped[Any | None] = mapped_column(JSONB, nullable=True)
+    starts_on: Mapped[date | None] = mapped_column(Date, nullable=True)
+    ends_on: Mapped[date | None] = mapped_column(Date, nullable=True)
+    status: Mapped[str] = mapped_column(
+        String(16), nullable=False, server_default="active", default="active"
+    )
+    version: Mapped[int] = mapped_column(Integer, nullable=False, server_default="1", default=1)
+
+    __table_args__ = (
+        CheckConstraint("status IN ('active','inactive')", name="ck_medication_plans_status"),
+        CheckConstraint("version >= 1", name="ck_medication_plans_version"),
+    )
 
 
 class HealthRecord(Base):
@@ -184,7 +199,7 @@ class MemoryChunk(Base):
 
 
 class WorkOrder(Base):
-    """护工工单。"""
+    """护工工单。type 列承载 Care 契约的 kind（0008 翻译旧值），不新建 kind 列。"""
 
     __tablename__ = "work_orders"
 
@@ -195,6 +210,22 @@ class WorkOrder(Base):
     assignee_id: Mapped[str | None] = mapped_column(String(64), nullable=True)
     created_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), server_default=func.now(), nullable=False
+    )
+    # 0008：来源/楼栋可空，历史行不臆造；version 存量 1
+    source_event_id: Mapped[str | None] = mapped_column(String(64), nullable=True)
+    building_id: Mapped[str | None] = mapped_column(String(64), nullable=True)
+    detail: Mapped[str | None] = mapped_column(Text, nullable=True)
+    closed_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    resolution: Mapped[str | None] = mapped_column(Text, nullable=True)
+    version: Mapped[int] = mapped_column(Integer, nullable=False, server_default="1", default=1)
+
+    __table_args__ = (
+        CheckConstraint(
+            "type IN ('missed_dose','sensitive_event','health_alert','help_request',"
+            "'identity_verify')",
+            name="ck_work_orders_kind",
+        ),
+        CheckConstraint("version >= 1", name="ck_work_orders_version"),
     )
 
 
@@ -513,6 +544,143 @@ class SimulatedNotification(Base):
             "AND sent_at IS NOT NULL AND error_code IS NULL) OR (status = 'failed' "
             "AND error_code IS NOT NULL AND sent_at IS NULL AND receipt_ref IS NULL)",
             name="ck_simulated_notifications_receipt",
+        ),
+    )
+
+
+class ReminderInstance(Base):
+    """E07 提醒实例；唯一 (plan_id, scheduled_at)，快照冻结计划原版本。"""
+
+    __tablename__ = "reminder_instances"
+
+    reminder_id: Mapped[str] = mapped_column(String(64), primary_key=True)
+    plan_id: Mapped[str] = mapped_column(
+        String(64), ForeignKey("medication_plans.plan_id"), nullable=False
+    )
+    elder_id: Mapped[str] = mapped_column(String(64), ForeignKey("elders.elder_id"), nullable=False)
+    scheduled_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
+    plan_version: Mapped[int] = mapped_column(Integer, nullable=False)
+    plan_snapshot: Mapped[Any] = mapped_column(JSONB, nullable=False)
+    state: Mapped[str] = mapped_column(String(16), nullable=False)
+    last_outcome: Mapped[str | None] = mapped_column(String(16), nullable=True)
+    updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
+
+    __table_args__ = (
+        UniqueConstraint("plan_id", "scheduled_at", name="uq_reminder_plan_schedule"),
+        CheckConstraint(
+            "state IN ('waiting','confirmed','escalated')", name="ck_reminder_instance_state"
+        ),
+        CheckConstraint(
+            "last_outcome IS NULL OR last_outcome IN ('confirmed','not_taken','refused','unclear')",
+            name="ck_reminder_instance_outcome",
+        ),
+        CheckConstraint("plan_version >= 1", name="ck_reminder_instance_version"),
+    )
+
+
+class ReminderCallAttempt(Base):
+    """E07 呼叫尝试；投递结果与 Outbox 发布确认分开保存。"""
+
+    __tablename__ = "reminder_call_attempts"
+
+    reminder_id: Mapped[str] = mapped_column(
+        String(64), ForeignKey("reminder_instances.reminder_id"), nullable=False, primary_key=True
+    )
+    attempt_no: Mapped[int] = mapped_column(Integer, nullable=False, primary_key=True)
+    call_id: Mapped[str] = mapped_column(String(64), nullable=False)
+    due_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
+    expires_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
+    delivery_event_id: Mapped[str | None] = mapped_column(String(64), nullable=True)
+    delivery_status: Mapped[str | None] = mapped_column(String(16), nullable=True)
+    delivery_occurred_at: Mapped[datetime | None] = mapped_column(
+        DateTime(timezone=True), nullable=True
+    )
+    delivery_reason: Mapped[str | None] = mapped_column(String(32), nullable=True)
+    __table_args__ = (
+        UniqueConstraint("reminder_id", "attempt_no", name="uq_reminder_attempt_no"),
+        UniqueConstraint("call_id", name="uq_reminder_attempt_call"),
+        CheckConstraint("attempt_no BETWEEN 1 AND 3", name="ck_reminder_attempt_no"),
+        CheckConstraint(
+            "delivery_status IS NULL OR delivery_status IN "
+            "('delivered','accepted','declined','offline','expired','failed')",
+            name="ck_reminder_attempt_status",
+        ),
+        CheckConstraint(
+            "delivery_reason IS NULL OR delivery_reason IN "
+            "('device_offline','user_declined','expired','timeout','transport_error')",
+            name="ck_reminder_attempt_reason",
+        ),
+    )
+
+
+class CareCallOutbox(Base):
+    """E07 Outbox；预留尝试与完整 call.requested.v1 同事务写入。"""
+
+    __tablename__ = "care_call_outbox"
+
+    event_id: Mapped[str] = mapped_column(String(64), primary_key=True)
+    call_id: Mapped[str] = mapped_column(
+        String(64), ForeignKey("reminder_call_attempts.call_id"), nullable=False
+    )
+    event_body: Mapped[Any] = mapped_column(JSONB, nullable=False)
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), server_default=func.now(), nullable=False
+    )
+    published_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+
+    __table_args__ = (UniqueConstraint("call_id", name="uq_care_outbox_call"),)
+
+
+class MedicationPlanChange(Base):
+    """E25 用药变更申请；changes 保留显式 null 与省略字段的差别。"""
+
+    __tablename__ = "medication_plan_changes"
+
+    change_id: Mapped[str] = mapped_column(String(64), primary_key=True)
+    plan_id: Mapped[str] = mapped_column(
+        String(64), ForeignKey("medication_plans.plan_id"), nullable=False
+    )
+    elder_id: Mapped[str] = mapped_column(String(64), ForeignKey("elders.elder_id"), nullable=False)
+    requested_by: Mapped[str] = mapped_column(String(64), nullable=False)
+    base_plan_version: Mapped[int] = mapped_column(Integer, nullable=False)
+    changes: Mapped[Any] = mapped_column(JSONB, nullable=False)
+    reason: Mapped[str] = mapped_column(Text, nullable=False)
+    status: Mapped[str] = mapped_column(
+        String(16), nullable=False, server_default="pending", default="pending"
+    )
+    requested_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
+    reviewed_by: Mapped[str | None] = mapped_column(String(64), nullable=True)
+    reviewed_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    review_note: Mapped[str | None] = mapped_column(Text, nullable=True)
+
+    __table_args__ = (
+        CheckConstraint("base_plan_version >= 1", name="ck_plan_change_base_version"),
+        CheckConstraint(
+            "status IN ('pending','approved','rejected')", name="ck_plan_change_status"
+        ),
+    )
+
+
+class CareIdempotencyReceipt(Base):
+    """写操作幂等回执；申请按 actor+key，目标类写按 target+actor+key 去重。"""
+
+    __tablename__ = "care_idempotency_receipts"
+
+    receipt_id: Mapped[str] = mapped_column(String(64), primary_key=True)
+    operation: Mapped[str] = mapped_column(String(64), nullable=False)
+    target_id: Mapped[str | None] = mapped_column(String(64), nullable=True)
+    actor_id: Mapped[str] = mapped_column(String(64), nullable=False)
+    idempotency_key: Mapped[str] = mapped_column(String(128), nullable=False)
+    request_hash: Mapped[str] = mapped_column(String(64), nullable=False)
+    response: Mapped[Any] = mapped_column(JSONB, nullable=False)
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), server_default=func.now(), nullable=False
+    )
+
+    __table_args__ = (
+        UniqueConstraint("operation", "actor_id", "idempotency_key", name="uq_care_idem_actor_key"),
+        UniqueConstraint(
+            "operation", "target_id", "actor_id", "idempotency_key", name="uq_care_idem_target_key"
         ),
     )
 
