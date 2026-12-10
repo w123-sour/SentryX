@@ -54,6 +54,49 @@ const ROUTE_LABEL = {
 
 // ========== 工具 ==========
 function $(id) { return document.getElementById(id); }
+
+// 设备号：?device=pad_demo_02 > 上次成功登录 > 单人间默认
+// 双人间必须能切到 pad_demo_02，否则登录即 verified，声纹链路根本不会被调用
+function resolveDeviceId() {
+    const fromQuery = new URLSearchParams(location.search).get('device');
+    if (fromQuery) return fromQuery.trim();
+    return localStorage.getItem('pad.device') || 'pad_demo_01';
+}
+
+// 身份展示：AuthContext 只有 identity_mode + elder_id，没有 display_name
+// generic=还没认出人（双人间待声纹），verified=已锁定本人
+function renderIdentity(me) {
+    state.elder = me;
+    state.persona = me?.persona || state.persona;
+    const nameEl = $('elder-name');
+    if (!nameEl) return;
+    if (me?.identity_mode === 'verified') {
+        nameEl.textContent = `已识别：${me.elder_id || me.actor_id}`;
+        nameEl.dataset.identity = 'verified';
+    } else {
+        nameEl.textContent = '未识别（通用模式）';
+        nameEl.dataset.identity = 'generic';
+    }
+    $('persona-tag').textContent = state.persona?.display_name || '小伴';
+}
+
+// 提升发生在「下一次已鉴权请求」：声纹判定回来前，启动时那次 /auth/me 还是 generic
+// 所以这里主动再问一次，把 generic → verified 的变化显示出来
+async function refreshIdentity() {
+    try {
+        renderIdentity(await padMe());
+        return true;
+    } catch (err) {
+        console.warn('[identity] 刷新失败:', err.message);
+        return false;
+    }
+}
+
+function startIdentityPolling() {
+    // 首次在 3 秒后补一次（等首个 asr_final + 600ms 比对窗口），之后每 8 秒轻量刷新
+    setTimeout(refreshIdentity, 3000);
+    setInterval(refreshIdentity, 8000);
+}
 function showView(name) {
     document.querySelectorAll('.view').forEach(v => v.classList.remove('active'));
     const el = $('view-' + name);
@@ -102,23 +145,22 @@ async function boot() {
 
     // 尝试真实后端
     try {
-        // ✅ 已接入：硬编码设备 pad_demo_01（单人间已绑定 elder_demo_a）
-        const deviceId = 'pad_demo_01';
+        // 设备号可切：?device=pad_demo_02（双人间，靠声纹认人）；默认 pad_demo_01（单人间直接锁定）
+        const deviceId = resolveDeviceId();
         const regToken = DEVICE_REGISTRATIONS[deviceId];
+        if (!regToken) throw new Error(`未登记的设备号：${deviceId}`);
         bootStatus.textContent = '正在登录设备...';
         await deviceLogin(deviceId, regToken);
+        localStorage.setItem('pad.device', deviceId);
 
         bootStatus.textContent = '正在认出您...';
-        const me = await padMe();
-        state.elder = me;
-        state.persona = me.persona || null;
-        $('elder-name').textContent = me.display_name || me.actor_id;
-        $('persona-tag').textContent = state.persona?.display_name || '小伴';
+        renderIdentity(await padMe());
 
         bootStatus.textContent = '正在启动小伴...';
         await new Promise(r => setTimeout(r, 400));
         showView('chat');
         greet();
+        startIdentityPolling(); // 声纹判定是异步的：再补一次刷新，才能看到 generic → verified
         connectSignaling(); // ✅ 已接入：启动 WS 信令（失败自动降级，不阻塞进入主页）
         return;
     } catch (err) {
@@ -558,6 +600,19 @@ $('btn-talk')?.addEventListener('click', () => {
 $('btn-sos')?.addEventListener('click', () => {
     // 硬规则：红色按钮直连护士站，数字人不介入
     alert('🆘 已通知护士站，请稍候！\n（SOS 硬规则：红色按钮独立直连，数字人不介入）');
+});
+
+$('btn-identity')?.addEventListener('click', async () => {
+    const ok = await refreshIdentity();
+    if (!ok) {
+        addBubble('我这会儿没连上后台，等会儿再试一次哈～');
+        return;
+    }
+    if (state.elder?.identity_mode === 'verified') {
+        addBubble(`认出您了：${state.elder.elder_id || state.elder.actor_id}`);
+    } else {
+        addBubble('还没听出是您，您再说一句话我听听～');
+    }
 });
 
 // ========== 用药提醒 ==========
