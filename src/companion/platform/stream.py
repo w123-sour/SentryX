@@ -19,7 +19,7 @@
 
 from __future__ import annotations
 
-from datetime import UTC, datetime, timedelta
+from datetime import UTC, date, datetime, timedelta
 
 import jwt
 from fastapi import HTTPException
@@ -44,6 +44,33 @@ def issue_stream_token(
         "exp": int((now + timedelta(seconds=stream_jwt_ttl_seconds)).timestamp()),
         "iss": "companion-platform",
         "aud": "stream",
+    }
+    return jwt.encode(payload, stream_jwt_secret, algorithm=jwt_algorithm)
+
+
+def issue_report_audio_token(
+    elder_id: str,
+    business_date: date,
+    binding_version: int | None,
+    *,
+    stream_jwt_secret: str,
+    stream_jwt_ttl_seconds: int = 600,
+    jwt_algorithm: str = "HS256",
+) -> str:
+    """日报音频短寿命 token（口径1，机制六钉同 platform /stream）。
+
+    token 只证身份不授内容权，端点每请求重查绑定，解绑/过期即失效。
+    签发/验签归位 platform：单一密钥事实源，services 只直调本函数。
+    """
+    now = datetime.now(UTC)
+    payload = {
+        "elder_id": elder_id,
+        "business_date": business_date.isoformat(),
+        "binding_version": binding_version,
+        "iat": int(now.timestamp()),
+        "exp": int((now + timedelta(seconds=stream_jwt_ttl_seconds)).timestamp()),
+        "iss": "companion-platform",
+        "aud": "report-audio",
     }
     return jwt.encode(payload, stream_jwt_secret, algorithm=jwt_algorithm)
 

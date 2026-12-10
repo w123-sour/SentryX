@@ -87,13 +87,12 @@ class PlatformAuthorizer:
         if account is None:
             # ★ 凭证错误返回 None，api.py 的 login() 会转成 401
             return None
-        # ★ 从 access_binding 查角色关联的 elder_id，注入 AuthContext
-        elder_id = None
-        if hasattr(self._repo, "get_active_binding_for"):
-            binding = await self._repo.get_active_binding_for(account["actor_id"])
-            if binding is not None:
-                elder_id = binding.get("elder_id")
-                binding.get("building_id")
+        # ★ 从 access_binding 查角色关联的 elder_id，注入 AuthContext。
+        # 必须直接调用协议方法：早前用 hasattr 探测，而真库仓储没实现该方法，
+        # 探测为假 → 家属/医生登录拿不到 elder_id、identity_mode 退化成 generic，
+        # 且不报错、只在真库形态静默失效（PR #60 家属日报 500 的另一半根因）。
+        binding = await self._repo.get_active_binding_for(account["actor_id"])
+        elder_id = binding.get("elder_id") if binding is not None else None
         context = AuthContext(
             actor_id=account["actor_id"],
             role=account["role"],
