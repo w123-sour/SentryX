@@ -93,7 +93,7 @@ if (-not (Test-Path -LiteralPath ".env")) {
 }
 
 $requiredKeys = [ordered]@{
-    'SPEECH_SIGNALING_URL'       = 'ws://127.0.0.1:8765'
+    'SPEECH_SIGNALING_URL'       = 'wss://127.0.0.1:8765/ws'
     'SPEECH_INTERNAL_TOKEN'      = 'dev-token'
     'SPEECH_AGENT_UID'           = 'agent001'
     'SIGNALING_ORIGINS'          = 'http://127.0.0.1:8000'
@@ -191,6 +191,22 @@ if (-not $voiceprintModel) {
     if ($voiceprintModel) { $env:VOICEPRINT_MODEL_PATH = $voiceprintModel }
 }
 
+# ── 段0.7 HTTPS 本地 CA 证书：缺则补签一次，已有就跳过 ──
+# 每个成员 clone 后自动拿到带自己本机 IPv4 的 CA + 服务器证书，平板装一次 CA 即可。
+# 只在三件套缺任一文件时生成：本地 CA 一旦重签，平板已装的信任就会失效，不能每次启动都签。
+$caFile = 'deploy/dev-tls/ca.pem'
+$certFile = 'deploy/dev-tls/cert.pem'
+$keyFile = 'deploy/dev-tls/key.pem'
+if ((-not (Test-Path -LiteralPath $caFile)) -or (-not (Test-Path -LiteralPath $certFile)) -or (-not (Test-Path -LiteralPath $keyFile))) {
+    Write-Host "缺少本地 CA 证书，自动生成（含本机 IPv4 的 SAN）..." -ForegroundColor Cyan
+    & $exe @pyArgs scripts/make_dev_cert.py
+    if ($LASTEXITCODE -ne 0 -or (-not (Test-Path -LiteralPath $certFile))) {
+        Write-Host "错误：证书生成失败，HTTPS/wss 将不可用。可手动重试：uv run python scripts/make_dev_cert.py" -ForegroundColor Red
+    } else {
+        Write-Host "已生成 $caFile / $certFile（平板需安装 $caFile 才会信任 HTTPS）。" -ForegroundColor Green
+    }
+}
+
 # ── 段① FunASR（10096）：复用现成容器；端口空闲才由 Compose 拉起路线 A 镜像 ──
 $funasrPort = if ($env:FUNASR_PORT) { [int]$env:FUNASR_PORT } else { 10096 }
 $own = docker ps --filter 'name=sentryx-funasr' --filter 'status=running' -q
@@ -276,6 +292,18 @@ if ($signalListener) {
         '--funasr-insecure',
         '--token', $speechToken
     )
+    # 8765 对外加密：证书取自 .env 的 TLS_CERTFILE/TLS_KEYFILE，缺省回落 deploy/dev-tls。
+    # 带证书即 wss，companion 侧 SPEECH_SIGNALING_URL 必须同步为 wss://.../ws，否则协议不匹配连不上。
+    $signalCert = Get-EnvValue 'TLS_CERTFILE'
+    $signalKey = Get-EnvValue 'TLS_KEYFILE'
+    if (-not $signalCert) { $signalCert = 'deploy/dev-tls/cert.pem' }
+    if (-not $signalKey) { $signalKey = 'deploy/dev-tls/key.pem' }
+    if ((Test-Path -LiteralPath $signalCert) -and (Test-Path -LiteralPath $signalKey)) {
+        $signalArgs += @('--certfile', $signalCert, '--keyfile', $signalKey)
+        Write-Host "信令服务启用 wss（$signalCert）" -ForegroundColor Cyan
+    } else {
+        Write-Host "提示：未找到证书 $signalCert / $signalKey，8765 仍以 ws 启动。" -ForegroundColor Yellow
+    }
     if ($voiceprintToken) {
         # 少了这两个参数，8765 的 _maybe_match 会在入口直接 return，声纹永远不比对
         $signalArgs += @(

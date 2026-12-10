@@ -12,7 +12,8 @@
 | 威胁 | 入口 | 现有防线 |
 | --- | --- | --- |
 | 跨长者越权读记忆/健康 | 伪造 `thread_id`、伪造路径 `elder_id`、篡改工具参数 | 会话 thread_id 绑定、工具从 `runtime_context.elder_id` 取身份、authorizer elder 级判定 |
-| 设备凭证冒用 | 盗用 `device_session` cookie 或 JS 注入 | 设备登录只认 `device_id` + `registration_token`，签发 `Secure`/`HttpOnly`/`SameSite=Strict`、限定 `/ws` 的 cookie（`platform/api.py`）；Day05 起支持 HTTPS 启动（`TLS_CERTFILE`/`TLS_KEYFILE` 成对配置），实测 `wss://` 带 secure cookie 握手 101、恶意 Origin 403 |
+| 设备凭证冒用 | 盗用 `device_session` cookie 或 JS 注入 | 设备登录只认 `device_id` + `registration_token`，签发 `Secure`/`HttpOnly`/`SameSite=Strict`、限定 `/ws` 的 cookie（`platform/api.py`）；Day05 起支持 HTTPS 启动（`TLS_CERTFILE`/`TLS_KEYFILE` 成对配置，配齐才以 TLS 启动，未配则明文，见 `main.py:806-816`），实测 `wss://` 带 secure cookie 握手 101、恶意 Origin 403 |
+| 跨设备占用 RTC 会话 | 拿 A 的设备凭证去连/关 B 的 `device_id` 或会话 | WS 路径 `/ws/signaling/{device_id}` 双重校验（路径 device_id 必须等于 `actor.device_id`，再经 `authorize(...,"signaling",...)`）；HTTP `/rtc/*` 无 device_id 参数、以 `actor.device_id` 为资源锚点，`SpeechRuntime._owners` 做会话归属校验。Day05 T2 实测 9/9 拒绝（跨设备 close 403/ice 404、WS 跨设备 cookie 1008、过期/无凭证均拒），证据见 `docs/development/day05-t2-auth-semantics.md` |
 | 短寿命令牌越权 | 截获媒体/日报音频 URL | JWT 带 `iss`/`aud`/`exp`，端点每次重查绑定，解绑即失效；媒体 token aud=`stream`，日报 token aud=`report-audio`，两者验签不混用 |
 | 未定稿语音误触发写操作 | ASR partial、声纹低置信、多人重叠语音 | 硬规则：`partial` 结果不得触发记忆/健康/用药/工单/推送任何写操作，只接受已定稿文本 + 已确定 `elder_id` |
 | 语音侧越权授权 | 语音服务返回可授权凭证或日志泄露个人信息 | 硬规则：`elder_id` 只由 companion 四层锚点确定，语音服务只返回候选与分数，日志不得出现 `elder_id`/姓名/房间号 |
@@ -38,7 +39,15 @@
 
 **迁移硬门禁**：任何新 revision 必须基于当时的 `origin/dev` 追加，不得自建并行文件；双 head 视为阻断，先修链再谈功能。revision 只能由成员 1 追加。
 
-## 四、未闭合项（如实登记，不藏）
+## 四、Day05 新增已闭合项
+
+- **T2 权限语义一致性 + 跨设备/过期会话拒绝**：WS 与 HTTP `/rtc/*` 两条授权路径已核对，均以服务端 `actor.device_id` 为唯一资源锚点；`scripts/verify_t2_auth_semantics.py` 用真实 `create_app` + 真实 `VoiceDomainPort`/`SpeechRuntime` 实测 9/9 拒绝用例通过（跨设备 close 403、ice 404、无凭证 401、过期会话 401、非 device 角色 403、WS 恶意 Origin/跨设备 cookie/无凭证/过期会话均 1008）。结论与证据见 `docs/development/day05-t2-auth-semantics.md`。
+- **T4 冻结评测集复核**：成员 1 已复核成员 2 的 200 条集（140/20/40、ID 唯一、敏感 40 条 handoff 且不触个人数据），校验器 + 单测通过，签字结论见 `docs/development/day05-t4-eval-signoff.md`。范围限集合契约，M-01/M-05–M-07 实测仍属 Day06。
+- **U3 出网文本收敛（成员 4 报告，成员 1 仅登记未复核）**：成员 4 报告出网文本已收敛为"数字/单位→若干，只播报 `reply_text`"。替换逻辑位于其语音侧服务（8765），不在本仓库，成员 1 未复核代码落点；此处只登记其声明，不写"已验证"。
+- **8766 部署口径确认（不进 docker-compose）**：`config.py:62` 注释、`dev.ps1:294` 段②.5、`docker-compose.yml` 实际内容三方一致——8766 为宿主 Python 进程，由 `dev.ps1` 统一拉起，不纳入 Compose；模型 28MB 不进镜像。若将来容器化，8765 与 8766 必须一起做，不能只容器化其一。
+- 以上各项均基于 dev `331687b`；改动本文属高风险对象，本地留档、未提交。
+
+## 五、未闭合项（如实登记，不藏）
 
 以下均为**当前真实缺口**，不是计划完成项。写进本文是为了答辩时能说清"知道边界在哪"。
 
@@ -51,7 +60,9 @@
 
 3. **真机平板 HTTPS 未实测**（本地 HTTPS 已闭合，设备侧待验）
    - 已闭合（本地）：Day05 起 companion 支持 HTTPS 启动，`config.py` 的 `signaling_origins` 含 https 回环源，`dev.sh`/`dev.ps1` 改走 `companion` 入口使 TLS 配置生效。实测：`https://127.0.0.1:8000/docs` 200、`wss://` 带 secure cookie 握手 101、白名单外恶意 Origin 403。`secure=True` 的语义保持不变，不再靠去掉 secure 绕过。
-   - 仍缺：目标平板（Android/iPad）在局域网 HTTPS 下访问未实测；浏览器对自签证书的信任、麦克风权限与真机 wss 握手待 G2 检查点取证。成员 4 文档 `member-04-voice.md:634` 记该缺口为 L2。
+   - 仍缺：目标平板（Android/iPad）在局域网 HTTPS 下访问未实测；平板安装根 CA、麦克风权限与真机 wss 握手待 G2 检查点取证。成员 4 文档 `member-04-voice.md:634` 记该缺口为 L2。
+   - 状态同步（2026-12-10，成员 1 审核后）：代码默认值仍是空串（`config.py:75-76`，未配证书即退回 HTTP 的兼容行为不变），但本地 `.env:78-79` 已填证书路径，**本地实际以 HTTPS 启动**。`scripts/make_dev_cert.py` 已由 #83（`22f664e`）升级为**本地 CA 签发**：生成 `ca.pem`（根 CA，平板装一次）、`cert.pem`（服务器证书，`issuer=CA ≠ subject`，真实证书链）、`key.pem`；自动枚举本机 IPv4 进 SAN，`--ip <地址>` 可多次追加（替代早期 `DEV_CERT_EXTRA_HOSTS`）。
+   - 仍缺（保持未闭合）：**目标平板安装 `ca.pem` + 真机 wss 握手/麦克风权限未实测**。Android `adb reverse` 走 `127.0.0.1` 已在默认 SAN，仍需设备装 CA；iPad 走局域网 IP 需 `make_dev_cert.py --ip <平板IP>` 重签、并把该地址加进 `SIGNALING_ORIGINS`，否则证书主机名不匹配且 WS 403。装 CA 一次后该 CA 签发的所有证书均被信任，无需逐张安装。这两步只能在真机上做，代码侧无法代替。
 
 4. **原始音频 72 小时自动删除未落地**
    - 业务边界写明"原始音频 72 小时自动删除、只存结构化摘要与脱敏文本"，但当前代码库未检出任何定时清理/TTL 删除任务；`domain/models.py:90` 只在注释里提到该口径。此项为边界承诺与实现之间的缺口，不得对外声称已落实。
