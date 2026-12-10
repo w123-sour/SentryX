@@ -443,7 +443,8 @@
 | 存量版本 | **一律初始化为 1**（`server_default='1'` + `CHECK >= 1`），与 E25 `base_plan_version` 从 1 起、夹具 `plan_version=1` 一致。 |
 | 幂等回执 | 平台无通用表，新建 `care_idempotency_receipts`：申请按 `(operation, actor_id, key)`，认领/审批按 `(operation, target_id, actor_id, key)` 两类唯一；**审批按 `change_id` 去重口径不变**——成员三已确认，审批回执的 `target_id` 即 `change_id`，走 target 口径。 |
 | 幂等约束形态（0009 修订） | 0008 的两条唯一原本作用于全表，同一 actor 用同一 key 先申请再认领/审批会被 actor_key 误判重复；0009 drop 两条全表约束，改为**部分唯一索引**：`uq_care_idem_actor_key WHERE target_id IS NULL`、`uq_care_idem_target_key WHERE target_id IS NOT NULL`。两类各走各的去重空间，成员三补"跨申请复用同一 key"回归用例。 |
-| 未知 type 库升级（0008 就地修） | 0008 的 `ck_work_orders_kind` 原为立即验证 CHECK，存量含未知 `type` 的库升级会在建约束时失败；改为 **`NOT VALID`**（不校验存量、新写入仍受枚举约束），兑现 0008 docstring "未知旧值仍可读"承诺。**已卡在 0008 的库**：Alembic DDL 事务回滚后仍停在 0007，无需手工修数据，拉新代码重跑 `alembic upgrade head` 即可通过。 |
+| 未知 type 库升级（0008 就地修） | 0008 的 `ck_work_orders_kind` 原为立即验证 CHECK，存量含未知 `type` 的库升级会在建约束时失败；改为 **`NOT VALID`**（不校验存量、新写入仍受枚举约束），兑现 0008 docstring "未知旧值仍可读"承诺。**顺序硬约束**：NOT VALID 只跳过建约束瞬间校验，之后任何 UPDATE 触及野值行仍报 23514——故建 CHECK 必须晚于楼栋回填 UPDATE，否则"未知旧类型 + 唯一楼栋绑定"的库仍回滚到 0007；成员三真库验证后按此调序，并补 `test_0008_kind_check_built_after_building_backfill` 回归（CI 必跑）。**已卡在 0008 的库**：Alembic DDL 事务回滚后仍停在 0007，无需手工修数据，拉新代码重跑 `alembic upgrade head` 即可通过。 |
+| 幂等 target_id 语义（成员三对齐） | 同一张 `care_idempotency_receipts` 表按 `operation` 区分：**审批回执 `target_id = change_id`，认领回执 `target_id = order_id`**；两者都落在 `uq_care_idem_target_key`（`target_id IS NOT NULL`）口径，申请回执 `target_id` 留 NULL 走 actor 口径。 |
 
 **各域 Mock / 真实现对照。**
 

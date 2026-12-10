@@ -204,6 +204,29 @@ def test_offline_ddl_has_platform_tables_and_constraints() -> None:
     assert "ADD COLUMN version" in sql
 
 
+def test_0008_kind_check_built_after_building_backfill() -> None:
+    """回归（成员三真库取证）：未知旧 type + 唯一楼栋绑定的库能从 0007 升上来。
+
+    NOT VALID 只在建约束瞬间跳过存量校验，PostgreSQL 对之后 UPDATE 触及的行
+    仍会检查约束。若 ck_work_orders_kind 建在楼栋回填 UPDATE 之前，野值行一旦
+    被回填就触发 23514 并整体回滚到 0007。故离线 DDL 中回填必须排在建约束前；
+    顺序反了本测试即失败，CI 必跑、不依赖真库。
+    """
+    done = subprocess.run(
+        [sys.executable, "-m", "alembic", "upgrade", "0007_platform_room_status:head", "--sql"],
+        cwd=ROOT,
+        capture_output=True,
+        text=True,
+        check=True,
+    )
+    sql = done.stdout
+    backfill_at = sql.index("SET building_id = b.building_id")
+    check_at = sql.index("ALTER TABLE work_orders ADD CONSTRAINT ck_work_orders_kind")
+    assert backfill_at < check_at
+    # 约束本身仍是 NOT VALID：存量野值放行、新写入受枚举校验
+    assert "ck_work_orders_kind CHECK" in sql and "NOT VALID" in sql
+
+
 @pytest_asyncio.fixture
 async def db_engine() -> AsyncGenerator[AsyncEngine, None]:
     if not os.getenv("TEST_DATABASE_URL"):
