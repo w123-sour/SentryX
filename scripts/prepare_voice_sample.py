@@ -54,7 +54,8 @@ def main() -> None:
         print("时长合适，可以注册：")
         print(
             f"  python scripts/enroll_voiceprint.py --elder-id E001 --wav {args.dst} "
-            "--base-url http://127.0.0.1:8766 --token <内部令牌> --ref-secret <VOICEPRINT_REF_SECRET>"
+            "--base-url http://127.0.0.1:8766 "
+            "--token <内部令牌> --ref-secret <VOICEPRINT_REF_SECRET>"
         )
 
 
