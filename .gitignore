@@ -55,3 +55,6 @@ deploy/tts_cache/
 
 # Day05 HTTPS 本地自签证书（scripts/make_dev_cert.py 生成，禁止提交私钥）
 deploy/dev-tls/
+
+# 本地运行产物：语音证据 JSONL、声纹模型与临时文件（var/evidence 含设备定位信息，不入库）
+var/

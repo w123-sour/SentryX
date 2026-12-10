@@ -104,11 +104,15 @@ class SpeechRuntime:
         config: SpeechConfig,
         on_transcript: Callable[[dict[str, Any]], Awaitable[None]] | None = None,
         on_playback: Callable[[dict[str, Any]], Awaitable[None]] | None = None,
+        on_speaker: Callable[[dict[str, Any]], Awaitable[None]] | None = None,
     ) -> None:
         self.config = config
         self.on_transcript = on_transcript
         # 播放回执钩子：骨架阶段只记 Trace，M-02 取证时由上层接走
         self.on_playback = on_playback
+        # 声纹判定钩子（U4-B）：8765 回传的内部帧 speaker_match 由读循环拦下后交给它，
+        # 内部帧不得透传给平板 Console；未注入时一律按 generic 处理
+        self.on_speaker = on_speaker
         self._channels: dict[str, DeviceChannel] = {}
         self._owners: dict[str, str] = {}
         self._closed = False

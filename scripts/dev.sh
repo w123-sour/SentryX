@@ -36,6 +36,34 @@ fi
 echo "执行数据库迁移（通过 ${PY_RUN} alembic）..."
 ${PY_RUN} alembic upgrade head
 
+# 可选段：声纹服务 8766（VOICEPRINT_INTERNAL_TOKEN 为空则整体跳过，声纹关闭、主链路不变）
+# dev.sh 目前不代起 8765 信令；8766 同理只在配置齐全时按需拉起，起不来只降级 generic
+VOICEPRINT_PORT="${VOICEPRINT_PORT:-8766}"
+read_env() {
+  # 只取单个键，去掉 Windows CRLF 的 \r，避免 token 被污染（不整文件 source）
+  grep -E "^[[:space:]]*$1[[:space:]]*=" .env 2>/dev/null | tail -n 1 |
+    sed -E 's/^[^=]*=[[:space:]]*//' | tr -d '\r'
+}
+if [ -f .env ]; then
+  VOICEPRINT_INTERNAL_TOKEN="${VOICEPRINT_INTERNAL_TOKEN:-$(read_env VOICEPRINT_INTERNAL_TOKEN)}"
+fi
+if [ -z "${VOICEPRINT_INTERNAL_TOKEN:-}" ]; then
+  echo "声纹段跳过：VOICEPRINT_INTERNAL_TOKEN 为空（声纹关闭，双人间保持 generic）。"
+elif curl -fsS "http://127.0.0.1:${VOICEPRINT_PORT}/health" >/dev/null 2>&1; then
+  echo "端口 ${VOICEPRINT_PORT} 已有声纹服务在监听，复用。"
+else
+  echo "启动声纹服务（${VOICEPRINT_PORT}）..."
+  ${PY_RUN} scripts/voiceprint_service.py --host 127.0.0.1 --port "${VOICEPRINT_PORT}" \
+    --token "${VOICEPRINT_INTERNAL_TOKEN}" &
+  for _ in $(seq 1 30); do
+    sleep 1
+    if curl -fsS "http://127.0.0.1:${VOICEPRINT_PORT}/health" >/dev/null 2>&1; then
+      echo "声纹服务 READY（${VOICEPRINT_PORT}）。"
+      break
+    fi
+  done
+fi
+
 echo "启动 FastAPI：127.0.0.1:8000/docs（协议由 .env 的 TLS_CERTFILE/TLS_KEYFILE 决定）"
 # 走 companion console script → main.py::run()，TLS 与 Origin 配置在单一入口读取（Day05）
 if command -v uv >/dev/null 2>&1; then

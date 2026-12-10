@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import logging
 from collections.abc import AsyncIterator, Mapping
 from contextlib import asynccontextmanager
 from datetime import UTC, datetime
@@ -21,6 +22,7 @@ from companion.infra.redis import create_redis
 from companion.platform.api import router as platform_router
 from companion.platform.authorizer import PlatformAuthorizer
 from companion.platform.db_store import SqlPlatformRepository
+from companion.platform.evidence import SpeechEvidenceWriter
 from companion.platform.http import ContractError, install_http, ops
 from companion.platform.port import PlatformPort
 from companion.platform.store import PlatformStore
@@ -30,6 +32,8 @@ from companion.voice.api import SignalingPort
 from companion.voice.api import router as voice_router
 from companion.voice.domain_port import VoiceDomainPort
 from companion.voice.runtime import SpeechConfig, SpeechRuntime
+
+LOG = logging.getLogger(__name__)
 
 
 def _now_utc() -> datetime:
@@ -589,10 +593,11 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
     app.state.redis = redis
     if settings.platform_store == "db" and app.state.authorizer is _default_authorizer:
         repo = SqlPlatformRepository(app.state.session_factory)
-        app.state.authorizer = PlatformAuthorizer(repo)
+        app.state.authorizer = PlatformAuthorizer(
+            repo, voiceprint_ref_secret=settings.voiceprint_ref_secret
+        )
         app.state.domain_ports["platform"] = PlatformPort(
-            repo,
-            on_binding_revoked=_speech.close_device if _speech is not None else None,
+            repo, on_binding_revoked=_on_binding_revoked
         )
     try:
         yield
@@ -711,19 +716,63 @@ def create_app(
 web_build = Path("frontend/web")
 pad_build = Path("frontend/pad/dist")
 
+_settings = get_settings()
+
 _default_store = PlatformStore()
-_default_authorizer = PlatformAuthorizer(_default_store)
+# 声纹候选要用的伪名密钥：空则 voiceprint_candidates() 返回空（fail-closed）
+_default_authorizer = PlatformAuthorizer(
+    _default_store, voiceprint_ref_secret=_settings.voiceprint_ref_secret
+)
 
 # Dialogue Port 按 settings 切换：real=Day02 完整链路（默认），mock=无依赖演示
 # 成员 2 Day03 E05 入口测试需要 real 模式，所以默认 real
-_settings = get_settings()
 _dialogue_port = build_dialogue_port() if _settings.dialogue_port == "real" else _MockDialoguePort()
+
+# 语音证据（M-02 复算）：转写/播放回执落 JSONL，目录为空时整体关闭
+_evidence = SpeechEvidenceWriter(_settings.speech_evidence_dir)
+
+
+async def _on_speaker_frame(frame: dict[str, object]) -> None:
+    """8765 回传的内部帧 speaker_match → 四档判定 + 待提升结论（此处不提升、不写库）。"""
+    device_id = frame.get("device_id")
+    token = frame.get("candidate_token")
+    similarity = frame.get("similarity")
+    if not isinstance(device_id, str) or not isinstance(token, str):
+        return
+    if not isinstance(similarity, (int, float)) or isinstance(similarity, bool):
+        return
+    authorizer = app.state.authorizer
+    if not isinstance(authorizer, PlatformAuthorizer):
+        return
+    decision = await authorizer.on_speaker_match(device_id, token, float(similarity))
+    # 只记档位与分数：日志不出现 elder_id、姓名或房间号
+    LOG.info(
+        "声纹判定 mode=%s score=%.4f reason=%s",
+        decision.mode,
+        decision.confidence,
+        decision.reason,
+    )
+
+
+async def _on_binding_revoked(device_id: str) -> None:
+    """E13 + U4：撤销/换绑时同时清语音通道与声纹会话态（向量不删，退房才删）。"""
+    authorizer = app.state.authorizer
+    if isinstance(authorizer, PlatformAuthorizer):
+        authorizer.clear_device_identity(device_id)
+    if _speech is not None:
+        await _speech.close_device(device_id)
+
 
 # 语音能力开关：空 SPEECH_INTERNAL_TOKEN = 显式关闭（_speech=None，voice 端口不挂载，
 # signaling_port=None → /rtc/* 503、/ws/signaling 1013）。
 # 构造零副作用：不建连、不起任务、不读模型；连接只在首次 offer()/serve() 的 _ensure_channel 建立。
 _speech = (
-    SpeechRuntime(SpeechConfig.from_settings(_settings))
+    SpeechRuntime(
+        SpeechConfig.from_settings(_settings),
+        on_transcript=_evidence.write,
+        on_playback=_evidence.write,
+        on_speaker=_on_speaker_frame,
+    )
     if _settings.speech_internal_token
     else None
 )
@@ -731,10 +780,7 @@ _signaling_origins = tuple(
     origin.strip() for origin in _settings.signaling_origins.split(",") if origin.strip()
 )
 _domain_ports: dict[str, DomainPort] = {
-    "platform": PlatformPort(
-        _default_store,
-        on_binding_revoked=_speech.close_device if _speech is not None else None,
-    ),
+    "platform": PlatformPort(_default_store, on_binding_revoked=_on_binding_revoked),
     "care": _MockCarePort(),
     "services": _MockServicesPort(),
     "dialogue": _dialogue_port,
