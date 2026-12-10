@@ -71,6 +71,8 @@ _SERVICES_OPS = frozenset(
         "create_media",
         "update_media",
         "get_daily_report",
+        "get_preferences",
+        "remember_preference",
     }
 )
 
@@ -178,6 +180,10 @@ class PlatformAuthorizer:
                     else:
                         elder_id = getattr(actor, "elder_id", None)
                 return await self._can_read_elder(actor, elder_id)
+            if operation in ("get_preferences", "remember_preference"):
+                # 偏好是 elder 级数据：路径 elder_id 必须与本设备绑定一致，跨人 403。
+                # 复用 _can_read_elder：内含 device 必须 verified 且 actor.elder_id 等于路径 elder_id。
+                return await self._can_read_elder(actor, arguments.get("elder_id"))
             return actor.role in ("device", "staff", "operator")
         # ★ 白名单外一律拒绝：新增 operation 默认 fail-closed
         return False
