@@ -36,6 +36,8 @@ const state = {
     voice: {
         signaling: null, pc: null, sessionId: null, connected: false, listening: false,
         turnId: null, partialText: '', pendingFinal: '', finalTimer: null,
+        // 播报状态：playback={turnId, startedAt, startedAtMs, utterance|audio}
+        speaking: false, playback: null, ttsPending: null,
     },
     // 播放进度：session_id / position_seconds / sequence 由 playback 授权返回
     playback: { mediaId: null, sessionId: null, sequence: 0, position: 0, timer: null },
@@ -224,6 +226,8 @@ function connectSignaling() {
             let msg;
             try { msg = JSON.parse(ev.data); } catch { return; }
             if (msg.event_type === 'speech.transcript.v1') handleTranscript(msg.payload || {});
+            else if (msg.type === 'tts_audio') handleTtsAudio(msg);
+            else if (msg.type === 'tts_error') handleTtsError(msg);
         };
         ws.onerror = () => setSpeechBanner('语音连接异常，可继续用文字输入', 'error');
         ws.onclose = () => {
@@ -231,6 +235,7 @@ function connectSignaling() {
             state.voice.listening = false;
             $('btn-talk')?.classList.remove('voice-on');
             setTalkLabel('点我说话');
+            stopSpeechLocal();
             flushVoiceFinal();
         };
     } catch (err) {
@@ -247,6 +252,183 @@ function setSpeechBanner(text, cls) {
     el.hidden = false;
 }
 
+// ========== 语音播报（Day04 骨架） ==========
+// 骨架阶段用浏览器本地合成打通「播放 → 回执 → 打断」链路；
+// 真实 Edge-TTS 由 Day05 接入，届时只替换 speakReply 内部实现，事件与打断逻辑不变。
+const TTS_LOCAL_ENABLED = true;
+
+/** 通过信令 WS 上报契约事件；companion 就地消费，不转发语音上游 */
+function sendVoiceEvent(eventType, payload) {
+    const ws = state.voice.signaling;
+    if (!ws || ws.readyState !== WebSocket.OPEN) return false;
+    try {
+        ws.send(JSON.stringify({
+            event_id: 'evt-' + crypto.randomUUID(),
+            event_type: eventType,
+            version: 1,
+            occurred_at: new Date().toISOString(),
+            trace_id: 'trace-' + crypto.randomUUID(),
+            payload,
+        }));
+        return true;
+    } catch (err) {
+        console.warn('[voice] 事件发送失败:', err.message);
+        return false;
+    }
+}
+
+/** 静默停止本地播报（不发回执，回执由 cancelSpeech 统一负责） */
+function stopSpeechLocal() {
+    const pb = state.voice.playback;
+    state.voice.playback = null;
+    state.voice.speaking = false;
+    if (pb?.utterance) {
+        pb.utterance.onend = null;
+        pb.utterance.onerror = null;
+    }
+    if (pb?.audio) {
+        pb.audio.onended = null;
+        pb.audio.onerror = null;
+        try { pb.audio.pause(); } catch { /* 已结束 */ }
+        pb.audio.src = '';
+    }
+    try { window.speechSynthesis?.cancel(); } catch { /* 无本地合成能力则忽略 */ }
+}
+
+/** 打断播报：先发 completed=false 回执，再发 speech.cancel.v1 让晚到转写失效 */
+function cancelSpeech(reason = 'interrupted') {
+    const pb = state.voice.playback;
+    if (!pb) return;
+    const playedMs = Math.max(0, Math.round(performance.now() - pb.startedAtMs));
+    stopSpeechLocal();
+    setAvatarStatus('陪伴中');
+    sendVoiceEvent('speech.playback.v1', {
+        turn_id: pb.turnId,
+        session_id: state.voice.sessionId || 'sess_pad',
+        audio_ref: 'tts-local-' + pb.turnId,
+        started_at: pb.startedAt.toISOString(),
+        played_ms: playedMs,
+        completed: false,
+    });
+    sendVoiceEvent('speech.cancel.v1', { turn_id: pb.turnId, reason });
+}
+
+const TTS_SERVER_TIMEOUT_MS = 1800;
+
+/** 语音内部协议帧（非契约事件），companion 原样转发给 8765 */
+function sendVoiceRaw(obj) {
+    const ws = state.voice.signaling;
+    if (!ws || ws.readyState !== WebSocket.OPEN) return false;
+    try { ws.send(JSON.stringify(obj)); return true; }
+    catch (err) { console.warn('[voice] 帧发送失败:', err.message); return false; }
+}
+
+/** 请求服务端合成；WS 不通时返回 false，由调用方直接本地合成 */
+function requestServerTts(text, turnId) {
+    if (!sendVoiceRaw({ type: 'tts', turn_id: turnId, text })) return false;
+    const timer = setTimeout(() => {
+        if (state.voice.ttsPending?.turnId === turnId) {
+            console.warn('[tts] 服务端超时，回退本地合成');
+            state.voice.ttsPending = null;
+            speakLocal(text, turnId);
+        }
+    }, TTS_SERVER_TIMEOUT_MS);
+    state.voice.ttsPending = { turnId, text, timer };
+    return true;
+}
+
+/** 收到服务端音频：只播放与当前请求匹配的 turn，迟到音频直接丢弃 */
+function handleTtsAudio(msg) {
+    const pending = state.voice.ttsPending;
+    if (!pending || pending.turnId !== msg.turn_id) return;
+    clearTimeout(pending.timer);
+    state.voice.ttsPending = null;
+    const audio = new Audio('data:audio/mpeg;base64,' + msg.audio_b64);
+    const pb = {
+        turnId: msg.turn_id, startedAt: new Date(), startedAtMs: performance.now(),
+        utterance: null, audio,
+    };
+    state.voice.playback = pb;
+    state.voice.speaking = true;
+    setAvatarStatus('正在说…');
+    audio.onended = () => {
+        if (state.voice.playback !== pb) return;
+        const playedMs = Math.max(0, Math.round(performance.now() - pb.startedAtMs));
+        stopSpeechLocal();
+        setAvatarStatus('陪伴中');
+        sendVoiceEvent('speech.playback.v1', {
+            turn_id: msg.turn_id,
+            session_id: state.voice.sessionId || 'sess_pad',
+            audio_ref: msg.audio_ref || ('tts-' + msg.turn_id),
+            started_at: pb.startedAt.toISOString(),
+            played_ms: playedMs,
+            completed: true,
+        });
+    };
+    audio.onerror = () => { if (state.voice.playback === pb) cancelSpeech('stopped'); };
+    audio.play().catch((err) => {
+        console.warn('[tts] 播放失败，回退本地合成:', err.message);
+        if (state.voice.playback === pb) {
+            stopSpeechLocal();
+            speakLocal(pending.text, msg.turn_id);
+        }
+    });
+}
+
+/** 服务端合成失败：立刻回退本地合成，不让回复静音 */
+function handleTtsError(msg) {
+    const pending = state.voice.ttsPending;
+    if (!pending || pending.turnId !== msg.turn_id) return;
+    clearTimeout(pending.timer);
+    state.voice.ttsPending = null;
+    console.warn('[tts] 服务端不可用，回退本地合成:', msg.reason || 'unknown');
+    speakLocal(pending.text, msg.turn_id);
+}
+
+/** 播报回复：优先服务端 TTS，失败或超时回退本地合成 */
+function speakReply(text, turnId) {
+    const clean = String(text || '').trim();
+    if (!clean) return;
+    cancelSpeech('interrupted'); // 新回复先打断旧播报
+    if (requestServerTts(clean, turnId)) return;
+    speakLocal(clean, turnId);
+}
+
+/** 本地合成兜底；扬声器真正出声才计时，播完上报 completed=true */
+function speakLocal(text, turnId) {
+    const clean = String(text || '').trim();
+    if (!TTS_LOCAL_ENABLED || !clean || !('speechSynthesis' in window)) return;
+    const utterance = new SpeechSynthesisUtterance(clean);
+    utterance.lang = 'zh-CN';
+    utterance.rate = 0.95;
+    const pb = { turnId, startedAt: new Date(), startedAtMs: performance.now(), utterance };
+    state.voice.playback = pb;
+    state.voice.speaking = true;
+    setAvatarStatus('正在说…');
+    utterance.onend = () => {
+        if (state.voice.playback !== pb) return; // 已被打断或替换，不重复回执
+        const playedMs = Math.max(0, Math.round(performance.now() - pb.startedAtMs));
+        stopSpeechLocal();
+        setAvatarStatus('陪伴中');
+        sendVoiceEvent('speech.playback.v1', {
+            turn_id: turnId,
+            session_id: state.voice.sessionId || 'sess_pad',
+            audio_ref: 'tts-local-' + turnId,
+            started_at: pb.startedAt.toISOString(),
+            played_ms: playedMs,
+            completed: true,
+        });
+    };
+    utterance.onerror = () => {
+        if (state.voice.playback === pb) cancelSpeech('stopped');
+    };
+    try { window.speechSynthesis.speak(utterance); }
+    catch (err) {
+        console.warn('[tts] 本地合成不可用:', err.message);
+        cancelSpeech('stopped');
+    }
+}
+
 /** 点按说话：先确保 WS 就绪 → RTC 协商音频通道 → 等待 WS 回传转写 */
 async function startVoice() {
     if (!state.voice.connected || state.voice.signaling?.readyState !== WebSocket.OPEN) {
@@ -256,6 +438,8 @@ async function startVoice() {
     }
     setSpeechBanner('正在准备麦克风…', '');
     try {
+        // 插话：用户开口即打断当前播报，并让该轮晚到转写失效
+        cancelSpeech('interrupted');
         // getUserMedia 需要 HTTPS/localhost；拿不到就降级文字输入
         const stream = await navigator.mediaDevices.getUserMedia({ audio: true });
         const pc = new RTCPeerConnection({ iceServers: [] });
@@ -289,6 +473,7 @@ async function startVoice() {
 async function stopVoice() {
     // 结束说话前先提交已聚合的 final，避免最后一句丢失
     flushVoiceFinal();
+    cancelSpeech('stopped');
     if (state.voice.pc) {
         state.voice.pc.getSenders().forEach(s => s.track?.stop());
         state.voice.pc.close();
@@ -343,6 +528,8 @@ async function handleUserInput(text) {
 
     await new Promise(r => setTimeout(r, 300));
     addBubble(reply);
+    // 骨架阶段用本地合成播报；turn_id 与本次对话轮次一致
+    speakReply(reply, turnId);
     // ✅ 已接入：S1 五路由 + needs_clarification 展示为小徽标
     state.lastRoute = route;
     state.needClarify = needClarify;

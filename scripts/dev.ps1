@@ -1,5 +1,6 @@
-# 一条命令启动本地开发环境（Windows / PowerShell 版，逻辑与 scripts/dev.sh 对齐）
+﻿# 一条命令启动本地开发环境（Windows / PowerShell 版，逻辑与 scripts/dev.sh 对齐）
 # 三段分工：① FunASR 容器（本 Compose）② 自建信令 8765（成员 4 voice_signaling_service.py）③ companion
+# 启动前自动自检：缺 .env 就生成并随机 SECRET_KEY、缺语音变量就补全、缺 dev/tts 依赖就 uv sync、缺 dist 就构建
 # 用法：.\scripts\dev.ps1            起依赖 + FunASR + 自建信令 + 建表 + 起 FastAPI
 #       .\scripts\dev.ps1 -NoApp     只起依赖与信令与建表，不启动 uvicorn
 param(
@@ -49,6 +50,74 @@ if (Get-Command uv -ErrorAction SilentlyContinue) {
     exit 1
 }
 
+function Write-Utf8NoBom([string]$path, [string]$text) {
+    [System.IO.File]::WriteAllText($path, $text, (New-Object System.Text.UTF8Encoding($false)))
+}
+function Append-Utf8NoBom([string]$path, [string]$text) {
+    [System.IO.File]::AppendAllText($path, $text, (New-Object System.Text.UTF8Encoding($false)))
+}
+
+# 解释器调用前缀：uv 需要 “run python”，.venv 直接是 python.exe
+$pyArgs = if ($exe -eq 'uv') { @('run', 'python') } else { @() }
+
+# 从 docker-compose.yml 读取某个服务登记的镜像地址（成员 1 维护的下载来源）
+function Get-ComposeServiceImage([string]$service) {
+    $inService = $false
+    foreach ($line in Get-Content -LiteralPath "docker-compose.yml") {
+        if ($line -match "^  ${service}:\s*$") { $inService = $true; continue }
+        if ($inService -and $line -match "^  \S+:\s*$") { break }
+        if ($inService -and $line -match "^\s+image:\s*(.+?)\s*$") { return $Matches[1] }
+    }
+    return ""
+}
+
+# ── 段0 环境自检：缺 .env 自动生成，缺语音变量自动补全 ──
+# 目标：新同学 clone 后直接一条命令可跑，不需要手工抄模板、改密钥
+if (-not (Test-Path -LiteralPath ".env")) {
+    Copy-Item -LiteralPath ".env.example" -Destination ".env"
+    $secret = & $exe @pyArgs -c "import secrets;print(secrets.token_urlsafe(48))" 2>$null
+    if ($secret) {
+        $text = [System.IO.File]::ReadAllText((Resolve-Path ".env"))
+        $text = [regex]::Replace($text, "(?m)^SECRET_KEY=.*$", "SECRET_KEY=$secret")
+        Write-Utf8NoBom (Resolve-Path ".env") $text
+    }
+    Write-Host "已从 .env.example 生成 .env，并随机生成 SECRET_KEY。" -ForegroundColor Yellow
+}
+
+$requiredKeys = [ordered]@{
+    'SPEECH_SIGNALING_URL'  = 'ws://127.0.0.1:8765'
+    'SPEECH_INTERNAL_TOKEN' = 'dev-token'
+    'SPEECH_AGENT_UID'      = 'agent001'
+    'SIGNALING_ORIGINS'     = 'http://127.0.0.1:8000'
+}
+$envPath = (Resolve-Path ".env").Path
+$envText = [System.IO.File]::ReadAllText($envPath)
+$missingKeys = @()
+foreach ($key in $requiredKeys.Keys) {
+    if ($envText -notmatch "(?m)^\s*$key\s*=") {
+        $missingKeys += "$key=$($requiredKeys[$key])"
+    }
+}
+if ($missingKeys.Count -gt 0) {
+    Append-Utf8NoBom $envPath ("`r`n# dev.ps1 自动补全：旧版 .env 缺少语音配置`r`n" + ($missingKeys -join "`r`n") + "`r`n")
+    Write-Host "已向 .env 自动补全语音配置 $($missingKeys.Count) 项。" -ForegroundColor Yellow
+}
+
+# ── 段0.5 Python 依赖自检：缺 dev/tts 依赖自动补齐 ──
+if ($exe -eq 'uv') {
+    Write-Host "同步 Python 依赖（--extra dev --extra tts）..." -ForegroundColor Cyan
+    & uv sync --extra dev --extra tts
+    if ($LASTEXITCODE -ne 0) {
+        Write-Host "错误：uv sync 失败，检查网络、uv.lock 或代理设置。" -ForegroundColor Red
+        exit 1
+    }
+}
+& $exe @pyArgs -c "import edge_tts" 2>&1 | Out-Null
+if ($LASTEXITCODE -ne 0) {
+    Write-Host "提示：未安装 edge-tts，8765 无法云端合成，平板会回退浏览器本地合成。" -ForegroundColor Yellow
+    Write-Host "      修复：uv sync --extra dev --extra tts" -ForegroundColor Yellow
+}
+
 # ── 段① FunASR（10096）：复用现成容器；端口空闲才由 Compose 拉起路线 A 镜像 ──
 $funasrPort = if ($env:FUNASR_PORT) { [int]$env:FUNASR_PORT } else { 10096 }
 $own = docker ps --filter 'name=sentryx-funasr' --filter 'status=running' -q
@@ -56,10 +125,37 @@ $listener = Get-NetTCPConnection -LocalPort $funasrPort -State Listen -ErrorActi
 if (-not $own -and $listener) {
     Write-Host "端口 $funasrPort 已有 FunASR（课堂容器），复用，不另起容器。" -ForegroundColor Yellow
 } elseif (-not $own) {
+    $funasrImage = Get-ComposeServiceImage 'funasr'
     Write-Host "启动 FunASR（路线 A 镜像）..." -ForegroundColor Cyan
     docker compose up -d funasr
     if ($LASTEXITCODE -ne 0) {
-        Write-Host "错误：compose up funasr 失败，查看 docker compose logs funasr。" -ForegroundColor Red
+        # 镜像拉取失败时，退回到本地镜像包（如果 deploy 里带了），保证离线也能起
+        $tar = "deploy\voice\sentryx-funasr-0.1.13-routeA.tar"
+        if (Test-Path -LiteralPath $tar) {
+            Write-Host "拉取镜像失败，改用本地镜像包加载：$tar" -ForegroundColor Yellow
+            docker load -i $tar
+            if ($LASTEXITCODE -eq 0) {
+                docker compose up -d funasr
+            }
+        }
+    }
+    if ($LASTEXITCODE -ne 0 -and $funasrImage) {
+        # 再按 compose 里登记的地址直接拉一次，绕开 compose 的拉取包装
+        Write-Host "按 docker-compose.yml 登记的地址重试：docker pull $funasrImage" -ForegroundColor Yellow
+        docker pull $funasrImage
+        if ($LASTEXITCODE -eq 0) {
+            docker compose up -d funasr
+        }
+    }
+    if ($LASTEXITCODE -ne 0) {
+        Write-Host "错误：FunASR 镜像拉取失败，语音链路无法启动。" -ForegroundColor Red
+        if ($funasrImage) {
+            Write-Host "镜像下载地址（docker-compose.yml → services.funasr.image）：" -ForegroundColor Yellow
+            Write-Host "  $funasrImage" -ForegroundColor Yellow
+            Write-Host "请按该地址手动下载镜像包，执行 docker load -i <文件>，再重跑本脚本。" -ForegroundColor Yellow
+        } else {
+            Write-Host "未能解析 funasr.image，请打开 docker-compose.yml 查看镜像地址。" -ForegroundColor Yellow
+        }
         exit 1
     }
 }
@@ -127,11 +223,43 @@ if ($signalListener) {
 }
 Write-Host "自建信令 READY（$signalingPort）。" -ForegroundColor Green
 
+# ── 段③ 平板静态资源：dist 缺失或源码更新时自动重建 ──
+# 不重建会导致 companion 启动时挂载旧页面，出现「改了前端但页面没变」的假故障
+$padSrc = "frontend\pad"
+$padDist = "frontend\pad\dist"
+$needBuild = -not (Test-Path -LiteralPath $padDist)
+if (-not $needBuild) {
+    $newestSrc = Get-ChildItem -Recurse -File -LiteralPath $padSrc |
+        Where-Object { $_.FullName -notmatch '\\dist\\' } |
+        Sort-Object LastWriteTimeUtc -Descending |
+        Select-Object -First 1
+    if ($newestSrc -and $newestSrc.LastWriteTimeUtc -gt (Get-Item -LiteralPath $padDist).LastWriteTimeUtc) {
+        $needBuild = $true
+    }
+}
+if ($needBuild) {
+    Write-Host "构建平板静态资源（frontend/pad/dist）..." -ForegroundColor Cyan
+    if ($exe -eq 'uv') { & uv run python scripts/build_pad.py }
+    else { & $exe $prefix scripts\build_pad.py }
+    if ($LASTEXITCODE -ne 0) {
+        Write-Host "错误：build_pad.py 失败，/pad 将不可用。" -ForegroundColor Red
+        exit 1
+    }
+} else {
+    Write-Host "平板静态资源已是最新，跳过构建。" -ForegroundColor Yellow
+}
+
 Write-Host "执行数据库迁移（alembic upgrade head）..." -ForegroundColor Cyan
 & $exe $prefix alembic upgrade head
 if ($LASTEXITCODE -ne 0) {
     Write-Host "错误：迁移失败。确认 .env 的 DATABASE_URL 与容器端口一致。" -ForegroundColor Red
     exit 1
+}
+
+Write-Host "写入教学种子数据（幂等）..." -ForegroundColor Cyan
+& $exe $prefix scripts\seed_teaching.py
+if ($LASTEXITCODE -ne 0) {
+    Write-Host "警告：种子写入失败，平板登录会退化为演示模式（不影响启动）。" -ForegroundColor Yellow
 }
 
 if ($NoApp) {
