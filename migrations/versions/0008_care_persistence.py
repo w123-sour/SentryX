@@ -74,14 +74,6 @@ def upgrade() -> None:
         "WHEN 'sensitive_alert' THEN 'sensitive_event' "
         "ELSE type END"
     )
-    # NOT VALID：存量可能有未知旧 type（docstring 承诺"未知旧值仍可读"），
-    # 立即验证会让这类库的 0008 升级卡死；NOT VALID 跳过存量校验，只约束新写入/更新。
-    op.execute(
-        "ALTER TABLE work_orders ADD CONSTRAINT ck_work_orders_kind "
-        "CHECK (type IN "
-        "('missed_dose','sensitive_event','health_alert','help_request','identity_verify')) "
-        "NOT VALID"
-    )
     op.create_check_constraint("ck_work_orders_version", "work_orders", "version >= 1")
     # 只对非空来源唯一；NULL 是"来源未知"的历史行，不参与唯一判定
     op.create_index(
@@ -108,6 +100,17 @@ def upgrade() -> None:
         ) AS b
         WHERE wo.elder_id = b.elder_id AND wo.building_id IS NULL
         """
+    )
+    # ★ 顺序硬约束（成员三真库验证）：ck_work_orders_kind 必须最后建。
+    #   即便 NOT VALID 跳过存量校验，PostgreSQL 对后续 UPDATE 触及的行仍会检查约束；
+    #   若在本条楼栋回填之前建约束，"未知旧 type + 可唯一定位楼栋"的行会在 UPDATE 时
+    #   触发 23514 并整体回滚到 0007。放在回填之后则：回填 UPDATE 时约束尚不存在，
+    #   最后建 NOT VALID 约束放行存量野值、新写入仍受枚举校验。
+    op.execute(
+        "ALTER TABLE work_orders ADD CONSTRAINT ck_work_orders_kind "
+        "CHECK (type IN "
+        "('missed_dose','sensitive_event','health_alert','help_request','identity_verify')) "
+        "NOT VALID"
     )
 
     # ------------------------------------------------------------------
