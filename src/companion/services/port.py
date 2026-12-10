@@ -6,7 +6,7 @@ from uuid import uuid4
 from fastapi import Response
 
 from companion.config import Settings
-from companion.contracts.ports import AuthContext
+from companion.contracts.ports import AuthContext, Authorizer
 from companion.platform.http import ContractError
 from companion.platform.stream import issue_stream_token
 from companion.services.api import (
@@ -29,11 +29,13 @@ class ServicesPort:
         progress: ProgressRepo | None = None,
         settings: Settings | None = None,
         reports: ReportService | None = None,
+        authorizer: Authorizer | None = None,
     ) -> None:
         self._repo = repo
         self._progress = progress if progress is not None else ProgressRepo()
         self._settings = settings if settings is not None else Settings()
         self._reports = reports
+        self._authorizer = authorizer
 
     async def execute(
         self, operation: str, actor: AuthContext, arguments: dict[str, object]
@@ -52,19 +54,31 @@ class ServicesPort:
                 assert isinstance(media_id, str)
                 return self._repo.check_playable(media_id)
             case "get_daily_report":
-                return await self._get_daily_report(arguments)
+                return await self._get_daily_report(actor, arguments)
             case _:
                 raise ContractError(503, "DEPENDENCY_UNAVAILABLE", "该功能的服务尚未接入。")
 
-    async def _get_daily_report(self, arguments: dict[str, object]) -> object:
+    async def _get_daily_report(self, actor: AuthContext, arguments: dict[str, object]) -> object:
         filters = arguments["filters"]
         assert isinstance(filters, ReportFilters)
-        if filters.format == "audio":
-            # Day05 落地 audio 分支（Edge-TTS + 降级）；本日只交文字日报
-            raise ContractError(503, "DEPENDENCY_UNAVAILABLE", "日报语音合成尚未接入。")
+        # E20：绑定校验在业务层二次执行——家属只能读自己绑定长者的日报（json/audio 同拒）
+        if actor.role == "family" and actor.elder_id != filters.elder_id:
+            raise ContractError(403, "FORBIDDEN", "当前身份无权访问此日报。")
+        if self._authorizer is not None and not await self._authorizer.authorize(
+            actor, "get_daily_report", arguments
+        ):
+            raise ContractError(403, "FORBIDDEN", "当前身份无权访问此日报。")
         if self._reports is None:
             raise ContractError(503, "DEPENDENCY_UNAVAILABLE", "该功能的服务尚未接入。")
-        return await self._reports.get_report(filters.elder_id, filters.business_date)
+        report = await self._reports.get_report(
+            filters.elder_id, filters.business_date, actor.binding_version
+        )
+        if filters.format == "json":
+            return report
+        audio = self._reports.audio_bytes(filters.elder_id, filters.business_date)
+        if audio is None:
+            raise ContractError(404, "NOT_FOUND", "该日期暂无摘要音频。")
+        return Response(content=audio, media_type="audio/mpeg")
 
     def _get_playback(
         self, actor: AuthContext, arguments: dict[str, object]

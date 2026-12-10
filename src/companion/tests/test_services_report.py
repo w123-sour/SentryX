@@ -229,3 +229,219 @@ def test_http_samples_align_with_report_builder() -> None:
     # 403 / 无音频 两类与冻结的 HTTP_SAMPLES 逐字一致（任一侧漂移即红）
     for name in ("family_report_forbidden", "family_report_audio_missing"):
         assert samples[name]["response"] == HTTP_SAMPLES[name]["response"], name
+
+
+# ---------------------------------------------------------------------------
+# Day05 红测：家属绑定过滤 + 音频分支（G2，E20）
+# 口径已钉：audio_url = 本端点 + format=audio + 短寿命 token（同构 /stream 三钉）；
+# TTS 消费 TtsAdapter 接口；三态与 DB CHECK ck_simulated_notifications_receipt 同构。
+# ---------------------------------------------------------------------------
+
+from companion.contracts.ports import (  # noqa: E402
+    DeviceLoginIn,
+    LoginIn,
+    LoginOut,
+)
+from companion.infra.adapters.base import TtsAdapter  # noqa: E402
+from companion.platform.http import ContractError  # noqa: E402
+from companion.services.api import ReportFilters  # noqa: E402
+
+# 未绑定家属两种形态：generic（无 elder）与绑了别人（elder 不匹配），都必须 403
+GENERIC_FAMILY = AuthContext(
+    actor_id="family_demo_02",
+    role="family",
+    identity_mode="generic",
+)
+OTHER_FAMILY = AuthContext(
+    actor_id="family_demo_03",
+    role="family",
+    elder_id="elder_demo_b",
+    identity_mode="verified",
+)
+
+
+class FakeAuthorizer:
+    """Authorizer 直调合同 Fake：bound/unbound/revoked 三态驱动授权结果。"""
+
+    def __init__(self, state: str = "bound") -> None:
+        self.state = state
+        self.calls: list[tuple[str, str]] = []
+
+    async def authenticate(self, token: str) -> AuthContext | None:
+        return None
+
+    async def authorize(
+        self, actor: AuthContext, operation: str, arguments: dict[str, object]
+    ) -> bool:
+        self.calls.append((operation, actor.actor_id))
+        return self.state == "bound"
+
+    async def login(self, payload: LoginIn) -> LoginOut | None:
+        return None
+
+    async def login_device(self, payload: DeviceLoginIn) -> LoginOut | None:
+        return None
+
+
+class RecordingTts(TtsAdapter):
+    """记录型 TTS Fake（登记点 1）：捕获送入的文本，返回占位音频字节。"""
+
+    def __init__(self) -> None:
+        self.texts: list[str] = []
+
+    async def synthesize(self, text: str, *, voice_id: str) -> bytes:
+        self.texts.append(text)
+        return b"<tts-audio>"
+
+
+class RaisingTts(TtsAdapter):
+    """云端调用失败的 TTS Fake：触发降级纯文字分支。"""
+
+    async def synthesize(self, text: str, *, voice_id: str) -> bytes:
+        raise RuntimeError("TTS 云端调用失败")
+
+
+def make_report_port(
+    facts: dict[date, list[dict[str, str]]],
+    *,
+    tts: TtsAdapter,
+    authorizer: FakeAuthorizer,
+) -> ServicesPort:
+    """Day05 装配：日报服务带 TTS，Port 带授权器（绑定过滤在业务层二次执行）。"""
+    from companion.services.report import DailyReportRepo, ReportService
+    from companion.services.repos import MediaRepo
+
+    return ServicesPort(
+        repo=MediaRepo(),
+        reports=ReportService(repo=DailyReportRepo(), care=FakeCareGateway(facts), tts=tts),
+        authorizer=authorizer,
+    )
+
+
+async def test_family_can_read_bound_report() -> None:
+    """E20 正面：绑定家属（family + verified elder_id）读自己的日报 → 成功返回。"""
+    port = make_report_port(DAILY_FACTS, tts=RecordingTts(), authorizer=FakeAuthorizer("bound"))
+    report = await port.execute(
+        "get_daily_report",
+        FAMILY,
+        {"filters": ReportFilters(elder_id=ELDER_ID, business_date=DATE_WITH_FACTS)},
+    )
+    assert isinstance(report, DailyReport)
+    assert report.elder_id == ELDER_ID and report.status == "ready"
+
+
+async def test_unbound_family_403_json_and_audio() -> None:
+    """E20 反面：未绑定家属（generic 或绑了别人）json/audio 双通道都 403 FORBIDDEN。"""
+    port = make_report_port(DAILY_FACTS, tts=RecordingTts(), authorizer=FakeAuthorizer("bound"))
+    for actor in (GENERIC_FAMILY, OTHER_FAMILY):
+        for fmt in ("json", "audio"):
+            with pytest.raises(ContractError) as failure:
+                await port.execute(
+                    "get_daily_report",
+                    actor,
+                    {
+                        "filters": ReportFilters(
+                            elder_id=ELDER_ID, business_date=DATE_WITH_FACTS, format=fmt
+                        )
+                    },
+                )
+            assert failure.value.status_code == 403
+            assert failure.value.code == "FORBIDDEN"
+
+
+async def test_revoked_binding_denied() -> None:
+    """绑定撤销（FakeAuthorizer 返回撤销态）→ 403（Day02 裁决排期守护测试）。"""
+    port = make_report_port(DAILY_FACTS, tts=RecordingTts(), authorizer=FakeAuthorizer("revoked"))
+    with pytest.raises(ContractError) as failure:
+        await port.execute(
+            "get_daily_report",
+            FAMILY,
+            {"filters": ReportFilters(elder_id=ELDER_ID, business_date=DATE_WITH_FACTS)},
+        )
+    assert failure.value.status_code == 403 and failure.value.code == "FORBIDDEN"
+
+
+async def test_audio_missing_404() -> None:
+    """已授权但该日期无音频 → format=audio 404 NOT_FOUND；json 里 audio_url 为 null。"""
+    port = make_report_port(DAILY_FACTS, tts=RecordingTts(), authorizer=FakeAuthorizer("bound"))
+    report = await port.execute(
+        "get_daily_report",
+        FAMILY,
+        {"filters": ReportFilters(elder_id=ELDER_ID, business_date=DATE_EMPTY)},
+    )
+    assert isinstance(report, DailyReport) and report.audio_url is None
+    with pytest.raises(ContractError) as failure:
+        await port.execute(
+            "get_daily_report",
+            FAMILY,
+            {"filters": ReportFilters(elder_id=ELDER_ID, business_date=DATE_EMPTY, format="audio")},
+        )
+    assert failure.value.status_code == 404 and failure.value.code == "NOT_FOUND"
+
+
+async def test_audio_fail_keeps_text_ready() -> None:
+    """TTS Fake 抛错 → 文字仍 ready、summary 在、audio_url null（降级纯文字，不虚假完成）。"""
+    port = make_report_port(DAILY_FACTS, tts=RaisingTts(), authorizer=FakeAuthorizer("bound"))
+    report = await port.execute(
+        "get_daily_report",
+        FAMILY,
+        {"filters": ReportFilters(elder_id=ELDER_ID, business_date=DATE_WITH_FACTS)},
+    )
+    assert isinstance(report, DailyReport)
+    assert report.status == "ready" and report.summary and report.audio_url is None
+    with pytest.raises(ContractError) as failure:
+        await port.execute(
+            "get_daily_report",
+            FAMILY,
+            {
+                "filters": ReportFilters(
+                    elder_id=ELDER_ID, business_date=DATE_WITH_FACTS, format="audio"
+                )
+            },
+        )
+    assert failure.value.status_code == 404 and failure.value.code == "NOT_FOUND"
+
+
+async def test_tts_receives_only_desensitized_summary() -> None:
+    """登记点 1：送入 TTS 的文本 == 日报 summary 且黑名单不中；audio_url 指向本端点 audio 模式。"""
+    from fastapi import Response
+
+    sensitive_facts = {
+        DATE_WITH_FACTS: [
+            {
+                "source_id": "med_plan_demo_01",
+                "kind": "medication",
+                "occurred_at": "2026-12-07T00:01:00Z",
+                "summary_fragment": "长者自述已服。",
+                "drug_name": "氨氯地平",
+                "dose": "5mg",
+                "bp": "165/95",
+            }
+        ]
+    }
+    tts = RecordingTts()
+    port = make_report_port(sensitive_facts, tts=tts, authorizer=FakeAuthorizer("bound"))
+    report = await port.execute(
+        "get_daily_report",
+        FAMILY,
+        {"filters": ReportFilters(elder_id=ELDER_ID, business_date=DATE_WITH_FACTS)},
+    )
+    assert isinstance(report, DailyReport) and report.audio_url is not None
+    # 送入 TTS 的只能是已生成的脱敏摘要，一字不多一字不少
+    assert tts.texts == [report.summary]
+    for leak in ("氨氯地平", "5mg", "165/95", "med_plan_demo_01", "2026-12-07T"):
+        assert leak not in tts.texts[0], f"送入 TTS 的文本泄露敏感字段：{leak}"
+    # 口径1 形态冻结：本端点 + format=audio + 短寿命 token
+    assert report.audio_url.startswith("/api/v1/family/reports/daily")
+    assert "format=audio" in report.audio_url and "token=" in report.audio_url
+    # 音频取用走同一端点 audio 模式，拿到真实字节
+    audio = await port.execute(
+        "get_daily_report",
+        FAMILY,
+        {
+            "filters": ReportFilters(
+                elder_id=ELDER_ID, business_date=DATE_WITH_FACTS, format="audio"
+            )
+        },
+    )
+    assert isinstance(audio, Response) and audio.body == b"<tts-audio>"
