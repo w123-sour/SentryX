@@ -19,10 +19,12 @@
 Cookie 说明：device_session 带 Secure 属性，Chrome/Edge 视 localhost 为可信源，
 http://127.0.0.1:8010 下可正常种下；局域网 IP 访问时 WS 可能受限，建议本机预览。
 """
+
 from __future__ import annotations
 
 import argparse
 import asyncio
+import contextlib
 import mimetypes
 import ssl
 from pathlib import Path
@@ -32,7 +34,18 @@ ROOT = Path(__file__).resolve().parents[1] / "frontend"
 WEB = ROOT / "web"
 PAD = ROOT / "pad"
 
-BACKEND_PREFIXES = ("/api/", "/rtc/", "/ws/", "/stream/", "/health/", "/healthz", "/metrics", "/docs", "/openapi.json", "/redoc")
+BACKEND_PREFIXES = (
+    "/api/",
+    "/rtc/",
+    "/ws/",
+    "/stream/",
+    "/health/",
+    "/healthz",
+    "/metrics",
+    "/docs",
+    "/openapi.json",
+    "/redoc",
+)
 
 mimetypes.add_type("text/javascript", ".js")
 mimetypes.add_type("application/octet-stream", ".vrm")
@@ -57,7 +70,7 @@ def serve_static(path: str) -> bytes:
     if clean in ("/pad", "/pad/"):
         file = PAD / "index.html"
     elif clean.startswith("/pad/"):
-        file = (PAD / clean[len("/pad/"):]).resolve()
+        file = (PAD / clean[len("/pad/") :]).resolve()
         if not str(file).startswith(str(PAD.resolve())):
             return http_response(403, b"forbidden", "text/plain")
         if not file.is_file():
@@ -88,14 +101,18 @@ async def pipe(reader: asyncio.StreamReader, writer: asyncio.StreamWriter) -> No
     except (ConnectionError, OSError):
         pass
     finally:
-        try:
+        with contextlib.suppress(ConnectionError, OSError):
             writer.close()
-        except (ConnectionError, OSError):
-            pass
 
 
-async def proxy_head(head: bytes, backend_host: str, backend_port: int, use_tls: bool,
-                     client_reader: asyncio.StreamReader, client_writer: asyncio.StreamWriter) -> None:
+async def proxy_head(
+    head: bytes,
+    backend_host: str,
+    backend_port: int,
+    use_tls: bool,
+    client_reader: asyncio.StreamReader,
+    client_writer: asyncio.StreamWriter,
+) -> None:
     """改写 Origin/Host 后转发请求头，随后双向盲管道（兼容 WebSocket Upgrade 与请求体）。"""
     backend_origin = f"{'https' if use_tls else 'http'}://{backend_host}:{backend_port}"
     lines = head.split(b"\r\n")
@@ -115,9 +132,15 @@ async def proxy_head(head: bytes, backend_host: str, backend_port: int, use_tls:
         ssl_ctx.check_hostname = False
         ssl_ctx.verify_mode = ssl.CERT_NONE
     try:
-        up_reader, up_writer = await asyncio.open_connection(backend_host, backend_port, ssl=ssl_ctx)
+        up_reader, up_writer = await asyncio.open_connection(
+            backend_host, backend_port, ssl=ssl_ctx
+        )
     except OSError:
-        client_writer.write(http_response(500, "后端不可达：请确认 uvicorn 已启动".encode(), "text/plain; charset=utf-8"))
+        client_writer.write(
+            http_response(
+                500, "后端不可达：请确认 uvicorn 已启动".encode(), "text/plain; charset=utf-8"
+            )
+        )
         await client_writer.drain()
         client_writer.close()
         return
@@ -129,11 +152,16 @@ async def proxy_head(head: bytes, backend_host: str, backend_port: int, use_tls:
     )
 
 
-async def handle(client_reader: asyncio.StreamReader, client_writer: asyncio.StreamWriter,
-                 backend_host: str, backend_port: int, use_tls: bool) -> None:
+async def handle(
+    client_reader: asyncio.StreamReader,
+    client_writer: asyncio.StreamWriter,
+    backend_host: str,
+    backend_port: int,
+    use_tls: bool,
+) -> None:
     try:
         head = await asyncio.wait_for(client_reader.readuntil(b"\r\n\r\n"), timeout=30)
-    except (asyncio.TimeoutError, asyncio.IncompleteReadError, ConnectionError):
+    except (TimeoutError, asyncio.IncompleteReadError, ConnectionError):
         client_writer.close()
         return
     try:
@@ -152,10 +180,8 @@ async def handle(client_reader: asyncio.StreamReader, client_writer: asyncio.Str
     except (ConnectionError, OSError):
         pass
     finally:
-        try:
+        with contextlib.suppress(ConnectionError, OSError):
             client_writer.close()
-        except (ConnectionError, OSError):
-            pass
 
 
 async def main() -> None:
@@ -169,18 +195,19 @@ async def main() -> None:
     bport = int(bport or (443 if args.tls else 8000))
 
     server = await asyncio.start_server(
-        lambda r, w: handle(r, w, bhost, bport, args.tls), args.host, args.port,
+        lambda r, w: handle(r, w, bhost, bport, args.tls),
+        args.host,
+        args.port,
     )
     print(f"新版前端预览：http://{args.host}:{args.port}/        （四端后台）")
     print(f"长者平板端：  http://{args.host}:{args.port}/pad/?device=pad_demo_01")
     print(f"联调面板：    http://{args.host}:{args.port}/pad/?device=pad_demo_02&debug=1")
-    print(f"接口转发到：  {'https' if args.tls else 'http'}://{bhost}:{bport}（原 frontend/ 不受影响）")
+    scheme = "https" if args.tls else "http"
+    print(f"接口转发到：  {scheme}://{bhost}:{bport}（原 frontend/ 不受影响）")
     async with server:
         await server.serve_forever()
 
 
 if __name__ == "__main__":
-    try:
+    with contextlib.suppress(KeyboardInterrupt):
         asyncio.run(main())
-    except KeyboardInterrupt:
-        pass

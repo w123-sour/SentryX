@@ -110,7 +110,7 @@ def test_empty_day_fixture_rejects_fake_content() -> None:
 
 from pathlib import Path  # noqa: E402
 
-from companion.contracts.ports import AuthContext  # noqa: E402
+from companion.contracts.ports import AuthContext, PersonaRef  # noqa: E402
 from companion.services.port import ServicesPort  # noqa: E402
 
 FIXTURES = Path(__file__).resolve().parents[3] / "contracts" / "fixtures"
@@ -266,6 +266,9 @@ class FakeAuthorizer:
     def __init__(self, state: str = "bound") -> None:
         self.state = state
         self.calls: list[tuple[str, str]] = []
+
+    async def persona_for(self, actor: AuthContext) -> PersonaRef | None:
+        return None
 
     async def authenticate(self, token: str) -> AuthContext | None:
         return None

@@ -12,7 +12,7 @@ from httpx import ASGITransport, AsyncClient
 
 from companion.care.api import Change, ChangeIn, ChangeReview
 from companion.contracts.models import Role
-from companion.contracts.ports import AuthContext, DeviceLoginIn, LoginIn, LoginOut
+from companion.contracts.ports import AuthContext, DeviceLoginIn, LoginIn, LoginOut, PersonaRef
 from companion.main import create_app
 
 PLAN_CHANGES = "/api/v1/medication-plan-changes"
@@ -50,6 +50,9 @@ class FakeApprovalAuthorizer:
 
     def __init__(self, authorized_request: ChangeIn) -> None:
         self.authorized_request = authorized_request
+
+    async def persona_for(self, actor: AuthContext) -> PersonaRef | None:
+        return None
 
     async def authenticate(self, token: str) -> AuthContext | None:
         role = self.roles.get(token)

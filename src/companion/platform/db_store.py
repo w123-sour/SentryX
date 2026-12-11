@@ -434,9 +434,7 @@ class SqlPlatformRepository:
     async def persona_of_elder(self, elder_id: str) -> dict[str, Any] | None:
         async with self._tx() as session:
             persona_id = (
-                await session.execute(
-                    select(Elder.persona_id).where(Elder.elder_id == elder_id)
-                )
+                await session.execute(select(Elder.persona_id).where(Elder.elder_id == elder_id))
             ).scalar_one_or_none()
             if not persona_id:
                 return None

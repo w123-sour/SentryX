@@ -10,13 +10,16 @@ from starlette.websockets import WebSocketDisconnect
 
 from companion.care.api import ConfirmIn, HealthIn, PlanIn
 from companion.contracts.events import CallRequested
-from companion.contracts.ports import AuthContext, DeviceLoginIn, LoginIn, LoginOut
+from companion.contracts.ports import AuthContext, DeviceLoginIn, LoginIn, LoginOut, PersonaRef
 from companion.dialogue.api import DialogueIn
 from companion.main import create_app
 from companion.voice.api import Candidate
 
 
 class FakeAuth:
+    async def persona_for(self, actor: AuthContext) -> PersonaRef | None:
+        return None
+
     async def authenticate(self, token: str) -> AuthContext | None:
         if token == "device-fixture":
             return AuthContext(

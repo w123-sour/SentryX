@@ -8,7 +8,7 @@ import pytest
 from fastapi import FastAPI
 from httpx import ASGITransport, AsyncClient, Response
 
-from companion.contracts.ports import AuthContext, DeviceLoginIn, LoginIn, LoginOut
+from companion.contracts.ports import AuthContext, DeviceLoginIn, LoginIn, LoginOut, PersonaRef
 from companion.dialogue.port import DialoguePort
 from companion.dialogue.rules import RuleEngine
 from companion.dialogue.s1 import S1Decision, SystemOneUnavailable
@@ -53,6 +53,9 @@ GENERIC = AuthContext(
 
 
 class FakeAuth:
+    async def persona_for(self, actor: AuthContext) -> PersonaRef | None:
+        return None
+
     async def authenticate(self, token: str) -> AuthContext | None:
         if token == "verified":
             return VERIFIED

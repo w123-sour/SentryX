@@ -62,6 +62,8 @@ class Authorizer(Protocol):
 
     async def login_device(self, payload: DeviceLoginIn) -> LoginOut | None: ...
 
+    async def persona_for(self, actor: AuthContext) -> PersonaRef | None: ...
+
 
 class DomainPort(Protocol):
     async def execute(
