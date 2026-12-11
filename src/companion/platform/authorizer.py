@@ -37,6 +37,31 @@ def _mask(value: str) -> str:
     return value[:6] + "…" if len(value) > 6 else value
 
 
+def _care_elder_id(operation: str, arguments: dict[str, object], actor: AuthContext) -> object:
+    """★ 从 care 操作的入参里取出被操作的 elder_id，交给 _can_read_elder 判定。
+
+    来源按 operation 分三种：
+    - path 参数（list_plans/create_plan/update_plan/confirm_reminder/list_health_records）；
+    - filters（list_plan_changes 的 ChangeList.elder_id，可空 → 退回角色判定）；
+    - body（request_plan_change 的 ChangeIn.elder_id；record_health 的 body 无 elder_id，
+      用 actor.elder_id —— 设备侧服务端注入，不采信客户端）。
+    取不到一律返回 None 让上层退回角色判定，不在这里放行。
+    """
+    direct = arguments.get("elder_id")
+    if isinstance(direct, str):
+        return direct
+    if operation == "list_plan_changes":
+        filters = arguments.get("filters")
+        return getattr(filters, "elder_id", None)
+    if operation == "request_plan_change":
+        body = arguments.get("body")
+        return getattr(body, "elder_id", None)
+    if operation == "record_health":
+        # ★ HealthIn 只有 thread_id，没有 elder_id；device 的 elder_id 是服务端注入的
+        return actor.elder_id
+    return None
+
+
 # ★ 除 get_elder / metrics 外，platform 域的 16 个 operation 全是运营配置类
 _OPERATOR_OPS = frozenset(
     {
@@ -59,9 +84,10 @@ _OPERATOR_OPS = frozenset(
     }
 )
 
-# ★ Day01/02 care 域：工单 / 用药 / 健康 —— 角色在 expose() 已做白名单，
-#   这里放行让资源级判定不额外拦截；真正的 elder_id 级隔离在 _can_read_elder 完成。
-_CARE_OPS = frozenset(
+# ★ care 域分两组：能取到 elder_id 的操作走资源级判定，复用 _can_read_elder；
+#   工单类 authorizer 只做角色白名单——它只持有 PlatformRepository，拿不到工单资源，
+#   行级楼栋过滤在 care/WorkOrderClaimPort(authorize_building) 与成员3的 SQL 仓储完成。
+_CARE_ELDER_OPS = frozenset(
     {
         "list_plans",
         "create_plan",
@@ -73,6 +99,10 @@ _CARE_OPS = frozenset(
         "record_health",
         "list_health_records",
         "review_health",
+    }
+)
+_CARE_ORDER_OPS = frozenset(
+    {
         "list_work_orders",
         "create_work_order",
         "get_work_order",
@@ -80,6 +110,9 @@ _CARE_OPS = frozenset(
         "close_work_order",
     }
 )
+# ★ 这几个 op 本身不带 elder_id（只有业务 id 或可空 filter），定位不到 elder 时
+#   退回角色白名单（"查全部"是合法用法）；其余 care 资源 op 定位不到必须 fail-closed。
+_CARE_ELDER_OPTIONAL_OPS = frozenset({"list_plan_changes", "review_plan_change", "review_health"})
 _DIALOGUE_OPS = frozenset({"create_dialogue"})
 _VOICE_OPS = frozenset({"rtc_offer", "rtc_ice", "rtc_close", "upload_audio"})
 # 声纹注册/撤销：设备只动本人（verified），护工按楼栋关系判定，医生/家属一律不行
@@ -215,8 +248,21 @@ class PlatformAuthorizer:
             return actor.role == "operator"
         if operation == "get_elder":
             return await self._can_read_elder(actor, arguments.get("elder_id"))
-        if operation in _CARE_OPS:
-            # ✅ care 域：角色白名单在 expose() 已校验，这里放行让资源级不额外拦截
+        if operation in _CARE_ELDER_OPS:
+            # ★ care 资源级隔离：能定位到 elder 的操作一律查服务端当前关系，
+            #   不再只凭角色放行（护工跨楼栋读健康记录、医生读任意长者都要 403）。
+            elder_id = _care_elder_id(operation, arguments, actor)
+            if elder_id is not None:
+                return await self._can_read_elder(actor, elder_id)
+            if operation in _CARE_ELDER_OPTIONAL_OPS:
+                # 查全部 / 只有业务 id 的 op：退回角色白名单，
+                # 由 care 仓储在查询侧按授权范围收窄，避免误伤合法用法。
+                return actor.role in ("staff", "doctor", "device")
+            # ★ 写操作（record_health/request_plan_change 等）定位不到 elder 一律拒绝，
+            #   generic 设备无 actor.elder_id 时不能靠角色白名单蒙混过关。
+            return False
+        if operation in _CARE_ORDER_OPS:
+            # ★ 工单类：authorizer 拿不到工单对象，行级楼栋过滤在 care 领域层完成
             return actor.role in ("staff", "doctor", "device")
         if operation in _DIALOGUE_OPS:
             return actor.role in ("device", "staff")

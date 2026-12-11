@@ -20,7 +20,7 @@ Windows 启动基线：进入 `D:\Sentry颐养`，`uv sync --extra dev --locked`
 
 ## 本域代码现状及开工顺序
 
-**已有和缺口。** `services/api.py` 已注册五个媒体操作和日报读取。`DailyReport` 空态不可包含摘要、音频或版本，`ready` 必须有摘要和版本；`format=json` 为缺省，`audio` 返回二进制。`PlaybackGrant` 当前含 `playback_session_id`；`MediaProgress.sequence` 为非负严格整数、进度非负有限，**媒体时长约束、旧序号处理和现时授权仍待端口实现**。媒体 PATCH 允许清空 `genre/era`，其它值不能显式清空。历史 `MockMediaAdapter` 和 `MockNotificationAdapter` 不证明实际有可播内容或真实发送成功。
+**已有和缺口。** `services/api.py` 已注册六个媒体操作、日报读取与偏好读写两条（Day06 增，合同已签收）。`DailyReport` 空态不可包含摘要、音频或版本，`ready` 必须有摘要和版本；`format=json` 为缺省，`audio` 返回二进制（Bearer API 通道）。`PlaybackGrant` 当前含 `playback_session_id`；`MediaProgress.sequence` 为非负严格整数、进度非负有限，**媒体时长约束、旧序号处理和现时授权仍待端口实现**。媒体 PATCH 允许清空 `genre/era`，其它值不能显式清空。历史 `MockMediaAdapter` 和 `MockNotificationAdapter` 不证明实际有可播内容或真实发送成功。
 
 **按顺序实现。** ① 在 `services/` 接 `DomainPort.execute`，按公开 `operation_id` 分发；已发布且合法素材才能返回，资源引用不以任意 URL 返回客户端。② `format=audio` 与 JSON 同路由，返回二进制前再校验当前设备/家属绑定和资源状态；已解绑旧地址明确拒绝，通用模式不保存个人进度。③ 记忆只允许同人低敏偏好更正，保留来源和替代记录；日报生成消费成员 3 `DailyFact[]`，与日历日和长者关联，不读取对端 ORM。④ 模拟微信的事件键保存到实际本域仓储，同报告版本只记一次确实成功的模拟回执；成员 2 编排、本人维护回执。
 
@@ -28,7 +28,7 @@ Windows 启动基线：进入 `D:\Sentry颐养`，`uv sync --extra dev --locked`
 
 ## 代码生成的 HTTP 与模型清单
 
-以下 6 个 HTTP 操作来自本地 `contracts/openapi.json`。模型表呈现 JSON Schema；跨字段校验另见本域说明。
+以下 8 个 HTTP 操作来自本地 `contracts/openapi.json`。模型表呈现 JSON Schema；跨字段校验另见本域说明。
 
 | 方法和路径 | `operation_id` | 请求体；路径/查询/Header | 成功响应 |
 | --- | --- | --- | --- |
@@ -38,6 +38,8 @@ Windows 启动基线：进入 `D:\Sentry颐养`，`uv sync --extra dev --locked`
 | `PATCH /api/v1/media/{media_id}` | `update_media` | MediaPatch；path media_id: string | Response_Media_ |
 | `GET /api/v1/media/{media_id}/playback` | `get_playback` | —；path media_id: string, query format?: json / audio | Response_PlaybackGrant_ |
 | `PUT /api/v1/media/{media_id}/progress` | `update_media_progress` | MediaProgress；path media_id: string | Response_MediaProgress_ |
+| `GET /api/v1/elders/{elder_id}/preferences` | `get_preferences` | —；path elder_id: string, query limit?: integer, query offset?: integer | Response_Page_Preference__ |
+| `POST /api/v1/elders/{elder_id}/preferences` | `remember_preference` | PreferenceWrite；path elder_id: string | Response_Preference_ |
 
 | Pydantic 模型 | 当前字段（`?` 表示可省略，`null` 表示允许显式空值） |
 | --- | --- |
@@ -53,6 +55,10 @@ Windows 启动基线：进入 `D:\Sentry颐养`，`uv sync --extra dev --locked`
 | `Response_Media_` | `data` Media；`error?` null；`trace_id` string（有格式校验） |
 | `Response_Page_Media__` | `data` Page_Media_；`error?` null；`trace_id` string（有格式校验） |
 | `Response_PlaybackGrant_` | `data` PlaybackGrant；`error?` null；`trace_id` string（有格式校验） |
+| `Preference` | `elder_id` string（有格式校验）；`key` string（有格式校验）；`value` string（最短 1）；`status` active / superseded；`source_event_id` string（有格式校验）。五键封闭，内部键（preference_id/superseded_by）不外露 |
+| `PreferenceWrite` | `key` string（有格式校验）；`source_event_id` string（有格式校验）；`value` string（最短 1）。不接受客户端传 elder_id |
+| `Response_Preference_` | `data` Preference；`error?` null；`trace_id` string（有格式校验） |
+| `Response_Page_Preference__` | `data` Page_Preference_（items/limit/offset/total）；`error?` null；`trace_id` string（有格式校验） |
 
 ## 本域业务规则与跨域合同
 
@@ -67,7 +73,7 @@ Windows 启动基线：进入 `D:\Sentry颐养`，`uv sync --extra dev --locked`
 | `PlaybackGrant` | `{media_id,playback_url,expires_at,content_type}`；URL 指向本站同一受保护播放路由的二进制模式，仍须带有可访问的会话凭证。媒体停用或授权撤销后不能访问旧 URL |
 | `MediaProgress` | `{playback_session_id:Id,position_seconds:number,sequence:int}`，进度 0 至该媒体时长；按 `(playback_session_id,media_id)` 保持最新序号，同序号同载荷返回原结果，逆序忽略并返回已存进度，同序号不同载荷 409 |
 | `DailyReport` | `elder_id:Id`、`business_date:Date`、`status:ready 或 empty`、可空 `summary,updated_at,audio_url,report_version`（`report_version` 为 Version）。空日不伪造日报：`status=empty`、摘要、音频和版本为空；摘要已生成但音频失败时文本仍 `ready` |
-| `SimulatedNotification` | `notification_id,elder_id:Id`、`business_date:Date`、`report_version:Version`、`status:pending 或 simulated_sent 或 failed`、可空 `receipt,error_code`。同一报告版本与渠道去重，未得模拟回执不能标 `simulated_sent` |
+| `SimulatedNotification` | `notification_id,elder_id:Id`、`business_date:Date`、`report_version:Version`、`status:queued 或 simulated_sent 或 failed`（3.4 原文 pending 一律以 queued 为准，2026-12-08 迁移回签）、可空 `receipt_ref,error_code`。同一报告版本与渠道去重，未得模拟回执不能标 `simulated_sent` |
 
 | 方法、路径 | 输入 → 输出 | 权限与状态约束 |
 | --- | --- | --- |
@@ -75,7 +81,7 @@ Windows 启动基线：进入 `D:\Sentry颐养`，`uv sync --extra dev --locked`
 | `GET /media/{media_id}/playback` | `format?:json 或 audio`，缺省 `json` → `PlaybackGrant`；`audio` → 受控媒体二进制 | 两种模式均重查权限和授权状态。只允许已发布素材；二进制按实际 `content_type` 输出，禁止外部任意跳转与公共缓存 |
 | `PUT /media/{media_id}/progress` | `MediaProgress` 输入 → 已接受序号和位置 | 只为已确认且与当前本人一致的会话保存。通用模式可播但不保存个人进度。进度不得沿旧会话写到新人 |
 | `POST /media`、`PATCH /media/{media_id}` | `media_type,title,genre?,era?,duration_seconds,license_ref,asset_ref,status?`；PATCH 送 `expected_version` → `Media` | 运营维护。授权来源、内容引用和发布状态先校验，未知素材不能发布；重试和并发不能覆盖新版本 |
-| `GET /family/reports/daily` | `elder_id:Id,business_date:Date,format?:json 或 audio` → `DailyReport` 或音频二进制 | 只允许实时绑定家属；解绑后 JSON 和音频都 403。没有可用摘要返回空态；已授权但不存在该音频的 `audio` 请求 404。`audio_url` 指向同一受保护端点的音频模式 |
+| `GET /family/reports/daily` | `elder_id:Id,business_date:Date,format?:json 或 audio` → `DailyReport` 或音频二进制 | 只允许实时绑定家属；解绑后 JSON 和音频都 403。没有可用摘要返回空态；已授权但不存在该音频的 `audio` 请求 404。`audio_url` 指向 platform 公开验签端点 `/report-audio/{elder_id}?business_date=..&token={短寿命JWT}`（**F6 裁决 A，2026-12-11**；`format=audio` 保留为 Bearer API 二进制通道，验签端点经 `audio_bytes(elder_id, business_date)` 直调合同取字节） |
 
 上表业务路径均加 `/api/v1`。`format=audio` 是为补齐受控播放选定的建议合同，与现有方法路径兼容。播放授权对象中的 `playback_session_id:Id` 必须随 `PlaybackGrant` 一并返回，绑定有效设备/会话；通用会话同样受素材发布及会话检查。
 

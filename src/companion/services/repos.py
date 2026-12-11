@@ -1,9 +1,15 @@
-"""Day02 G1 内存仓储：只存本域数据，不触碰其他域的表。"""
+"""Day02 G1 内存仓储 + Day06 绿3 正式仓储：只存本域数据，不触碰其他域的表。"""
 
 from collections.abc import Iterable, Mapping
 from dataclasses import dataclass
+from typing import Protocol
+from uuid import uuid4
+
+from sqlalchemy import select, update
+from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from companion.contracts.models import Page
+from companion.domain.models import Preference as PreferenceRow
 from companion.services.api import Media, MediaCreate, MediaList, MediaPatch
 
 
@@ -151,6 +157,18 @@ class PreferenceRecord:
         }
 
 
+class PreferenceStore(Protocol):
+    """偏好仓储直调合同：内存与 DB 正式实现共用同一异步接口（Day06 绿3）。"""
+
+    async def remember(
+        self, elder_id: str, key: str, value: str, source_event_id: str
+    ) -> dict[str, object]: ...
+
+    async def list_active(self, elder_id: str) -> list[dict[str, object]]: ...
+
+    async def records(self) -> list[PreferenceRecord]: ...
+
+
 class PreferenceRepo:
     """低敏偏好内存仓储：同 elder+key 唯一 active，同源重试幂等不重复插入。"""
 
@@ -158,7 +176,7 @@ class PreferenceRepo:
         self._records: list[PreferenceRecord] = []
         self._next_id = 1
 
-    def remember(
+    async def remember(
         self, elder_id: str, key: str, value: str, source_event_id: str
     ) -> dict[str, object]:
         for record in self._records:
@@ -181,13 +199,108 @@ class PreferenceRepo:
         )
         return self._records[-1].public()
 
-    def list_active(self, elder_id: str) -> list[dict[str, object]]:
+    async def list_active(self, elder_id: str) -> list[dict[str, object]]:
         return [
             record.public()
             for record in self._records
             if record.elder_id == elder_id and record.status == "active"
         ]
 
-    def records(self) -> list[PreferenceRecord]:
+    async def records(self) -> list[PreferenceRecord]:
         """对内审计面：保留来源与替代关系（superseded 链）供守护测试核对。"""
         return list(self._records)
+
+
+def _preference_public(row: PreferenceRow) -> dict[str, object]:
+    return {
+        "elder_id": row.elder_id,
+        "key": row.key,
+        "value": row.value,
+        "status": row.status,
+        "source_event_id": row.source_event_id,
+    }
+
+
+class SqlPreferenceRepo:
+    """正式仓储（Day06 绿3）：照 SqlPlatformRepository(factory) 模式接入 preferences 表。
+
+    ORM 单一事实源（domain.models.Preference / 0006 迁移，不自建表不动别人的表）。
+    写入顺序"先改旧 → 插新"：`uq_preferences_active` 部分索引无延迟语义，
+    旧项 UPDATE 必须先执行让位；`superseded_by` 延迟外键放行前向引用、提交时校验
+    （2026-12-08 迁移回签红线）。
+    """
+
+    def __init__(self, factory: async_sessionmaker[AsyncSession]) -> None:
+        self._factory = factory
+
+    async def remember(
+        self, elder_id: str, key: str, value: str, source_event_id: str
+    ) -> dict[str, object]:
+        async with self._factory() as session:
+            async with session.begin():
+                existing = await session.scalar(
+                    select(PreferenceRow).where(
+                        PreferenceRow.elder_id == elder_id,
+                        PreferenceRow.source_event_id == source_event_id,
+                    )
+                )
+                if existing is not None:
+                    return _preference_public(existing)
+                new_id = f"pref_{uuid4().hex}"
+                await session.execute(
+                    update(PreferenceRow)
+                    .where(
+                        PreferenceRow.elder_id == elder_id,
+                        PreferenceRow.key == key,
+                        PreferenceRow.status == "active",
+                    )
+                    .values(status="superseded", superseded_by=new_id)
+                )
+                row = PreferenceRow(
+                    preference_id=new_id,
+                    elder_id=elder_id,
+                    key=key,
+                    value=value,
+                    status="active",
+                    source_event_id=source_event_id,
+                )
+                session.add(row)
+                result = _preference_public(row)
+            return result
+
+    async def list_active(self, elder_id: str) -> list[dict[str, object]]:
+        async with self._factory() as session:
+            rows = (
+                await session.scalars(
+                    select(PreferenceRow)
+                    .where(
+                        PreferenceRow.elder_id == elder_id,
+                        PreferenceRow.status == "active",
+                    )
+                    .order_by(PreferenceRow.created_at, PreferenceRow.preference_id)
+                )
+            ).all()
+            return [_preference_public(row) for row in rows]
+
+    async def records(self) -> list[PreferenceRecord]:
+        """对内审计面：保留来源与替代关系（superseded 链）供守护测试核对。"""
+        async with self._factory() as session:
+            rows = (
+                await session.scalars(
+                    select(PreferenceRow).order_by(
+                        PreferenceRow.created_at, PreferenceRow.preference_id
+                    )
+                )
+            ).all()
+            return [
+                PreferenceRecord(
+                    preference_id=row.preference_id,
+                    elder_id=row.elder_id,
+                    key=row.key,
+                    value=row.value,
+                    source_event_id=row.source_event_id or "",
+                    status=row.status,
+                    superseded_by=row.superseded_by,
+                )
+                for row in rows
+            ]

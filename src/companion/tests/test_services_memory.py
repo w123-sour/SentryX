@@ -91,8 +91,9 @@ async def test_correction_supersedes_old_value() -> None:
     recalled = await gateway.get_preferences(VERIFIED)
     assert recalled == [second]  # 对外只有新值是 active
     # 对内保留来源与替代链：旧项 superseded 且指向新项，来源都还在
-    old = next(r for r in repo.records() if r.source_event_id == "evt_demo_01")
-    new = next(r for r in repo.records() if r.source_event_id == "evt_demo_02")
+    records = await repo.records()
+    old = next(r for r in records if r.source_event_id == "evt_demo_01")
+    new = next(r for r in records if r.source_event_id == "evt_demo_02")
     assert old.status == "superseded" and old.superseded_by == new.preference_id
     assert old.source_event_id == "evt_demo_01" and new.source_event_id == "evt_demo_02"
 
@@ -109,7 +110,7 @@ async def test_one_active_per_key() -> None:
     recalled = await gateway.get_preferences(VERIFIED)
     assert len(recalled) == 1
     assert recalled[0]["value"] == "黄梅戏" and recalled[0]["status"] == "active"
-    active = [r for r in repo.records() if r.key == "favorite_genre" and r.status == "active"]
+    active = [r for r in await repo.records() if r.key == "favorite_genre" and r.status == "active"]
     assert len(active) == 1
 
 
@@ -139,7 +140,7 @@ async def test_same_source_retry_no_duplicate() -> None:
     assert retry == first
     recalled = await gateway.get_preferences(VERIFIED)
     assert recalled == [first]  # 仍然只有一条
-    assert len(repo.records()) == 1
+    assert len(await repo.records()) == 1
 
 
 # ---------------------------------------------------------------------------
