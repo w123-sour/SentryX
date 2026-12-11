@@ -23,6 +23,7 @@ from companion.domain.models import (
 )
 from companion.platform.authorizer import PlatformAuthorizer
 from companion.platform.db_store import SqlPlatformRepository
+from companion.platform.http import ContractError
 
 
 async def test_production_orders_are_scoped_before_pagination_and_after_revocation(
@@ -94,14 +95,23 @@ async def test_production_orders_are_scoped_before_pagination_and_after_revocati
                 staff = AuthContext(actor_id=staff_id, role="staff", identity_mode="generic")
                 doctor = AuthContext(actor_id=doctor_id, role="doctor", identity_mode="generic")
                 family = AuthContext(actor_id=family_id, role="family", identity_mode="generic")
+                device = AuthContext(
+                    actor_id=seed + "-device",
+                    role="device",
+                    device_id=seed + "-device",
+                    elder_id=elder_a,
+                    identity_mode="verified",
+                )
                 staff_token, _ = await repo.create_session(staff)
                 doctor_token, _ = await repo.create_session(doctor)
                 family_token, _ = await repo.create_session(family)
+                device_token, _ = await repo.create_session(device)
 
                 path = "/api/v1/work-orders"
                 staff_headers = {"Authorization": f"Bearer {staff_token}"}
                 doctor_headers = {"Authorization": f"Bearer {doctor_token}"}
                 family_headers = {"Authorization": f"Bearer {family_token}"}
+                device_headers = {"Authorization": f"Bearer {device_token}"}
                 async with AsyncClient(
                     transport=ASGITransport(app=app),
                     base_url="https://test",
@@ -141,16 +151,21 @@ async def test_production_orders_are_scoped_before_pagination_and_after_revocati
                     assert (
                         await client.get(f"{path}/{new}", headers=doctor_headers)
                     ).status_code == 403
-                    assert (await client.get(path, headers=family_headers)).status_code == 403
 
-                    # Family scope is usable internally without granting the staff HTTP contract.
-                    family_page = await PostgresWorkOrderRepository(sessions).list_orders(
-                        family,
-                        repo.active_work_order_scope(family),
-                        OrderList(),
-                    )
-                    assert {row.order_id for row in family_page.items} == {old, new}
-                    assert family_page.total == 2
+                    # 家属与长者本人都不读看板列表：角色闸门 403，SQL 口径同样 fail-closed。
+                    for denied_headers in (family_headers, device_headers):
+                        denied = await client.get(path, headers=denied_headers)
+                        assert denied.status_code == 403
+                        assert denied.json()["data"] is None
+                        assert denied.json()["error"]["code"] == "FORBIDDEN"
+
+                    # Stored family bindings cannot widen the contract inside the SQL scope either.
+                    with pytest.raises(ContractError):
+                        await PostgresWorkOrderRepository(sessions).list_orders(
+                            family,
+                            repo.active_work_order_scope(family),
+                            OrderList(),
+                        )
 
                     claim_headers = {**staff_headers, "Idempotency-Key": "test-claim"}
                     claim_body = {"expected_version": 1}
@@ -184,7 +199,7 @@ async def test_production_orders_are_scoped_before_pagination_and_after_revocati
                     ).status_code == 403
             finally:
                 async with sessions.begin() as session:
-                    actors = (staff_id, doctor_id, family_id)
+                    actors = (staff_id, doctor_id, family_id, device.actor_id)
                     await session.execute(
                         delete(CareIdempotencyReceipt).where(
                             CareIdempotencyReceipt.actor_id == staff_id,
