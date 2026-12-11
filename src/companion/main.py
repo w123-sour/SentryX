@@ -38,6 +38,7 @@ from companion.platform.stream import verify_report_audio_token, verify_stream_t
 from companion.platform.voiceprint_api import InMemoryVoiceprintStore, VoiceprintService
 from companion.platform.voiceprint_registry import SqlVoiceprintRegistry
 from companion.services.api import router as services_router
+from companion.services.defaults import build_services_port
 from companion.voice.api import SignalingPort
 from companion.voice.api import router as voice_router
 from companion.voice.domain_port import VoiceDomainPort
@@ -641,6 +642,14 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
                 idempotency=SqlIdempotencyStore(app.state.session_factory),
             ),
         )
+        # services 域重建（与 platform db 形态同步）：
+        # authorizer 已替换为 Sql 版 PlatformAuthorizer，session_factory 已就绪；
+        # 偏好仓储随 session_factory 自动切 SqlPreferenceRepo（services/defaults.py 工厂口径）。
+        app.state.domain_ports["services"] = build_services_port(
+            settings,
+            authorizer=app.state.authorizer,
+            session_factory=app.state.session_factory,
+        )
     try:
         async with AsyncExitStack() as stack:
             if app.state.care_reminder_job is not None:
@@ -969,7 +978,11 @@ _domain_ports: dict[str, DomainPort] = {
         _default_store, on_binding_revoked=_on_binding_revoked, voiceprints=_voiceprints
     ),
     "care": _MockCarePort(),
-    "services": _MockServicesPort(),
+    # 生产 ServicesPort（成员5 Day06 装配工厂）：模块加载时 session_factory 尚未就绪，
+    # 先以 session_factory=None 建内存版（演示形态）；lifespan db 模式下重建。
+    "services": build_services_port(
+        _settings, authorizer=_default_authorizer, session_factory=None
+    ),
     "dialogue": _dialogue_port,
 }
 if _speech is not None:
