@@ -117,17 +117,122 @@ def build_wake_engine(model_dir: str, keywords: str, threshold: float) -> WakeWo
 MIN_MERGE_CHARS = 2
 MERGE_WINDOW_S = 0.8
 
-_DIGITS = re.compile(r"\d+(?:\.\d+)?")
+# ---------- TTS 出网脱敏：选择性 ----------
+# 三层：保护 → 脱敏 → 还原
+#
+# 保护范围（健康数值，允许 TTS 云端拿到，长者要听清）：
+#   健康指标关键词后跟的数字 → 不脱敏
+# 脱敏范围（禁止出网，云端拿不到）：
+#   剂量数字+单位 / 单位+数字 / 手机号 / 年份 / 中文数字+剂量单位
+# 保留范围（时间、序号）：
+#   不在上述两类里的数字 → 原样
+
+_PROTECT_MARKER = "\x00PROTECT\x00"  # 占位符：不会出现在正常中文文本里
+
+# 健康指标关键词 → 保护其后 0–4 字范围内的数字（含斜杠分隔的血压值）
+_HEALTH_KEYWORDS = re.compile(r"(血压|体温|温度|血糖|心率|脉搏|血氧|胆固醇|甘油三酯|身高|体重)")
+
+# 剂量单位（脱敏触发锚点）
+_DOSE_UNITS = r"(?:mg|g|ml|mcg|μg|微克|毫克|克|毫升|粒|片|袋|勺|滴)"
+
+# 中文数字单字（用于中文剂量匹配和身份脱敏）
+_CN_DIGIT_CHARS = "零一二两三四五六七八九十百千万亿半"
+
+# ---- 脱敏正则 ----
+# 1. 数字 + 剂量单位："5mg" / "3.14g" / "10片"
+_DIGIT_DOSE = re.compile(rf"\d+(?:\.\d+)?\s*{_DOSE_UNITS}")
+# 2. 中文数字 + 剂量单位："两片" / "半片" / "三粒"
+_CN_DOSE = re.compile(rf"[{_CN_DIGIT_CHARS}]{{1,4}}\s*{_DOSE_UNITS}")
+# 3. 联系方式：11 位手机号
+_PHONE = re.compile(r"\d{11}")
+# 4. 年份锚定：19xx/20xx 后跟"年"（身份/病情时间锚点）
+_YEAR = re.compile(r"(?:19|20)\d{2}\s*年")
+
+# 脱敏执行顺序（先长后短，避免重叠）
+_SANITIZERS = [_DIGIT_DOSE, _CN_DOSE, _PHONE, _YEAR]
+
+
+def _protect_health(text: str) -> str:
+    """给健康指标+数字段加保护标记。
+
+    正则一次匹配"关键词 + 数字段"作为整体，替换成 marker 包裹的版本，
+    避免数字段残留导致重复。
+
+    例：'血压 178/105，记得按时吃药'
+    → '\x00PROTECT\x00血压 178/105\x00PROTECT\x00，记得按时吃药'
+    """
+
+    def _wrap(match: re.Match) -> str:
+        return f"{_PROTECT_MARKER}{match.group()}{_PROTECT_MARKER}"
+
+    # 匹配 "健康指标关键词 + 0–10 字数字段（含空格、斜杠、温度符号）"
+    kw = r"(?:血压|体温|温度|血糖|心率|脉搏|血氧|胆固醇|甘油三酯|身高|体重)"
+    pattern = re.compile(kw + r"[\d./℃°c\s]{0,10}")
+    return pattern.sub(_wrap, text)
+
+
+def _strip_markers(text: str) -> str:
+    return text.replace(_PROTECT_MARKER, "")
+
+
+def _split_protected(text: str) -> list[tuple[bool, str]]:
+    """按保护标记切分，返回 [(is_protected, segment), ...]。"""
+    parts: list[tuple[bool, str]] = []
+    current_is_protected = False
+    buf: list[str] = []
+
+    i = 0
+    while i < len(text):
+        if text[i:].startswith(_PROTECT_MARKER):
+            # 遇到标记 → 切出前面的 segment
+            if buf:
+                parts.append((current_is_protected, "".join(buf)))
+                buf.clear()
+            i += len(_PROTECT_MARKER)
+            current_is_protected = not current_is_protected
+        else:
+            buf.append(text[i])
+            i += 1
+    if buf:
+        parts.append((current_is_protected, "".join(buf)))
+
+    return parts
 
 
 def sanitize_for_tts(text: str) -> tuple[str, bool]:
-    """TTS 出网前把数字换成「若干」，返回（可播报文本, 是否发生脱敏）。
+    """TTS 出网前选择性脱敏，返回（可播报文本, 是否发生脱敏）。
 
-    例：'苯磺酸氨氯地平片 5mg' → '苯磺酸氨氯地平片 若干mg'
-    只做替换不删句，保证播报自然；是否脱敏只写日志，不记录原文。
+    三层逻辑：
+    1. 保护——健康指标（血压/体温/血糖…）后的数字保留
+    2. 脱敏——剂量数字（5mg/两片）、手机号、年份 → 替换为「若干」
+    3. 保留——时间（8 点）、序号、其他普通数字原样
+
+    例：
+    '王奶奶血压 178/105，该吃 5mg 降压药啦'
+    → '王奶奶血压 178/105，该吃若干降压药啦'   ← 健康数值保留，剂量脱敏
     """
-    cleaned = _DIGITS.sub("若干", text)
-    return cleaned, cleaned != text
+    # Step 1: 标记保护段
+    protected = _protect_health(text)
+
+    # Step 2: 切分 → 只对非保护段脱敏
+    parts = _split_protected(protected)
+    result_parts: list[str] = []
+    changed = False
+
+    for is_protected, segment in parts:
+        if is_protected:
+            # 保护段：去掉标记，原样保留
+            result_parts.append(_strip_markers(segment))
+        else:
+            # 非保护段：依次应用脱敏正则
+            sanitized = segment
+            for regex in _SANITIZERS:
+                sanitized, count = regex.subn("若干", sanitized)
+                if count > 0:
+                    changed = True
+            result_parts.append(sanitized)
+
+    return "".join(result_parts), changed
 
 
 def _asr_init(wav_name: str) -> dict[str, Any]:
