@@ -606,9 +606,9 @@ async function startVoice({ idleMode = false } = {}) {
         state.voice.mode = idleMode ? 'idle' : 'dialogue';
         $('btn-talk')?.classList.add('voice-on');
         if (idleMode) {
-            setTalkLabel('待机中（点我关闭）');
-            setSpeechBanner('待机中…说「小伴小伴」唤醒', 'idle');
-            setAvatarStatus('待机中');
+            setTalkLabel('待机中（点我彻底关麦）');
+            setSpeechBanner('🎤 麦克风已开启 · 说「小伴小伴」唤醒我', 'idle');
+            setAvatarStatus('正在听你说…（待机）');
         } else {
             setTalkLabel('🔴 正在说话…');
             setSpeechBanner('正在听，说完即可～', 'active');
@@ -632,9 +632,9 @@ async function stopVoice(forceClose = false) {
     if (!forceClose && state.voice.mode === 'dialogue') {
         // 对话结束 → 回待机：不关麦，只切 mode + UI
         state.voice.mode = 'idle';
-        setSpeechBanner('待机中…说「小伴小伴」唤醒', 'idle');
-        setAvatarStatus('待机中');
-        setTalkLabel('待机中（点我关闭）');
+        setSpeechBanner('🎤 麦克风继续听 · 说「小伴小伴」再叫我', 'idle');
+        setAvatarStatus('正在听你说…（待机）');
+        setTalkLabel('待机中（点我彻底关麦）');
         return;
     }
     // forceClose=true 或本来就在 idle → 彻底关麦
