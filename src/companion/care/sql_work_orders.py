@@ -83,7 +83,7 @@ class PostgresWorkOrderRepository:
             result = (await session.execute(statement)).all()
             return Page[Order](
                 items=[order_from_row(row) for row, _ in result if row is not None],
-                total=result[0][1],
+                total=result[0][1] if result else 0,
                 limit=filters.limit,
                 offset=filters.offset,
             )
@@ -166,7 +166,7 @@ def _scoped_orders(
     )
     if actor.role == "staff":
         return order.where(WorkOrder.building_id.in_(scope))
-    if actor.role in ("doctor", "family"):
+    if actor.role == "doctor":
         return order.where(WorkOrder.elder_id.in_(scope))
     raise ContractError(403, "FORBIDDEN", "当前身份无权查看此工单。")
 
