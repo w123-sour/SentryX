@@ -19,6 +19,8 @@ const ROUTES = {
     'staff/orders':      { roles: ['staff'],    title: '工单看板',   render: renderStaffOrders },
     'staff/meds':        { roles: ['staff'],    title: '用药计划',   render: renderStaffMeds },
     'staff/voiceprints': { roles: ['staff'],    title: '声纹管理',   render: renderStaffVoiceprints },
+    // 方案 B：运营与护工都可管理声纹；护工按楼栋隔离（服务端资源级判定），运营全局
+    'operator/voiceprints': { roles: ['operator'], title: '声纹管理', render: renderStaffVoiceprints },
     'staff/me':          { roles: ['staff'],    title: '我的',       render: renderStaffMe },
     'doctor/health':     { roles: ['doctor'],   title: '健康趋势与复核', render: renderDoctorHealth },
     'doctor/meds':       { roles: ['doctor'],   title: '用药管理',   render: renderDoctorMeds },
@@ -61,6 +63,7 @@ const NAV = {
         { g: '授权与内容', items: [
             { h: 'operator/access', t: '权限绑定', i: '🔐' },
             { h: 'operator/media', t: '教学片库', i: '🎬' },
+            { h: 'operator/voiceprints', t: '声纹管理', i: '🎙️' },
         ]},
         { g: '运维', items: [
             { h: 'operator/system', t: '系统状态', i: '🩺' },
