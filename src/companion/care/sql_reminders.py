@@ -14,6 +14,7 @@ from companion.care.call_delivery import DeliveryReceipt
 from companion.care.confirmation import ConfirmationReceipt
 from companion.care.reminders import CallDue, ReminderInstance
 from companion.care.sql_receipts import ReceiptScope
+from companion.care.sql_work_orders import order_from_row
 from companion.contracts.events import CallRequested, CallStatus
 from companion.domain import models
 
@@ -199,24 +200,7 @@ class ReminderTransaction:
                 models.WorkOrder.source_event_id == self.reminder_id,
             )
         )
-        if row is None:
-            return None
-        return Order.model_validate(
-            {
-                "order_id": row.order_id,
-                "elder_id": row.elder_id,
-                "kind": row.type,
-                "status": row.status,
-                "source_event_id": row.source_event_id,
-                "building_id": row.building_id,
-                "detail": row.detail,
-                "created_at": row.created_at,
-                "assignee_id": row.assignee_id,
-                "closed_at": row.closed_at,
-                "resolution": row.resolution,
-                "version": row.version,
-            }
-        )
+        return order_from_row(row) if row is not None else None
 
     async def get_or_create_order(self, candidate: Order) -> Order:
         values = candidate.model_dump(exclude={"kind"})

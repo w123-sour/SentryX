@@ -8,8 +8,8 @@ from datetime import UTC, date, datetime, timedelta
 from uuid import uuid4
 
 import pytest
-from httpx import ASGITransport, AsyncClient
-from sqlalchemy import delete, func, select
+from httpx import ASGITransport, AsyncClient, Response
+from sqlalchemy import delete, func, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker, create_async_engine
 
 from companion.care.api import (
@@ -85,7 +85,14 @@ async def care_database() -> AsyncIterator[CareDatabase]:
                 )
                 await session.execute(
                     delete(models.CareIdempotencyReceipt).where(
-                        models.CareIdempotencyReceipt.actor_id == elder_id,
+                        or_(
+                            models.CareIdempotencyReceipt.actor_id == elder_id,
+                            models.CareIdempotencyReceipt.target_id.in_(
+                                select(models.WorkOrder.order_id).where(
+                                    models.WorkOrder.elder_id == elder_id
+                                )
+                            ),
+                        ),
                     )
                 )
                 await session.execute(
@@ -326,14 +333,18 @@ async def test_approval_version_and_key_are_scoped_to_request(care_db: CareDatab
         assert saved_stale is not None and saved_stale.status == "pending"
 
 
-class ConfirmationAuthorizer:
-    """Supply a verified device session while leaving resource checks to Care."""
+def care_headers(token: str, key: str) -> dict[str, str]:
+    return {"Authorization": f"Bearer {token}", "Idempotency-Key": key}
 
-    def __init__(self, actor: AuthContext) -> None:
-        self.actor = actor
+
+class CareTestAuthorizer:
+    """Supply test sessions while leaving resource checks to Care."""
+
+    def __init__(self, actors: dict[str, AuthContext]) -> None:
+        self.actors = actors
 
     async def authenticate(self, token: str) -> AuthContext | None:
-        return self.actor if token == "verified-device" else None
+        return self.actors.get(token)
 
     async def authorize(
         self,
@@ -341,7 +352,7 @@ class ConfirmationAuthorizer:
         operation: str,
         arguments: dict[str, object],
     ) -> bool:
-        return operation == "confirm_reminder" and actor.role == "device"
+        return True
 
     async def login(self, payload: LoginIn) -> LoginOut | None:
         return None
@@ -391,7 +402,7 @@ async def test_confirm_reminder_through_http_and_postgres(care_db: CareDatabase)
             authorize_elder=elder_allowed,
         )
         app = create_app(
-            authorizer=ConfirmationAuthorizer(actor),
+            authorizer=CareTestAuthorizer({"verified-device": actor}),
             domain_ports={"care": writes},
         )
 
@@ -621,3 +632,168 @@ async def test_job_survives_failed_pass_and_cancels_inflight_work(
         assert attempts == 2
         assert not finished.is_set()
     assert finished.is_set()
+
+
+async def test_e08_refusal_and_parallel_claims_through_http(care_db: CareDatabase) -> None:
+    sessions, elder_id, plan_id = care_db
+    repo = PostgresReminderRepository(sessions)
+    plan = next(
+        plan for plan in await repo.list_plans_for_date(START.date()) if plan.plan_id == plan_id
+    )
+    (reminder,) = await ensure_due_reminders(plan, START.date(), now=START, repository=repo)
+    staff_ids = {"staff-a", "staff-b"}
+
+    async def authorize_building(actor: AuthContext, building_id: str) -> bool:
+        return actor.actor_id in staff_ids and building_id == "test_building"
+
+    now = START + timedelta(minutes=1)
+    writes = PostgresCareWrites(
+        sessions,
+        clock=lambda: now,
+        resolve_building=building,
+        authorize_thread=thread_allowed,
+        authorize_elder=elder_allowed,
+        authorize_building=authorize_building,
+    )
+    actors = {
+        "device": AuthContext(
+            actor_id=elder_id,
+            role="device",
+            identity_mode="verified",
+            elder_id=elder_id,
+            device_id="test_device",
+        ),
+        **{
+            staff: AuthContext(actor_id=staff, role="staff", identity_mode="generic")
+            for staff in (*sorted(staff_ids), "out-of-building")
+        },
+    }
+    app = create_app(authorizer=CareTestAuthorizer(actors), domain_ports={"care": writes})
+    async with AsyncClient(transport=ASGITransport(app=app), base_url="https://test") as client:
+        refusal = await client.post(
+            f"/api/v1/elders/{elder_id}/medications/{plan_id}/confirm",
+            headers=care_headers("device", "refusal"),
+            json={
+                "reminder_id": reminder.reminder_id,
+                "result": "refused",
+                "thread_id": "authorized_thread",
+            },
+        )
+        assert refusal.status_code == 200
+        assert refusal.json()["data"]["state"] == "escalated"
+        async with sessions() as session:
+            initial = (
+                await session.scalars(
+                    select(models.WorkOrder).where(
+                        models.WorkOrder.source_event_id == reminder.reminder_id,
+                    )
+                )
+            ).one()
+            assert initial.status == "open"
+            assert initial.created_at == now < reminder.escalation_deadline
+            assert initial.detail == "长者明确拒服"
+
+        claim_url = f"/api/v1/work-orders/{initial.order_id}/claim"
+        version = {"expected_version": 1}
+
+        async def claim(staff: str) -> Response:
+            return await client.post(claim_url, json=version, headers=care_headers(staff, "claim"))
+
+        contenders = sorted(staff_ids)
+        a, b = await asyncio.gather(*(claim(staff) for staff in contenders))
+        assert sorted([a.status_code, b.status_code]) == [200, 409]
+        winner = contenders[0] if a.status_code == 200 else contenders[1]
+        winning_response = a if a.status_code == 200 else b
+        assert winning_response.json()["data"]["assignee_id"] == winner
+        assert (await claim(winner)).json()["data"] == winning_response.json()["data"]
+        assert (await claim("out-of-building")).status_code == 403
+        staff_ids.remove(winner)
+        assert (await claim(winner)).status_code == 403
+
+    async with sessions() as session:
+        claimed = await session.get(models.WorkOrder, initial.order_id)
+        assert claimed is not None
+        assert (claimed.status, claimed.assignee_id, claimed.version) == ("in_progress", winner, 2)
+        receipt = (
+            await session.scalars(
+                select(models.CareIdempotencyReceipt).where(
+                    models.CareIdempotencyReceipt.target_id == initial.order_id,
+                )
+            )
+        ).one()
+        assert (receipt.operation, receipt.actor_id) == ("claim_work_order", winner)
+
+
+async def test_e25_reject_and_authorize_approval_through_http(care_db: CareDatabase) -> None:
+    sessions, elder_id, plan_id = care_db
+    actors = {
+        "staff": AuthContext(actor_id=elder_id, role="staff", identity_mode="generic"),
+        "doctor": AuthContext(actor_id=elder_id, role="doctor", identity_mode="generic"),
+        "outside-doctor": AuthContext(actor_id="outside", role="doctor", identity_mode="generic"),
+        "operator": AuthContext(actor_id="operator", role="operator", identity_mode="generic"),
+    }
+    writes = PostgresCareWrites(
+        sessions,
+        clock=lambda: START,
+        resolve_building=building,
+        authorize_thread=thread_allowed,
+        authorize_elder=elder_allowed,
+    )
+    app = create_app(authorizer=CareTestAuthorizer(actors), domain_ports={"care": writes})
+    changes = "/api/v1/medication-plan-changes"
+    patch = {"schedule_times": ["09:00"]}
+    request = {
+        "elder_id": elder_id,
+        "plan_id": plan_id,
+        "base_plan_version": 1,
+        "changes": patch,
+        "reason": "test schedule change",
+    }
+
+    async def assert_plan(version: int, expected_times: list[str]) -> None:
+        async with sessions() as session:
+            row = await session.get(models.MedicationPlan, plan_id)
+            assert row is not None
+            assert (row.version, row.schedule_times) == (version, expected_times)
+
+    async with AsyncClient(transport=ASGITransport(app=app), base_url="https://test") as client:
+
+        async def submit(key: str) -> str:
+            result = await client.post(changes, json=request, headers=care_headers("staff", key))
+            assert result.status_code == 200
+            assert result.json()["data"]["status"] == "pending"
+            return str(result.json()["data"]["change_id"])
+
+        async def review(change_id: str, decision: str, token: str = "doctor") -> Response:
+            return await client.post(
+                f"{changes}/{change_id}/review",
+                headers=care_headers(token, "review"),
+                json={"decision": decision, "note": "test review"},
+            )
+
+        rejected_id = await submit("for-rejection")
+        await assert_plan(1, ["08:00"])
+        denied = await client.patch(
+            f"/api/v1/elders/{elder_id}/medications/{plan_id}",
+            json={**patch, "expected_version": 1},
+            headers=care_headers("operator", "direct-update"),
+        )
+        assert denied.status_code == 403
+        rejected = await review(rejected_id, "reject")
+        assert rejected.status_code == 200
+        assert rejected.json()["data"]["status"] == "rejected"
+        await assert_plan(1, ["08:00"])
+        stale_id = await submit("for-stale-review")
+        approved_id = await submit("for-approval")
+        assert (await review(approved_id, "approve", "outside-doctor")).status_code == 403
+        await assert_plan(1, ["08:00"])
+        approved = await review(approved_id, "approve")
+        assert approved.status_code == 200
+        assert approved.json()["data"]["status"] == "approved"
+        replay = await review(approved_id, "approve")
+        assert replay.status_code == 200
+        assert replay.json()["data"] == approved.json()["data"]
+        stale = await review(stale_id, "approve")
+        assert stale.status_code == 409
+        assert stale.json()["error"]["code"] == "STATE_CONFLICT"
+        await assert_plan(2, ["09:00"])

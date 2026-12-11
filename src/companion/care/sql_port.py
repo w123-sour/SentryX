@@ -9,6 +9,8 @@ from companion.care.confirmation import ReminderConfirmationPort
 from companion.care.plan_changes import PlanChangeRequestPort
 from companion.care.sql_plan_changes import PostgresPlanChangeRepository, PostgresPlanReviewPort
 from companion.care.sql_reminders import PostgresReminderRepository
+from companion.care.sql_work_orders import PostgresWorkOrderRepository
+from companion.care.work_orders import WorkOrderClaimPort
 from companion.contracts.ports import AuthContext, DomainPort
 from companion.platform.http import unavailable
 
@@ -22,6 +24,7 @@ class PostgresCareWrites:
         resolve_building: Callable[[str], Awaitable[str | None]],
         authorize_thread: Callable[[str, AuthContext], Awaitable[bool]],
         authorize_elder: Callable[[AuthContext, str], Awaitable[bool]],
+        authorize_building: Callable[[AuthContext, str], Awaitable[bool]] | None = None,
     ) -> None:
         self.reminders = PostgresReminderRepository(sessions)
         self._ports: dict[str, DomainPort] = {
@@ -38,6 +41,12 @@ class PostgresCareWrites:
             ),
             "review_plan_change": PostgresPlanReviewPort(sessions, authorize_elder, clock),
         }
+
+        if authorize_building is not None:
+            self._ports["claim_work_order"] = WorkOrderClaimPort(
+                PostgresWorkOrderRepository(sessions),
+                authorize_building,
+            )
 
     async def execute(
         self,
