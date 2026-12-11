@@ -35,6 +35,8 @@ class FakeAuth:
             )
         if token == "family-fixture":
             return AuthContext(actor_id="family_demo_a", role="family", identity_mode="generic")
+        if token == "operator-fixture":
+            return AuthContext(actor_id="ops_demo_01", role="operator", identity_mode="generic")
         return None
 
     async def authorize(
@@ -514,3 +516,134 @@ async def test_check_playable_direct_contract() -> None:
     )
     assert isinstance(mock_result, dict)
     assert set(mock_result) == set(ok)
+
+
+# ---------------------------------------------------------------------------
+# Day05 补课（2026-12-11）：create_media / update_media——operator 运营维护
+# 口径 Day01 已冻结：乐观锁 expected_version、并发/重试不得覆盖新版本、未知素材不能发布
+# ---------------------------------------------------------------------------
+
+import pytest  # noqa: E402
+
+from companion.platform.http import ContractError  # noqa: E402
+from companion.services.api import MediaCreate, MediaPatch  # noqa: E402
+
+OPERATOR = AuthContext(actor_id="ops_demo_01", role="operator", identity_mode="generic")
+
+
+async def test_operator_creates_media() -> None:
+    """operator 创建素材 → Media（version=1、默认 draft、media_id 合法）；非 operator → 403。"""
+    from companion.services.port import ServicesPort
+    from companion.services.repos import MediaRepo
+
+    port = ServicesPort(repo=MediaRepo())
+    created = await port.execute(
+        "create_media",
+        OPERATOR,
+        {
+            "body": MediaCreate(
+                media_type="movie",
+                title="祝福",
+                duration_seconds=5400,
+                license_ref="lic_demo_05",
+                asset_ref="04_横屏老电影_16x9_10s.mp4",
+            )
+        },
+    )
+    assert isinstance(created, Media)
+    assert created.version == 1 and created.status == "draft"
+    assert re.fullmatch(r"[A-Za-z0-9_-]{1,64}", created.media_id)
+    # 运营维护是 operator 专属（业务层二次执行，对齐 E20 教训）
+    device = AuthContext(
+        actor_id="pad_demo_01", role="device", device_id="pad_demo_01", identity_mode="generic"
+    )
+    with pytest.raises(ContractError) as failure:
+        await port.execute(
+            "create_media",
+            device,
+            {
+                "body": MediaCreate(
+                    media_type="movie",
+                    title="越权片",
+                    duration_seconds=600,
+                    license_ref="lic_demo_05",
+                    asset_ref="a.mp4",
+                )
+            },
+        )
+    assert failure.value.status_code == 403 and failure.value.code == "FORBIDDEN"
+
+
+async def test_update_media_optimistic_lock() -> None:
+    """乐观锁：expected_version 命中 → version+1 应用变更；携旧版本重放 → 409 不覆盖新版本。"""
+    from companion.services.api import MediaList
+    from companion.services.port import ServicesPort
+    from companion.services.repos import MediaRepo
+
+    repo = MediaRepo(items=seed_media())
+    port = ServicesPort(repo=repo)
+    ok = await port.execute(
+        "update_media",
+        OPERATOR,
+        {"media_id": "media_opera_01", "body": MediaPatch(expected_version=1, genre="黄梅戏经典")},
+    )
+    assert isinstance(ok, Media)
+    assert ok.version == 2 and ok.genre == "黄梅戏经典"
+    # 并发/重试携过期版本 → 409，新版本不得被覆盖
+    with pytest.raises(ContractError) as failure:
+        await port.execute(
+            "update_media",
+            OPERATOR,
+            {"media_id": "media_opera_01", "body": MediaPatch(expected_version=1, era="1950s")},
+        )
+    assert failure.value.status_code == 409
+    current = repo.find(MediaList(q="天仙配", limit=50, offset=0)).items[0]
+    assert current.version == 2 and current.genre == "黄梅戏经典" and current.era is None
+
+
+async def test_update_media_unknown_asset_cannot_publish() -> None:
+    """未知素材不能发布：patch 不存在的 media_id（含 status=published）→ 404，片库不凭空新增。"""
+    from companion.services.api import MediaList
+    from companion.services.port import ServicesPort
+    from companion.services.repos import MediaRepo
+
+    repo = MediaRepo(items=seed_media())
+    port = ServicesPort(repo=repo)
+    with pytest.raises(ContractError) as failure:
+        await port.execute(
+            "update_media",
+            OPERATOR,
+            {
+                "media_id": "media_nope",
+                "body": MediaPatch(expected_version=1, status="published"),
+            },
+        )
+    assert failure.value.status_code == 404 and failure.value.code == "NOT_FOUND"
+    # 片库不凭空新增：未知 id 不可播不存在，可播总数不变（seed 3 条 published）
+    assert repo.check_playable("media_nope") is None
+    assert repo.find(MediaList(limit=50, offset=0)).total == 3
+
+
+async def test_create_media_http_end_to_end() -> None:
+    """HTTP 面：POST /api/v1/media（operator token）→ 200 信封；非 operator 角色 → 403 信封。"""
+    app = media_app(seed_media())
+    async with AsyncClient(transport=ASGITransport(app=app), base_url="https://t") as client:
+        payload = {
+            "media_type": "movie",
+            "title": "小城之春",
+            "duration_seconds": 5400,
+            "license_ref": "lic_demo_06",
+            "asset_ref": "03_竖屏老电影_9x16_10s.mp4",
+        }
+        ok = await client.post(
+            "/api/v1/media", json=payload, headers={"Authorization": "Bearer operator-fixture"}
+        )
+        assert ok.status_code == 200
+        data = ok.json()["data"]
+        assert data["version"] == 1 and data["status"] == "draft"
+        assert re.fullmatch(r"[A-Za-z0-9_-]{1,64}", data["media_id"])
+        denied = await client.post(
+            "/api/v1/media", json=payload, headers={"Authorization": "Bearer device-fixture"}
+        )
+        assert denied.status_code == 403
+        assert denied.json()["error"]["code"] == "FORBIDDEN"
