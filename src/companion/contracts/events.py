@@ -63,6 +63,9 @@ class SpeechTranscript(Event[SpeechTranscriptPayload]):
 class SpeechCancelPayload(Contract):
     turn_id: Id
     reason: Literal["interrupted", "stopped", "timeout"]
+    # 可选：同时取消的 ASR turn_id（前端打断播报时，ASR 转写可能还有晚到 final）
+    # 留空=只取消播报 turn；有值=播报+ASR 两个 turn 一起取消
+    asr_turn_id: Id | None = None
 
 
 class SpeechCancel(Event[SpeechCancelPayload]):

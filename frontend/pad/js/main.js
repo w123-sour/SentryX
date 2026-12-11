@@ -458,14 +458,18 @@ function stopSpeechLocal() {
     try { window.speechSynthesis?.cancel(); } catch { /* 无本地合成能力则忽略 */ }
 }
 
-/** 打断播报：先发 completed=false 回执，再发 speech.cancel.v1 让晚到转写失效 */
+/** 打断播报：先发 completed=false 回执，再发 speech.cancel.v1 让晚到转写失效
+ * 同时附带 asr_turn_id——防止 ASR 侧晚到的 final 在用户已退出对话后仍进入后端
+ * （runtime._emit_transcript 检查 channel.cancelled 后丢弃，不触发任何写操作）
+ */
 function cancelSpeech(reason = 'interrupted') {
     const pending = clearPendingTts();
     const pb = state.voice.playback;
+    const asrTurnId = state.voice.turnId;  // 当前 ASR turn，一并取消防晚到 final
     if (!pb) {
         if (pending) {
             avatar.stopSpeaking();
-            sendVoiceEvent('speech.cancel.v1', { turn_id: pending.turnId, reason });
+            sendVoiceEvent('speech.cancel.v1', { turn_id: pending.turnId, asr_turn_id: asrTurnId || null, reason });
         }
         return;
     }
@@ -480,7 +484,7 @@ function cancelSpeech(reason = 'interrupted') {
         played_ms: playedMs,
         completed: false,
     });
-    sendVoiceEvent('speech.cancel.v1', { turn_id: pb.turnId, reason });
+    sendVoiceEvent('speech.cancel.v1', { turn_id: pb.turnId, asr_turn_id: asrTurnId || null, reason });
 }
 
 const TTS_SERVER_TIMEOUT_MS = 1800;
