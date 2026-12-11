@@ -39,6 +39,8 @@ const state = {
     // partialText 按 turn_id 累积；pendingFinal/finalTimer 用于合并被 VAD 切开的慢说句子
     voice: {
         signaling: null, pc: null, sessionId: null, connected: false, listening: false,
+        // mode: idle=待机（麦开着但只进 KWS 不进 ASR），dialogue=对话（正常 ASR）
+        mode: 'idle',
         turnId: null, partialText: '', pendingFinal: '', finalTimer: null,
         // 播报状态：playback={turnId, startedAt, startedAtMs, utterance|audio}
         speaking: false, playback: null, ttsPending: null,
@@ -199,6 +201,10 @@ async function boot() {
         greet();
         startIdentityPolling(); // 声纹判定是异步的：再补一次刷新，才能看到 generic → verified
         connectSignaling(); // ✅ 已接入：启动 WS 信令（失败自动降级，不阻塞进入主页）
+        // ⭐ 语音唤醒：WS 连上后等它 open，自动开麦待机——后端 8765 session.awake=False 时
+        // 音频只进 KWS 不进 ASR；命中"小伴小伴"才升 dialogue 模式
+        state.voice.mode = 'idle';
+        _autoStartIdle();
         return;
     } catch (err) {
         console.warn('[boot] 真实后端不可用，使用 mock:', err.message);
@@ -267,21 +273,49 @@ function queueVoiceFinal(turnId, text) {
     setSpeechBanner('正在整理这句话…', 'active');
 }
 
-/** ★ 语音唤醒命中：后端 KWS 识别到"小伴小伴"，自动打断播报 → 视觉反馈 → 开麦聆听 */
+/** ★ 语音唤醒命中：后端 KWS 识别到"小伴小伴"，自动打断播报 → 视觉反馈 → 切对话模式 */
 async function handleWake(msg) {
     const keyword = msg?.keyword || '小伴小伴';
     console.info('[wake] 唤醒命中:', keyword);
     if (state.voice.speaking) cancelSpeech('wake_interrupted');
+    state.voice.mode = 'dialogue';
     setSpeechBanner(`听到啦，我在听～`, 'active');
     setAvatarStatus('聆听中…');
     pulseAvatarOnSpeak();
+    // 待机模式麦已经开着（_autoStartIdle 开的），不需要重新 RTC 协商
     if (!state.voice.listening) {
         await startVoice();
     }
 }
 
-/** WS 收到 transcript：partial 累积展示，final 合并后再送入对话 */
+/** ⭐ WS 连上后自动开麦待机：后端 session.awake=False → 音频只进 KWS 不进 ASR */
+function _autoStartIdle() {
+    const tryStart = async () => {
+        if (state.voice.connected && state.voice.signaling?.readyState === WebSocket.OPEN) {
+            if (!state.voice.listening) {
+                await startVoice({ idleMode: true });
+            }
+            return;
+        }
+        // 还没连上，500ms 后再试；最多等 15s（30 次）
+        let retries = 0;
+        const timer = setInterval(async () => {
+            retries++;
+            if (state.voice.connected && state.voice.signaling?.readyState === WebSocket.OPEN) {
+                clearInterval(timer);
+                if (!state.voice.listening) await startVoice({ idleMode: true });
+            } else if (retries > 30) {
+                clearInterval(timer);
+                console.warn('[idle] 等待 WS 超时，待机模式未启动');
+            }
+        }, 500);
+    };
+    tryStart();
+}
+
+/** WS 收到 transcript：待机模式直接忽略（后端 awake=False 不进 ASR，前端再卡一层防御） */
 function handleTranscript(payload) {
+    if (state.voice.mode === 'idle') return;
     if (!payload || !payload.kind) return;
     const kind = payload.kind;
     const text = String(payload.text || '').trim();
@@ -310,8 +344,8 @@ function connectSignaling() {
         state.voice.signaling = ws;
         ws.onopen = () => {
             state.voice.connected = true;
-            setSpeechBanner('语音已就绪，点我说话', '');
-            setTimeout(() => { $('speech-banner').hidden = true; }, 2200);
+            // 不打 banner：由 startVoice(idleMode/dialogue) 覆盖正确文案
+            // _autoStartIdle 会在 WS open 后自动调 startVoice({ idleMode:true })
         };
         ws.onmessage = (ev) => {
             let msg;
@@ -542,8 +576,8 @@ function speakLocal(text, turnId) {
     }
 }
 
-/** 点按说话：先确保 WS 就绪 → RTC 协商音频通道 → 等待 WS 回传转写 */
-async function startVoice() {
+/** 开麦：idleMode=true=待机模式（UI 提示"说小伴小伴唤醒"，后端只进 KWS）；false=对话模式 */
+async function startVoice({ idleMode = false } = {}) {
     if (!state.voice.connected || state.voice.signaling?.readyState !== WebSocket.OPEN) {
         connectSignaling();
         setSpeechBanner('正在连接语音…', '');
@@ -569,12 +603,20 @@ async function startVoice() {
         state.voice.pc = pc;
         await pc.setRemoteDescription({ type: 'answer', sdp: grant.sdp });
         state.voice.listening = true;
+        state.voice.mode = idleMode ? 'idle' : 'dialogue';
         $('btn-talk')?.classList.add('voice-on');
-        setTalkLabel('🔴 正在说话…');
-        setSpeechBanner('正在听，说完即可～', 'active');
-        setAvatarStatus('聆听中…');
+        if (idleMode) {
+            setTalkLabel('待机中（点我关闭）');
+            setSpeechBanner('待机中…说「小伴小伴」唤醒', 'idle');
+            setAvatarStatus('待机中');
+        } else {
+            setTalkLabel('🔴 正在说话…');
+            setSpeechBanner('正在听，说完即可～', 'active');
+            setAvatarStatus('聆听中…');
+        }
     } catch (err) {
         console.warn('[voice] RTC 协商失败，降级文字:', err.message);
+        state.voice.mode = 'dialogue';
         setSpeechBanner('语音不可用，已切换为文字输入', 'error');
         setTimeout(() => { $('speech-banner').hidden = true; }, 3000);
         const input = prompt('请对小伴说：');
@@ -582,17 +624,27 @@ async function startVoice() {
     }
 }
 
-/** 结束通话：关 RTC、停麦克风，不影响 WS 信令长连接 */
-async function stopVoice() {
+/** 关麦：forceClose=true=彻底关；否则默认从对话回待机（麦不关，继续 KWS 检测） */
+async function stopVoice(forceClose = false) {
     // 结束说话前先提交已聚合的 final，避免最后一句丢失
     flushVoiceFinal();
     cancelSpeech('stopped');
+    if (!forceClose && state.voice.mode === 'dialogue') {
+        // 对话结束 → 回待机：不关麦，只切 mode + UI
+        state.voice.mode = 'idle';
+        setSpeechBanner('待机中…说「小伴小伴」唤醒', 'idle');
+        setAvatarStatus('待机中');
+        setTalkLabel('待机中（点我关闭）');
+        return;
+    }
+    // forceClose=true 或本来就在 idle → 彻底关麦
     if (state.voice.pc) {
         state.voice.pc.getSenders().forEach(s => s.track?.stop());
         state.voice.pc.close();
         state.voice.pc = null;
     }
     state.voice.listening = false;
+    state.voice.mode = 'idle';
     $('btn-talk')?.classList.remove('voice-on');
     setTalkLabel('点我说话');
     if (state.voice.sessionId) {
@@ -600,7 +652,7 @@ async function stopVoice() {
         catch (err) { console.warn('[rtc close] 失败:', err.message); }
         state.voice.sessionId = null;
     }
-    setSpeechBanner('已结束本次说话', '');
+    setSpeechBanner('已关闭麦克风', '');
     setTimeout(() => { $('speech-banner').hidden = true; }, 1800);
 }
 
@@ -659,10 +711,13 @@ async function handleUserInput(text) {
 
 // ========== 对话按钮 ==========
 // ✅ 已接入：点按走语音（WS + RTC），失败或语音未连接时降级文字输入
+// ⭐ 待机/对话双模式：待机中点按钮=彻底关麦；对话中点按钮=回待机（麦不关）
 $('btn-talk')?.addEventListener('click', () => {
     if (state.voice.listening) {
-        stopVoice();
+        // 待机模式点按钮 = 彻底关麦（forceClose=true）；对话模式点 = 回待机
+        stopVoice(state.voice.mode === 'idle');
     } else {
+        state.voice.mode = 'dialogue';
         startVoice();
     }
 });
