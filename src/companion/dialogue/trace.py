@@ -32,7 +32,8 @@ class TraceRecord(Contract):
     escalated_to_s2: bool = False
     s2_called: bool = False
     s2_elapsed_ms: float = 0.0
-    # S2 首句可播文本耗时；非流式 provider 在完整文本返回时置位。
+    # S2 首句可播文本耗时；流式 provider 在首个增量到达时置位，
+    # 非流式 provider 退化为完整文本返回时间。
     s2_first_text_ms: float | None = None
     tool_calls: list[str] = Field(default_factory=list)
     work_order_created: bool = False

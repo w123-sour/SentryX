@@ -5,6 +5,7 @@ from __future__ import annotations
 from companion.config import Settings, get_settings
 from companion.dialogue.port import DialoguePort
 from companion.dialogue.rules import RuleEngine
+from companion.dialogue.s1_adapter import SystemOneAdapter
 from companion.dialogue.s2 import OpenAICompatibleS2, S2Responder, UnavailableS2
 from companion.dialogue.safety import SafetyGate
 from companion.dialogue.tools import (
@@ -16,7 +17,7 @@ from companion.dialogue.tools import (
 )
 from companion.dialogue.trace import InMemoryTraceSink, TraceSink
 from companion.system_one.base import SystemOneClassifier
-from companion.system_one.mock import MockClassifier
+from companion.system_one.mock import get_classifier
 
 _S2_PROVIDERS = frozenset({"openai-compatible", "deepseek", "qwen"})
 
@@ -51,6 +52,7 @@ def build_dialogue_port(
     Tools are teaching fakes until the corresponding MCP client is signed off.
     """
 
+    actual_settings = settings or get_settings()
     actual_traces = traces or InMemoryTraceSink()
     actual_work_orders = work_orders or InMemoryWorkOrderTool()
     rules = RuleEngine(
@@ -60,10 +62,13 @@ def build_dialogue_port(
         work_orders=actual_work_orders,
     )
     return DialoguePort(
-        classifier=classifier or MockClassifier(),
+        s1=SystemOneAdapter(
+            classifier or get_classifier(actual_settings),
+            timeout_ms=actual_settings.system_one_timeout_ms,
+        ),
         safety=SafetyGate(),
         rules=rules,
-        s2=s2 if s2 is not None else build_s2(settings),
+        s2=s2 if s2 is not None else build_s2(actual_settings),
         traces=actual_traces,
         work_orders=actual_work_orders,
     )

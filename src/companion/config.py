@@ -75,9 +75,15 @@ class Settings(BaseSettings):
     tls_certfile: str = ""
     tls_keyfile: str = ""
 
-    # System One
+    # System One：mock=关键词表；chinese-jev/laya=本地 OpenAI 兼容推理服务
     system_one_provider: Literal["mock", "chinese-jev", "laya"] = "mock"
     system_one_confidence_threshold: float = Field(default=0.85, ge=0.0, le=1.0)
+    # 真实 S1 端点：base_url 指到 OpenAI 兼容根（代码自动补 /chat/completions）
+    system_one_base_url: str = ""
+    system_one_api_key: str = ""
+    system_one_model: str = ""
+    # S1 时间预算：既是异步等待上限，也是 HTTP 调用超时
+    system_one_timeout_ms: int = Field(default=200, ge=1)
 
     # System Two：OpenAI 兼容 Chat Completions；provider 为空或凭证不全 = 未接通（回退 UX-04）
     s2_provider: Literal["", "openai-compatible", "deepseek", "qwen"] = ""
