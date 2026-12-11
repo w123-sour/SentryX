@@ -293,12 +293,13 @@ class PlatformAuthorizer:
             if actor.role == "device":
                 # 设备只动本人：必须已识别，且不用 path/body 里的 elder_id 做依据
                 return actor.identity_mode == "verified" and actor.elder_id is not None
-            if actor.role != "staff":
+            if actor.role not in ("staff", "operator"):
                 return False
             body = arguments.get("body")
             elder_id = arguments.get("elder_id")
             if not isinstance(elder_id, str):
                 elder_id = getattr(body, "elder_id", None)
+            # operator 走 _can_read_elder 恒 True（全局）；staff 按楼栋关系判定
             return await self._can_read_elder(actor, elder_id)
         if operation in _SERVICES_OPS:
             if operation == "get_daily_report":

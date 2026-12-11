@@ -60,7 +60,8 @@ function Append-Utf8NoBom([string]$path, [string]$text) {
 # 读 .env 里的单值（声纹段用它取 token / 伪名密钥；缺键返回空串）
 function Get-EnvValue([string]$key) {
     # 只用行内空白：\s 会吞掉换行，把空值键下一行的注释当成值（如 VOICEPRINT_MODEL_PATH=）
-    $match = [regex]::Match($envText, "(?m)^[ \t]*$key[ \t]*=[ \t]*([^\r\n]*)$")
+    # \r?$ 兼容 CRLF 行尾：(?m)$ 只认 \n，不带 \r? 时 CRLF 行全部读空（bug 教训：声纹段被误跳过）
+    $match = [regex]::Match($envText, "(?m)^[ \t]*$key[ \t]*=[ \t]*([^\r\n]*)\r?$")
     if ($match.Success) { return $match.Groups[1].Value.Trim() }
     return ""
 }

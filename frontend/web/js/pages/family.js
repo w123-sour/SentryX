@@ -60,8 +60,16 @@ export function renderFamilyReport(container) {
                 host.append(el('div', { class: 'report-summary' }, r.summary || '—'));
                 const audioRow = el('div', { style: 'margin-top:16px;display:flex;align-items:center;gap:10px' });
                 if (FEATURES.reportAudio && r.audio_url) {
-                    const audio = el('audio', { controls: '', src: r.audio_url });
+                    // audio_url 为直连地址（自带 token，<audio src> 不带鉴权头）；加载失败退回文字摘要
+                    const audio = el('audio', { controls: '', preload: 'metadata', src: r.audio_url });
+                    audio.addEventListener('error', () => {
+                        audioRow.innerHTML = '';
+                        audioRow.append(el('span', { class: 'form-hint' }, '语音版暂时不可用，以上为文字摘要。'));
+                    });
                     audioRow.append(audio);
+                } else if (FEATURES.reportAudio) {
+                    // 降级态 family_report_ready：audio_url=null，无语音版是正常的，不出占位
+                    audioRow.append(el('span', { class: 'form-hint' }, '今日日报暂无语音版，以上为文字摘要。'));
                 } else {
                     const btn = el('button', { class: 'btn btn-ghost btn-sm', disabled: '' }, '▶ 收听语音日报');
                     audioRow.append(btn, pendingTag('reportAudio'));

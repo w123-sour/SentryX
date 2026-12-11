@@ -309,7 +309,8 @@ expose(
     roles=OP,
 )
 
-# 声纹：设备本人与护工都能操作；设备端 elder_id 由 AuthContext 注入，路径参数只作被检查对象
+# 声纹：设备本人与护工/运营都能操作；设备端 elder_id 由 AuthContext 注入，路径参数只作被检查对象
+# 护工按楼栋隔离（authorizer 资源级判定），运营全局
 expose(
     router,
     "platform",
@@ -318,7 +319,7 @@ expose(
     "enroll_voiceprint",
     VoiceprintEnrollOut,
     body=VoiceprintEnrollIn,
-    roles=("device", "staff"),
+    roles=("device", "staff", "operator"),
     idempotent=True,
 )
 expose(
@@ -329,5 +330,5 @@ expose(
     "revoke_voiceprint",
     VoiceprintRevokeOut,
     body=VoiceprintRevokeIn,
-    roles=("device", "staff"),
+    roles=("device", "staff", "operator"),
 )
