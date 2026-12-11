@@ -11,10 +11,10 @@ from sqlalchemy import Select, func, select, true
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 from sqlalchemy.orm import aliased
 
-from companion.care.api import Claim, Kind, Order, OrderList, WorkState
+from companion.care.api import Claim, Close, Kind, Order, OrderList, WorkState
 from companion.care.reminders import BUSINESS_TIMEZONE
 from companion.care.sql_receipts import ReceiptScope
-from companion.care.work_orders import ClaimReceipt
+from companion.care.work_orders import ClaimReceipt, CloseReceipt
 from companion.contracts.models import Page
 from companion.contracts.ports import AuthContext
 from companion.domain.models import WorkOrder
@@ -108,6 +108,12 @@ class PostgresWorkOrderRepository:
             row = await session.get(WorkOrder, order_id, with_for_update=True)
             yield WorkOrderClaimTransaction(session, order_id, row)
 
+    @asynccontextmanager
+    async def close_transaction(self, order_id: str) -> AsyncIterator["WorkOrderCloseTransaction"]:
+        async with self.sessions.begin() as session:
+            row = await session.get(WorkOrder, order_id, with_for_update=True)
+            yield WorkOrderCloseTransaction(session, order_id, row)
+
 
 @dataclass
 class WorkOrderClaimTransaction:
@@ -191,3 +197,58 @@ class SqlWorkOrderReads:
             assert isinstance(order_id, str)
             return await self.repository.get_order(actor, self.scope(actor), order_id)
         raise unavailable()
+
+
+@dataclass
+class WorkOrderCloseTransaction:
+    session: AsyncSession
+    order_id: str
+    row: WorkOrder | None
+
+    async def get_order(self) -> Order | None:
+        if self.row is None:
+            return None
+        try:
+            return order_from_row(self.row)
+        except ValidationError:
+            # Unmapped legacy rows have no complete Care contract or trusted routing metadata.
+            return None
+
+    async def get_close_receipt(self, actor_id: str, key: str) -> CloseReceipt | None:
+        scope = ReceiptScope("close_work_order", self.order_id, actor_id, key)
+        receipt = await scope.get(self.session)
+        if receipt is None:
+            return None
+        request = Close.model_validate(receipt.response["request"])
+        return CloseReceipt(
+            request.expected_version,
+            request.resolution,
+            Order.model_validate(receipt.response["result"]),
+        )
+
+    async def close_order(
+        self,
+        expected_version: int,
+        actor_id: str,
+        resolution: str,
+        closed_at: datetime,
+    ) -> Order | None:
+        if (
+            self.row is None
+            or self.row.status != "in_progress"
+            or self.row.assignee_id != actor_id
+            or self.row.version != expected_version
+        ):
+            return None
+        self.row.status = "closed"
+        self.row.closed_at = closed_at
+        self.row.resolution = resolution
+        self.row.version += 1
+        return order_from_row(self.row)
+
+    async def save_close_receipt(self, actor_id: str, key: str, receipt: CloseReceipt) -> None:
+        ReceiptScope("close_work_order", self.order_id, actor_id, key).save(
+            self.session,
+            Close(expected_version=receipt.expected_version, resolution=receipt.resolution),
+            receipt.order,
+        )
