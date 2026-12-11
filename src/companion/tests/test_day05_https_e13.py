@@ -6,10 +6,12 @@
 from __future__ import annotations
 
 import asyncio
+from pathlib import Path
 from typing import Any, cast
 
 from companion.config import Settings
 from companion.contracts.ports import AuthContext
+from companion.main import _tls_files_ready
 from companion.platform.api import BindingIn
 from companion.platform.port import PlatformPort
 from companion.platform.store import PlatformStore
@@ -86,6 +88,36 @@ def test_tls_config_defaults_empty_for_http_compat() -> None:
     settings = Settings(_env_file=None)
     assert settings.tls_certfile == ""
     assert settings.tls_keyfile == ""
+
+
+def test_tls_files_ready_needs_both_fields() -> None:
+    """两个字段任一为空都不启用 HTTPS，避免半配置。"""
+    assert _tls_files_ready("", "") is False
+    assert _tls_files_ready("deploy/dev-tls/cert.pem", "") is False
+    assert _tls_files_ready("", "deploy/dev-tls/key.pem") is False
+
+
+def test_tls_files_ready_rejects_missing_files() -> None:
+    """路径写了但盘上没有文件时退回 HTTP。
+
+    新人 clone 后 .env 已填路径、deploy/dev-tls 还是空目录，就是这一条守住的场景：
+    否则 uvicorn 会在加载证书时抛异常退出，报错与"环境没起来"混在一起。
+    """
+    missing_cert = "deploy/dev-tls/not-exist-cert.pem"
+    missing_key = "deploy/dev-tls/not-exist-key.pem"
+    assert _tls_files_ready(missing_cert, missing_key) is False
+
+
+def test_tls_files_ready_accepts_existing_pair(tmp_path: Path) -> None:
+    """两字段都有值且文件真实存在时才启用 HTTPS。"""
+    cert = tmp_path / "cert.pem"
+    key = tmp_path / "key.pem"
+    cert.write_text("dummy", encoding="utf-8")
+    key.write_text("dummy", encoding="utf-8")
+    assert _tls_files_ready(str(cert), str(key)) is True
+    # 只剩一个文件时同样退回 HTTP
+    key.unlink()
+    assert _tls_files_ready(str(cert), str(key)) is False
 
 
 # ---------- T3①：E13 撤销关闭重试 ----------
