@@ -22,10 +22,12 @@ from companion.care.api import (
     PlanChanges,
 )
 from companion.care.call_delivery import consume_call_delivery
+from companion.care.reminder_job import ReminderJob
 from companion.care.reminders import ReminderInstance, ensure_due_reminders
 from companion.care.scheduler import run_once
 from companion.care.sql_port import PostgresCareWrites
 from companion.care.sql_reminders import PostgresReminderRepository
+from companion.config import get_settings
 from companion.contracts.events import CallDelivery, CallDeliveryPayload, CallRequested
 from companion.contracts.ports import AuthContext, DeviceLoginIn, LoginIn, LoginOut
 from companion.domain import models
@@ -133,6 +135,28 @@ async def device(elder_id: str) -> str:
     return "test_device"
 
 
+class ScopedReminderRepository(PostgresReminderRepository):
+    """Keep scheduler tests from acting on other plans in the test database."""
+
+    def __init__(self, sessions: async_sessionmaker[AsyncSession], plan_id: str) -> None:
+        super().__init__(sessions)
+        self.plan_id = plan_id
+
+    async def list_plans_for_date(self, business_date: date) -> Sequence[Plan]:
+        return [
+            plan
+            for plan in await super().list_plans_for_date(business_date)
+            if plan.plan_id == self.plan_id
+        ]
+
+    async def list_waiting_reminders(self) -> Sequence[ReminderInstance]:
+        return [
+            reminder
+            for reminder in await super().list_waiting_reminders()
+            if reminder.plan_id == self.plan_id
+        ]
+
+
 class RecordingPublisher:
     def __init__(self) -> None:
         self.calls: list[CallRequested] = []
@@ -156,24 +180,9 @@ async def test_replay_restart_and_late_confirmation(care_db: CareDatabase) -> No
         authorize_elder=elder_allowed,
     )
 
-    class TestPlanRepository(PostgresReminderRepository):
-        async def list_plans_for_date(self, business_date: date) -> Sequence[Plan]:
-            return [
-                plan
-                for plan in await super().list_plans_for_date(business_date)
-                if plan.plan_id == plan_id
-            ]
-
-        async def list_waiting_reminders(self) -> Sequence[ReminderInstance]:
-            return [
-                reminder
-                for reminder in await super().list_waiting_reminders()
-                if reminder.plan_id == plan_id
-            ]
-
     async def tick() -> None:
         # Each tick simulates reconstruction of the repository after restart.
-        repo = TestPlanRepository(sessions)
+        repo = ScopedReminderRepository(sessions, plan_id)
         await run_once(
             clock=lambda: now,
             repository=repo,
@@ -450,3 +459,165 @@ async def test_confirm_reminder_through_http_and_postgres(care_db: CareDatabase)
             assert receipt.target_id == own.reminder_id
             assert receipt.idempotency_key == "http-confirm"
             assert receipt.response["request"] == body
+
+
+@pytest.mark.parametrize("outcome", ["confirmed", "deadline", "restart_after_deadline"])
+async def test_reminder_job_through_application_lifespan(
+    care_db: CareDatabase,
+    outcome: str,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    sessions, elder_id, plan_id = care_db
+    monkeypatch.setenv("DATABASE_URL", os.environ["TEST_DATABASE_URL"])
+    get_settings.cache_clear()
+    now = START
+    publisher = RecordingPublisher()
+    publisher.fail = False
+    pass_finished = asyncio.Event()
+
+    class LifecycleRepository(ScopedReminderRepository):
+        def __init__(self, factory: async_sessionmaker[AsyncSession]) -> None:
+            super().__init__(factory, plan_id)
+            self.passes = 0
+
+        async def list_waiting_reminders(self) -> Sequence[ReminderInstance]:
+            self.passes += 1
+            if self.passes == 2:
+                # The first pass has returned, including its database commit.
+                pass_finished.set()
+            return await super().list_waiting_reminders()
+
+    def job_factory(factory: async_sessionmaker[AsyncSession]) -> ReminderJob:
+        repo = LifecycleRepository(factory)
+        return ReminderJob(
+            repository=repo,
+            outbox=repo,
+            publisher=publisher,
+            resolve_device=device,
+            resolve_building=building,
+            clock=lambda: now,
+            poll_interval=timedelta(milliseconds=10),
+            call_validity=timedelta(minutes=5),
+        )
+
+    async def run_with_restart_at(minute: int) -> None:
+        nonlocal now
+        now = START + timedelta(minutes=minute)
+        pass_finished.clear()
+        app = create_app(care_reminder_job=job_factory)
+        async with app.router.lifespan_context(app):
+            await asyncio.wait_for(pass_finished.wait(), timeout=5)
+        assert not any(task.get_name() == "care-reminders" for task in asyncio.all_tasks())
+
+    try:
+        await run_with_restart_at(0)
+        (initial,) = publisher.calls
+        reminder_id = initial.payload.reference_id
+        if outcome == "confirmed":
+            writes = PostgresCareWrites(
+                sessions,
+                clock=lambda: START + timedelta(minutes=1),
+                resolve_building=building,
+                authorize_thread=thread_allowed,
+                authorize_elder=elder_allowed,
+            )
+            await writes.execute(
+                "confirm_reminder",
+                AuthContext(
+                    actor_id=elder_id,
+                    role="device",
+                    identity_mode="verified",
+                    elder_id=elder_id,
+                    device_id="test_device",
+                ),
+                {
+                    "elder_id": elder_id,
+                    "plan_id": plan_id,
+                    "idempotency_key": "confirmed",
+                    "body": ConfirmIn(
+                        reminder_id=reminder_id,
+                        result="confirmed",
+                        thread_id="authorized_thread",
+                    ),
+                },
+            )
+            for minute in (5, 10, 15):
+                await run_with_restart_at(minute)
+            expected_minutes = [0]
+        elif outcome == "deadline":
+            for minute in (5, 10, 15):
+                await run_with_restart_at(minute)
+            expected_minutes = [0, 5, 10]
+        else:
+            await run_with_restart_at(16)
+            expected_minutes = [0]
+
+        assert [call.occurred_at for call in publisher.calls] == [
+            START + timedelta(minutes=minute) for minute in expected_minutes
+        ]
+        assert {call.payload.reference_id for call in publisher.calls} == {reminder_id}
+        assert len({call.payload.call_id for call in publisher.calls}) == len(expected_minutes)
+
+        async with sessions() as session:
+            reminder = await session.get(models.ReminderInstance, reminder_id)
+            assert reminder is not None
+            orders = (
+                await session.scalars(
+                    select(models.WorkOrder).where(models.WorkOrder.source_event_id == reminder_id),
+                )
+            ).all()
+            if outcome == "confirmed":
+                assert reminder.state == "confirmed"
+                assert not orders
+            else:
+                assert reminder.state == "escalated"
+                (order,) = orders
+                minute = 15 if outcome == "deadline" else 16
+                assert order.created_at == START + timedelta(minutes=minute)
+    finally:
+        get_settings.cache_clear()
+
+
+async def test_job_survives_failed_pass_and_cancels_inflight_work(
+    monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    blocked = asyncio.Event()
+    finished = asyncio.Event()
+    attempts = 0
+
+    async def fake_pass(**arguments: object) -> None:
+        nonlocal attempts
+        attempts += 1
+        if attempts == 1:
+            raise RuntimeError("simulated database failure")
+        try:
+            blocked.set()
+            await asyncio.Future()
+        finally:
+            finished.set()
+
+    monkeypatch.setattr("companion.care.reminder_job.run_once", fake_pass)
+
+    def job_factory(factory: async_sessionmaker[AsyncSession]) -> ReminderJob:
+        repo = PostgresReminderRepository(factory)
+        return ReminderJob(
+            repository=repo,
+            outbox=repo,
+            publisher=RecordingPublisher(),
+            resolve_device=device,
+            resolve_building=building,
+            clock=lambda: START,
+            poll_interval=timedelta(milliseconds=1),
+            call_validity=timedelta(minutes=5),
+        )
+
+    app = create_app(care_reminder_job=job_factory)
+    async with app.router.lifespan_context(app):
+        await asyncio.wait_for(blocked.wait(), timeout=5)
+        assert "Care reminder pass failed" in caplog.text
+        # A blocked pass spans several configured intervals without another launch.
+        await asyncio.sleep(0.01)
+        assert attempts == 2
+        assert not finished.is_set()
+    assert finished.is_set()

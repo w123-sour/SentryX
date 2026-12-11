@@ -330,3 +330,43 @@ async def test_nonterminal_receipts_ignore_replays_and_older_states(
     replay = simulation.delivery_event("offline", "device_offline")
     assert await consume_call_delivery(replay, repository=simulation.outbox) == "ignored"
     assert simulation.outbox.delivery_writes == 1
+
+
+async def test_failed_reminder_does_not_block_other_reminders_in_job_mode(
+    simulation: SchedulerSimulation,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    await simulation.tick()
+    (first,) = simulation.repository.reminders.values()
+    second = first.model_copy(
+        update={
+            "reminder_id": "reminder_demo_02",
+            "elder_id": "elder_demo_b",
+            "plan_id": "plan_demo_02",
+        }
+    )
+    await simulation.repository.get_or_create(second)
+    simulation.clock.now += timedelta(minutes=5)
+
+    async def resolve_device_for_tick(elder_id: str) -> str:
+        if elder_id == first.elder_id:
+            raise TimeoutError("simulated device lookup failure")
+        return "pad_demo_02"
+
+    await run_once(
+        clock=simulation.clock,
+        repository=simulation.repository,
+        resolve_device=resolve_device_for_tick,
+        resolve_building=resolve_building,
+        call_validity=timedelta(minutes=1),
+        outbox=simulation.outbox,
+        publisher=simulation.publisher,
+        trace_id="trace_demo_scheduler",
+        continue_on_reminder_error=True,
+    )
+
+    assert "Care reminder processing failed" in caplog.text
+    assert [event.payload.reference_id for event in simulation.publisher.sends] == [
+        first.reminder_id,
+        second.reminder_id,
+    ]

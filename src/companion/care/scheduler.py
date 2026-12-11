@@ -1,5 +1,6 @@
 """Run one scheduling pass for medication reminders."""
 
+import logging
 from collections.abc import Awaitable, Callable, Sequence
 from datetime import date, datetime, timedelta
 from typing import Protocol
@@ -14,6 +15,8 @@ from companion.care.reminders import (
     ReminderRepository,
     ensure_due_reminders,
 )
+
+LOG = logging.getLogger(__name__)
 
 
 class SchedulerRepository(ReminderRepository, MissedDoseRepository, Protocol):
@@ -34,6 +37,7 @@ async def run_once(
     outbox: CallOutbox,
     publisher: CallPublisher,
     trace_id: str,
+    continue_on_reminder_error: bool = False,
 ) -> None:
     """Materialize today's due plans and process the outstanding reminders."""
     now = clock()
@@ -47,25 +51,59 @@ async def run_once(
         await ensure_due_reminders(plan, business_date, now=now, repository=repository)
 
     for reminder in await repository.list_waiting_reminders():
-        deadline = reminder.escalation_deadline
-        due = None
-        if clock() < deadline:
-            device_id = await resolve_device(reminder.elder_id)
-            if device_id is not None:
-                due = await dispatch_reminder(
-                    reminder,
-                    device_id=device_id,
-                    trace_id=trace_id,
-                    clock=clock,
-                    call_validity=call_validity,
-                    outbox=outbox,
-                    publisher=publisher,
-                )
-
-        # A missing device must not block escalation, even if lookup straddled the deadline.
-        if due is None and clock() >= deadline:
-            due = EscalationDue(reminder.reminder_id, deadline)
-        if due is not None:
-            await escalate_missed_dose(
-                due, clock=clock, repository=repository, resolve_building=resolve_building
+        try:
+            await _process_reminder(
+                reminder,
+                clock=clock,
+                repository=repository,
+                resolve_device=resolve_device,
+                resolve_building=resolve_building,
+                call_validity=call_validity,
+                outbox=outbox,
+                publisher=publisher,
+                trace_id=trace_id,
             )
+        except Exception as error:
+            if not continue_on_reminder_error:
+                raise
+            LOG.error(
+                "Care reminder processing failed trace_id=%s error_type=%s",
+                trace_id,
+                type(error).__name__,
+            )
+
+
+async def _process_reminder(
+    reminder: ReminderInstance,
+    *,
+    clock: Callable[[], datetime],
+    repository: SchedulerRepository,
+    resolve_device: Callable[[str], Awaitable[str | None]],
+    resolve_building: Callable[[str], Awaitable[str | None]],
+    call_validity: timedelta,
+    outbox: CallOutbox,
+    publisher: CallPublisher,
+    trace_id: str,
+) -> None:
+    deadline = reminder.escalation_deadline
+    due = None
+    if clock() < deadline:
+        device_id = await resolve_device(reminder.elder_id)
+        if device_id is not None:
+            due = await dispatch_reminder(
+                reminder,
+                device_id=device_id,
+                trace_id=trace_id,
+                clock=clock,
+                call_validity=call_validity,
+                outbox=outbox,
+                publisher=publisher,
+            )
+
+    # A missing device must not block escalation, even if lookup straddled the deadline.
+    if due is None and clock() >= deadline:
+        due = EscalationDue(reminder.reminder_id, deadline)
+    if due is not None:
+        await escalate_missed_dose(
+            due, clock=clock, repository=repository, resolve_building=resolve_building
+        )
