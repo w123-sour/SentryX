@@ -393,7 +393,8 @@ html[data-theme="night"] .sos-btn { background: var(--surface); }
 
 /* ---------- 联调面板 ---------- */
 .debug-panel {
-    position: fixed; left: .6rem; top: 3.6rem; z-index: 40;
+    /* 让开顶部语音横幅（横幅底约 7.3rem），联调面板不再遮住状态提示 */
+    position: fixed; left: .6rem; top: 7.6rem; z-index: 40;
     background: #2E2620; color: #EDE4D6; border-radius: .8rem;
     font-size: .7rem; width: 17rem; box-shadow: var(--shadow-pop);
 }

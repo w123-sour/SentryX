@@ -70,6 +70,8 @@ ELDERS: list[dict[str, Any]] = [
         "display_name": "张奶奶（教学）",
         "status": "active",
         "version": 1,
+        # ★ 双人间第二位长者也有人设：认领/声纹认出她时同样换形象（孙女→宵宫）
+        "persona_id": "persona_demo_01",
     },
 ]
 

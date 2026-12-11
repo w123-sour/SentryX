@@ -1,15 +1,16 @@
 """Platform-owned public endpoints and typed configuration records."""
 
 from datetime import datetime
-from typing import Literal
+from typing import Annotated, Literal
 
-from fastapi import APIRouter, HTTPException, Request, Response
+from fastapi import APIRouter, Depends, HTTPException, Request, Response
+from fastapi.security import HTTPAuthorizationCredentials
 from pydantic import Field, model_validator
 
 from companion.contracts.models import Contract, Id, Label, Page, Patch, Role, Status, Version
 from companion.contracts.models import Response as Result
 from companion.contracts.ports import AuthContext, Authorizer, DeviceLoginIn, LoginIn, LoginOut
-from companion.platform.http import ERROR_RESPONSES, Actor, envelope, expose, unavailable
+from companion.platform.http import ERROR_RESPONSES, Actor, bearer, envelope, expose, unavailable
 
 router = APIRouter(prefix="/api/v1", tags=["platform"])
 OP = ("operator",)
@@ -214,6 +215,57 @@ async def me(request: Request, actor: Actor) -> dict[str, object]:
     if persona is not None:
         actor = actor.model_copy(update={"persona": persona})
     return envelope(request, actor)
+
+
+class ClaimIn(Contract):
+    elder_id: Id
+
+
+class ClaimOption(Contract):
+    elder_id: Id
+    display_name: Label
+
+
+class ClaimOptions(Contract):
+    items: list[ClaimOption]
+
+
+@router.get("/auth/claim-options", response_model=Result[ClaimOptions], responses=ERROR_RESPONSES)
+async def claim_options(request: Request, actor: Actor) -> dict[str, object]:
+    """手动认领候选：本房间在住长者名单（设备端专用）。"""
+    if actor.role != "device":
+        raise HTTPException(403, "只有设备端可以认领身份。")
+    lister = getattr(authorizer(request), "claim_options", None)
+    if lister is None:
+        raise unavailable()
+    return envelope(request, {"items": await lister(actor)})
+
+
+@router.post("/auth/claim", response_model=Result[AuthContext], responses=ERROR_RESPONSES)
+async def claim(
+    request: Request,
+    actor: Actor,
+    body: ClaimIn,
+    credentials: Annotated[HTTPAuthorizationCredentials | None, Depends(bearer)],
+) -> dict[str, object]:
+    """手动认领：把本会话锁定到本房间某位长者（与声纹提升同一条校验路径）。
+
+    返回提升后的 AuthContext（含 persona），形状与 /auth/me 一致，前端可直接套用。
+    """
+    if actor.role != "device":
+        raise HTTPException(403, "只有设备端可以认领身份。")
+    promoter = getattr(authorizer(request), "promote_device_identity", None)
+    if promoter is None or credentials is None:
+        raise unavailable()
+    if not await promoter(credentials.credentials, body.elder_id):
+        raise HTTPException(403, "只能认领本房间的在住长者。")
+    refreshed = await authorizer(request).authenticate(credentials.credentials)
+    if refreshed is None:
+        raise HTTPException(401, "凭证无效或已过期。")
+    persona = await authorizer(request).persona_for(refreshed)
+    if persona is not None:
+        refreshed = refreshed.model_copy(update={"persona": persona})
+    return envelope(request, refreshed)
 
 
 def resource(

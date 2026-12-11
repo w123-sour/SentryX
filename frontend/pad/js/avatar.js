@@ -54,6 +54,7 @@ export function createPadAvatar(container, fallback) {
     let source;
     let speakingAudio;
     let mouthWeight = 0;
+    let pseudoSpeaking = false; // 本地 speechSynthesis 兜底：无法接分析器，用节奏驱动近似口型
     let renderPaused = false;
 
     function unlockAudio() {
@@ -80,8 +81,16 @@ export function createPadAvatar(container, fallback) {
         source?.disconnect();
         source = undefined;
         speakingAudio = undefined;
+        pseudoSpeaking = false;
         mouthWeight = 0;
         setMouth?.(0);
+    }
+
+    // 本地合成兜底口型：speechSynthesis 的音频进不了 WebAudio 分析器，
+    // 用双正弦节奏模拟说话开合，至少不是「蜡像念经」
+    function startPseudo() {
+        stopSpeaking();
+        pseudoSpeaking = true;
     }
 
     function startSpeaking(audio) {
@@ -98,7 +107,12 @@ export function createPadAvatar(container, fallback) {
     }
 
     function updateMouth() {
-        if (!speakingAudio || speakingAudio.paused || speakingAudio.ended
+        if (pseudoSpeaking) {
+            const t = performance.now() / 1000;
+            const syllable = Math.sin(t * 9.5) * 0.6 + Math.sin(t * 3.1) * 0.4;
+            const target = syllable > -0.2 ? 0.75 : 0.1;
+            mouthWeight += (target - mouthWeight) * 0.35;
+        } else if (!speakingAudio || speakingAudio.paused || speakingAudio.ended
             || speakingAudio.seeking || speakingAudio.readyState < HTMLMediaElement.HAVE_FUTURE_DATA) {
             mouthWeight = 0;
         } else {
@@ -214,7 +228,9 @@ export function createPadAvatar(container, fallback) {
 
     setModel(null);
     return {
-        setModel, startSpeaking, stopSpeaking,
+        setModel, startSpeaking, stopSpeaking, startPseudo,
+        // 语音唤醒等无指针手势的场景也尝试解锁音频上下文（kiosk 建议另配自动播放白名单）
+        unlock: unlockAudio,
         // 页面切到后台时暂停 3D 渲染（省电、防长时间挂机发热），回到前台再继续
         setPaused(v) { renderPaused = !!v; },
     };

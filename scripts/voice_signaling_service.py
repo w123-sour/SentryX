@@ -398,6 +398,17 @@ class FunAsrBridge:
         if self._reader is not None and not self._reader.done():
             self._reader.cancel()
 
+    async def restart(self) -> None:
+        """收尾本轮并重开连接：静默结束后会话仍能听下一轮，而不是一次性消费。"""
+        await self.close()
+        self._closed = False
+        self._sent = 0
+        self._seen = 0
+        self._partial = ""
+        self._last_key = None
+        self._clear_pending()
+        await self.open()
+
 
 @dataclass
 class Session:
@@ -525,6 +536,12 @@ class SignalingService:
                     break
                 elif kind == "tts":
                     await self._synthesize(ws, msg)
+                elif msg.get("event_type") == "speech.cancel.v1":
+                    # 前端退出对话（stopVoice）发 reason=stopped：回到待机唤醒检测。
+                    # interrupted 是「新回答替换旧回答」，对话仍在继续，不能重新入睡。
+                    payload = msg.get("payload") or {}
+                    if session is not None and payload.get("reason") == "stopped":
+                        self._resleep(session)
         except (ConnectionClosed, asyncio.CancelledError):
             pass
         except Exception:
@@ -751,6 +768,15 @@ class SignalingService:
             },
         )
 
+    def _resleep(self, session: Session) -> None:
+        """一轮对话结束（前端退出对话）：回到待机，音频重新只进唤醒检测。"""
+        if not session.awake:
+            return
+        session.awake = False
+        if self._wake is not None:
+            session.wake_stream = self._wake.new_stream()
+        LOG.info("设备回到待机唤醒检测：%s", session.device_code)
+
     async def _gate_wake(self, session: Session, chunk: bytes) -> bool:
         """待机阶段音频只进 KWS：未命中返回 False，不进 ASR、不做声纹、不落盘。"""
         if session.awake or self._wake is None or session.wake_stream is None:
@@ -779,7 +805,11 @@ class SignalingService:
             del session.pcm_tail[:overflow]
 
     async def _consume_audio(self, session: Session, track: MediaStreamTrack) -> None:
-        """把 Opus 解码后的音频重采样为 16k 单声道 PCM，按 60ms 送 FunASR。"""
+        """把 Opus 解码后的音频重采样为 16k 单声道 PCM，按 60ms 送 FunASR。
+
+        常驻循环：静默 3 秒只收尾本轮 ASR 并重开等下一轮，不退出任务——
+        否则会话第一轮后就「失聪」，唤醒词再也听不到（只能唤醒一次的根因）。
+        """
         resampler = av.AudioResampler(format="s16", layout="mono", rate=SAMPLE_RATE)
         buffer = bytearray()
         frames = 0
@@ -788,10 +818,13 @@ class SignalingService:
                 try:
                     frame = await asyncio.wait_for(track.recv(), timeout=3.0)
                 except TimeoutError:
-                    # 连续 3 秒没有新音频，视为本轮说话结束，触发 FunASR 收尾
-                    if frames > 0:
-                        LOG.info("音频静默 3 秒，结束本轮 ASR")
-                        break
+                    # 连续 3 秒没有新音频：收尾本轮 ASR；待机阶段没送过音频则不必重开
+                    if frames > 0 and session.awake:
+                        LOG.info("音频静默 3 秒，收尾本轮 ASR 并重开等下一轮")
+                        frames = 0
+                        buffer.clear()
+                        with contextlib.suppress(Exception):
+                            await session.asr.restart()
                     continue
                 if frames == 0:
                     LOG.info("收到首帧音频：%s Hz %s", frame.sample_rate, frame.layout.name)
