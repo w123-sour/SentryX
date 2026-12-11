@@ -7,7 +7,13 @@ from collections.abc import AsyncIterator
 
 from httpx import ASGITransport, AsyncClient
 
-from companion.contracts.ports import AuthContext, DeviceLoginIn, LoginIn, LoginOut
+from companion.contracts.ports import (
+    AuthContext,
+    DeviceLoginIn,
+    LoginIn,
+    LoginOut,
+    PersonaRef,
+)
 from companion.dialogue.api import DialogueIn
 from companion.dialogue.port import DialoguePort
 from companion.dialogue.rules import RuleEngine
@@ -52,6 +58,9 @@ class FakeAuth:
         return None
 
     async def login_device(self, payload: DeviceLoginIn) -> LoginOut | None:
+        return None
+
+    async def persona_for(self, actor: AuthContext) -> PersonaRef | None:
         return None
 
 
