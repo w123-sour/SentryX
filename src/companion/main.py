@@ -12,6 +12,7 @@ from pathlib import Path
 
 import uvicorn
 from fastapi import FastAPI, HTTPException, Request, Response
+from fastapi.responses import HTMLResponse
 from fastapi.staticfiles import StaticFiles
 
 from companion.care.api import router as care_router
@@ -807,6 +808,18 @@ def create_app(
             )
 
     if pad_dist is not None:
+        # Pad 配置注入：读取 index.html 后替换占位值，把 Settings 里的 pad_idle_timeout_sec
+        # 注入给前端 window.__PAD_CONFIG__。必须在 StaticFiles mount 之前注册，否则被根挂载遮蔽。
+        @app.get("/pad", response_class=HTMLResponse)
+        async def pad_index() -> HTMLResponse:
+            html_path = pad_dist / "index.html"
+            raw = html_path.read_text(encoding="utf-8")
+            raw = raw.replace(
+                "window.__PAD_CONFIG__ = {idleTimeoutSec: 10};",
+                f"window.__PAD_CONFIG__ = {{idleTimeoutSec: {_settings.pad_idle_timeout_sec}}};",
+            )
+            return HTMLResponse(content=raw)
+
         app.mount("/pad", StaticFiles(directory=pad_dist, html=True), name="pad")
     if web_dist is not None:
         app.mount("/", StaticFiles(directory=web_dist, html=True), name="web")

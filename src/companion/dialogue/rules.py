@@ -36,6 +36,20 @@ MEDIA_KEYWORDS: tuple[str, ...] = (
     "放个",
 )
 HELP_KEYWORDS: tuple[str, ...] = ("快来帮我", "来人", "求助", "帮我一下", "帮帮我", "需要帮助")
+# 待机/关闭类指令：直接回 client_action.standby，让前端切回待机
+STANDBY_KEYWORDS: tuple[str, ...] = (
+    "关闭",
+    "退出",
+    "别说话",
+    "别说了",
+    "休息吧",
+    "回去",
+    "安静点",
+    "停止",
+    "等一下",
+    "先不说",
+    "待会再说",
+)
 
 UX_04 = "我现在暂时答不上来，您可以稍后重试或先使用文字。"
 UX_08 = "暂时没能提交，请使用社区呼叫渠道。"
@@ -74,6 +88,8 @@ class RuleEngine:
 
         if any(keyword in normalized for keyword in WEATHER_KEYWORDS):
             return await self._weather_rule(actor)
+        if any(keyword in normalized for keyword in STANDBY_KEYWORDS):
+            return self._standby_rule()
         if actor.elder_id is not None and any(
             keyword in normalized for keyword in ("药", "吃药", "用药")
         ):
@@ -91,6 +107,8 @@ class RuleEngine:
 
         if intent is Intent.WEATHER:
             return await self._weather_rule(actor)
+        if intent is Intent.STANDBY:
+            return self._standby_rule()
         if intent is Intent.MEDICATION and actor.elder_id is not None:
             return await self._medication_rule(actor)
         if intent in {Intent.OPERA, Intent.MOVIE}:
@@ -174,4 +192,14 @@ class RuleEngine:
             tool_calls=("care.work_order.create",),
             work_order_created=True,
             ux_code="UX-09",
+        )
+
+    @staticmethod
+    def _standby_rule() -> RuleOutcome:
+        """用户说'关闭/退出/别说了' → 直接回待机，不调大模型。"""
+        return RuleOutcome(
+            rule_id="session.standby",
+            route="direct",
+            reply_text="好的，我先休息啦～说一声小伴小伴我就回来。",
+            client_action=MediaAction(type="standby"),
         )

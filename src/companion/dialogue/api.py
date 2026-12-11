@@ -20,7 +20,7 @@ class DialogueIn(Contract):
 
 
 class MediaAction(Contract):
-    type: Literal["play", "pause", "resume", "next", "set_volume"]
+    type: Literal["play", "pause", "resume", "next", "set_volume", "standby"]
     media_id: Id | None = None
     volume: Score | None = None
 

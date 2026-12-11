@@ -101,6 +101,9 @@ class Settings(BaseSettings):
     wechat_token: str = ""
     wechat_encoding_aes_key: str = ""
 
+    # Pad 前端配置：对话播报完后多少秒无新对话自动回待机（麦不关，只进 KWS 检测）
+    pad_idle_timeout_sec: int = Field(default=10, ge=0, le=600)
+
     # Agent 约束
     max_tool_calls: int = Field(default=8, ge=1, le=32)
 
