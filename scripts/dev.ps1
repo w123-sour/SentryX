@@ -443,10 +443,14 @@ Write-Host "══════════════════════�
 Write-Host "  访问地址（复制到浏览器）" -ForegroundColor Cyan
 Write-Host "═══════════════════════════════════════════════════════════" -ForegroundColor Cyan
 Write-Host ""
-Write-Host "  https://127.0.0.1:8000/       登录页（运营/护工/医生/家属/平板）" -ForegroundColor White
-Write-Host "  https://127.0.0.1:8000/docs   FastAPI Swagger 文档" -ForegroundColor White
+Write-Host "  管理后台（登录页）：" -ForegroundColor White
+Write-Host "    https://127.0.0.1:8000/     运营 / 护工 / 医生 / 家属 用这里登" -ForegroundColor White
+Write-Host "  平板端（数字人）：" -ForegroundColor White
+Write-Host "    https://127.0.0.1:8000/pad/?device=pad_demo_01   长者设备，自动登录" -ForegroundColor White
+Write-Host "  Swagger 文档：" -ForegroundColor White
+Write-Host "    https://127.0.0.1:8000/docs" -ForegroundColor White
 Write-Host ""
-Write-Host "  ⚠ 不要用 https://0.0.0.0:8000  —— 0.0.0.0 是服务端监听地址，客户端连 127.0.0.1 或 localhost" -ForegroundColor Yellow
+Write-Host "  ⚠ 不要用 https://0.0.0.0:8000  —— 0.0.0.0 是服务端监听地址，客户端必须连 127.0.0.1" -ForegroundColor Yellow
 Write-Host "  ⚠ 自签证书首次访问会弹警告     —— 点「高级」→「继续前往」即可，开发环境不用换正式证书" -ForegroundColor Yellow
 Write-Host ""
 # 防火墙自检：Public profile 下 Block python.exe 会导致 LISTENING 但连不上
