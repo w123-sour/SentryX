@@ -52,7 +52,7 @@ class _FakeConn:
 
 def test_guard_passes_when_no_nulls(migration: ModuleType) -> None:
     conn = _FakeConn({})
-    migration.assert_no_nulls(conn)  # type: ignore[attr-defined]
+    migration.assert_no_nulls(conn)
     assert len(conn.queries) == 4  # 四列都查过
 
 
@@ -63,11 +63,11 @@ def test_guard_passes_when_no_nulls(migration: ModuleType) -> None:
 def test_guard_blocks_with_null_count(migration: ModuleType, table_column: str) -> None:
     conn = _FakeConn({table_column: 7})
     with pytest.raises(RuntimeError, match=rf"{table_column} has 7 NULL rows"):
-        migration.assert_no_nulls(conn)  # type: ignore[attr-defined]
+        migration.assert_no_nulls(conn)
 
 
 def test_guard_reports_first_offender(migration: ModuleType) -> None:
     """多列同时有 NULL 时报第一个，错误信息带表名和数量，不吞。"""
     conn = _FakeConn({"elders.name": 3, "personas.name": 5})
     with pytest.raises(RuntimeError, match=re.escape("elders.name has 3 NULL rows")):
-        migration.assert_no_nulls(conn)  # type: ignore[attr-defined]
+        migration.assert_no_nulls(conn)

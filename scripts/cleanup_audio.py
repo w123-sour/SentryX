@@ -66,15 +66,47 @@ def append_audit(audit_path: Path, record: dict[str, object]) -> None:
         fp.write(json.dumps(record, ensure_ascii=False) + "\n")
 
 
+DELETE_ATTEMPTS = 3
+DELETE_RETRY_DELAY_S = 0.1
+
+
+def _delete_with_retry(path: Path, *, attempts: int = DELETE_ATTEMPTS) -> tuple[bool, str | None]:
+    """★ 删除带重试：文件被临时占用时短暂重试，返回 (成功, 错误信息)。
+
+    重试耗尽仍失败不抛异常——让本轮其余文件继续处理、常驻循环不中断；
+    文件还在过期列表里，下一轮会再试。失败原因写进审计，绝不记成 deleted。
+    """
+    last_error: str | None = None
+    for attempt in range(1, attempts + 1):
+        try:
+            path.unlink()
+            return True, None
+        except OSError as exc:
+            last_error = f"{type(exc).__name__}: {exc}"
+            if attempt < attempts:
+                time.sleep(DELETE_RETRY_DELAY_S * attempt)
+    return False, last_error
+
+
 def sweep_once(root: Path, ttl_hours: float, audit_path: Path, *, dry_run: bool) -> int:
-    """★ 跑一轮清理；返回处理条数。删除前先写审计（先记后删，失败不吞）。"""
+    """★ 跑一轮清理；返回本轮处理（尝试）条数。
+
+    审计字段在删除前采集（删后文件没了，stat 会失败），但 action 按删除的
+    真实结果落盘：删成功 deleted、重试耗尽 delete_failed（带 error）、
+    dry-run would_delete。绝不留"记了 deleted 却没删掉"的假记录。
+    """
     now = time.time()
     targets = expired_files(root, ttl_hours, now=now)
     for path in targets:
         record = audit_record(path, root, now, "would_delete" if dry_run else "deleted")
+        if dry_run:
+            record["action"] = "would_delete"
+        else:
+            ok, error = _delete_with_retry(path)
+            record["action"] = "deleted" if ok else "delete_failed"
+            if error is not None:
+                record["error"] = error
         append_audit(audit_path, record)
-        if not dry_run:
-            path.unlink()
         LOG.info("audio cleanup: %s (%s)", record["action"], record["path"])
     return len(targets)
 
