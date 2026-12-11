@@ -3,10 +3,12 @@
 import asyncio
 import os
 from collections.abc import AsyncIterator, Sequence
+from contextlib import asynccontextmanager
 from datetime import UTC, date, datetime, timedelta
 from uuid import uuid4
 
 import pytest
+from httpx import ASGITransport, AsyncClient
 from sqlalchemy import delete, func, select
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker, create_async_engine
 
@@ -20,21 +22,22 @@ from companion.care.api import (
     PlanChanges,
 )
 from companion.care.call_delivery import consume_call_delivery
-from companion.care.reminders import ReminderInstance
+from companion.care.reminders import ReminderInstance, ensure_due_reminders
 from companion.care.scheduler import run_once
 from companion.care.sql_port import PostgresCareWrites
 from companion.care.sql_reminders import PostgresReminderRepository
 from companion.contracts.events import CallDelivery, CallDeliveryPayload, CallRequested
-from companion.contracts.ports import AuthContext
+from companion.contracts.ports import AuthContext, DeviceLoginIn, LoginIn, LoginOut
 from companion.domain import models
+from companion.main import create_app
 from companion.platform.http import ContractError
 
 START = datetime(2026, 12, 7, 0, 0, tzinfo=UTC)
 CareDatabase = tuple[async_sessionmaker[AsyncSession], str, str]
 
 
-@pytest.fixture
-async def care_db() -> AsyncIterator[CareDatabase]:
+@asynccontextmanager
+async def care_database() -> AsyncIterator[CareDatabase]:
     url = os.getenv("TEST_DATABASE_URL")
     if not url:
         pytest.skip("TEST_DATABASE_URL must point to a migrated PostgreSQL test database")
@@ -106,6 +109,12 @@ async def care_db() -> AsyncIterator[CareDatabase]:
                 await session.execute(delete(models.Elder).where(models.Elder.elder_id == elder_id))
         finally:
             await engine.dispose()
+
+
+@pytest.fixture
+async def care_db() -> AsyncIterator[CareDatabase]:
+    async with care_database() as database:
+        yield database
 
 
 async def building(elder_id: str) -> str:
@@ -306,3 +315,138 @@ async def test_approval_version_and_key_are_scoped_to_request(care_db: CareDatab
         assert plan is not None and plan.version == 3 and plan.schedule_times == ["09:00"]
         saved_stale = await session.get(models.MedicationPlanChange, stale.change_id)
         assert saved_stale is not None and saved_stale.status == "pending"
+
+
+class ConfirmationAuthorizer:
+    """Supply a verified device session while leaving resource checks to Care."""
+
+    def __init__(self, actor: AuthContext) -> None:
+        self.actor = actor
+
+    async def authenticate(self, token: str) -> AuthContext | None:
+        return self.actor if token == "verified-device" else None
+
+    async def authorize(
+        self,
+        actor: AuthContext,
+        operation: str,
+        arguments: dict[str, object],
+    ) -> bool:
+        return operation == "confirm_reminder" and actor.role == "device"
+
+    async def login(self, payload: LoginIn) -> LoginOut | None:
+        return None
+
+    async def login_device(self, payload: DeviceLoginIn) -> LoginOut | None:
+        return None
+
+
+async def test_confirm_reminder_through_http_and_postgres(care_db: CareDatabase) -> None:
+    sessions, elder_id, plan_id = care_db
+    async with care_database() as (_, other_elder, other_plan):
+        repo = PostgresReminderRepository(sessions)
+        plans = {
+            plan.plan_id: plan
+            for plan in await repo.list_plans_for_date(START.date())
+            if plan.plan_id in (plan_id, other_plan)
+        }
+        (own,) = await ensure_due_reminders(
+            plans[plan_id],
+            START.date(),
+            now=START,
+            repository=repo,
+        )
+        (other,) = await ensure_due_reminders(
+            plans[other_plan],
+            START.date(),
+            now=START,
+            repository=repo,
+        )
+        actor = AuthContext(
+            actor_id=elder_id,
+            role="device",
+            identity_mode="verified",
+            elder_id=elder_id,
+            device_id="http-test-device",
+        )
+        owners = {"own-thread": elder_id, "other-thread": other_elder}
+
+        async def authorize_thread(thread_id: str, context: AuthContext) -> bool:
+            return owners.get(thread_id) == context.elder_id
+
+        writes = PostgresCareWrites(
+            sessions,
+            clock=lambda: START + timedelta(minutes=1),
+            resolve_building=building,
+            authorize_thread=authorize_thread,
+            authorize_elder=elder_allowed,
+        )
+        app = create_app(
+            authorizer=ConfirmationAuthorizer(actor),
+            domain_ports={"care": writes},
+        )
+
+        def confirm_path(reminder: ReminderInstance) -> str:
+            return f"/api/v1/elders/{reminder.elder_id}/medications/{reminder.plan_id}/confirm"
+
+        headers = {"Authorization": "Bearer verified-device", "Idempotency-Key": "http-confirm"}
+        body = {"reminder_id": own.reminder_id, "thread_id": "own-thread", "result": "confirmed"}
+        async with AsyncClient(transport=ASGITransport(app=app), base_url="https://test") as client:
+            confirmed = await client.post(confirm_path(own), json=body, headers=headers)
+            assert confirmed.status_code == 200, confirmed.text
+            confirmed_data = confirmed.json()["data"]
+            assert confirmed_data["state"] == "confirmed"
+            assert confirmed_data["last_outcome"] == "confirmed"
+
+            replay = await client.post(confirm_path(own), json=body, headers=headers)
+            assert replay.status_code == 200
+            assert replay.json()["data"] == confirmed_data
+
+            changed = await client.post(
+                confirm_path(own),
+                json={**body, "result": "not_taken"},
+                headers=headers,
+            )
+            assert changed.status_code == 409
+            assert changed.json()["error"]["code"] == "IDEMPOTENCY_CONFLICT"
+
+            forbidden_requests = [
+                (confirm_path(other), {**body, "reminder_id": other.reminder_id}),
+                (confirm_path(own), {**body, "reminder_id": other.reminder_id}),
+                (confirm_path(own), {**body, "thread_id": "other-thread"}),
+            ]
+            for path, forbidden_body in forbidden_requests:
+                denied = await client.post(path, json=forbidden_body, headers=headers)
+                assert denied.status_code == 403
+                assert denied.json()["error"]["code"] == "FORBIDDEN"
+
+            # Authorization must be evaluated again even when the exact receipt already exists.
+            del owners["own-thread"]
+            revoked = await client.post(confirm_path(own), json=body, headers=headers)
+            assert revoked.status_code == 403
+
+        async with sessions() as session:
+            stored = await session.get(models.ReminderInstance, own.reminder_id)
+            assert stored is not None
+            assert (stored.state, stored.last_outcome) == ("confirmed", "confirmed")
+            untouched = await session.get(models.ReminderInstance, other.reminder_id)
+            assert untouched is not None
+            assert (untouched.state, untouched.last_outcome, untouched.updated_at) == (
+                "waiting",
+                None,
+                other.updated_at,
+            )
+            receipt = (
+                await session.scalars(
+                    select(models.CareIdempotencyReceipt).where(
+                        models.CareIdempotencyReceipt.operation == "confirm_reminder",
+                        models.CareIdempotencyReceipt.target_id.in_(
+                            (own.reminder_id, other.reminder_id)
+                        ),
+                    )
+                )
+            ).one()
+            assert receipt.actor_id == elder_id
+            assert receipt.target_id == own.reminder_id
+            assert receipt.idempotency_key == "http-confirm"
+            assert receipt.response["request"] == body
