@@ -42,23 +42,30 @@ def fact_fingerprint(facts: Sequence[Mapping[str, object]]) -> str:
     return sha256("\n".join(rows).encode("utf-8")).hexdigest()
 
 
-class DailyReportRepo:
-    """按 (elder_id, business_date) 存一条有效日报；重生成收敛到同一条。
+class DailyReportStore(Protocol):
+    """日报仓储契约（内存/SQL 双实现同契约）：指纹与日报同键存取，不进公开 DTO。"""
 
-    指纹与日报同键存取（不进公开 DTO）：重放比对指纹相同不升版本、不重合成。
-    """
+    async def get(self, elder_id: str, business_date: date) -> DailyReport | None: ...
+
+    async def fingerprint_of(self, elder_id: str, business_date: date) -> str | None: ...
+
+    async def save(self, report: DailyReport, *, fingerprint: str) -> DailyReport: ...
+
+
+class DailyReportRepo:
+    """按 (elder_id, business_date) 存一条有效日报；重生成收敛到同一条（内存版）。"""
 
     def __init__(self) -> None:
         self._reports: dict[tuple[str, date], DailyReport] = {}
         self._fingerprints: dict[tuple[str, date], str] = {}
 
-    def get(self, elder_id: str, business_date: date) -> DailyReport | None:
+    async def get(self, elder_id: str, business_date: date) -> DailyReport | None:
         return self._reports.get((elder_id, business_date))
 
-    def fingerprint_of(self, elder_id: str, business_date: date) -> str | None:
+    async def fingerprint_of(self, elder_id: str, business_date: date) -> str | None:
         return self._fingerprints.get((elder_id, business_date))
 
-    def save(self, report: DailyReport, *, fingerprint: str) -> DailyReport:
+    async def save(self, report: DailyReport, *, fingerprint: str) -> DailyReport:
         key = (report.elder_id, report.business_date)
         self._reports[key] = report
         self._fingerprints[key] = fingerprint
@@ -74,7 +81,7 @@ class ReportService:
 
     def __init__(
         self,
-        repo: DailyReportRepo,
+        repo: DailyReportStore,
         care: DailyFactsGateway,
         tts: TtsAdapter | None = None,
         settings: Settings | None = None,
@@ -94,9 +101,12 @@ class ReportService:
     ) -> DailyReport:
         facts = await self._care.daily_facts(elder_id, business_date)
         fingerprint = fact_fingerprint(facts)
-        stored = self._repo.get(elder_id, business_date)
-        if stored is not None and self._repo.fingerprint_of(elder_id, business_date) == fingerprint:
-            return stored
+        stored = await self._repo.get(elder_id, business_date)
+        if (
+            stored is not None
+            and await self._repo.fingerprint_of(elder_id, business_date) == fingerprint
+        ):
+            return await self._restore_audio(stored, binding_version, actor_id)
         key = (elder_id, business_date)
         self._audio.pop(key, None)  # 事实已变，旧音频一律作废
         if not facts:
@@ -106,7 +116,7 @@ class ReportService:
                 business_date=business_date,
                 status="empty",
             )
-            return self._repo.save(report, fingerprint=fingerprint)
+            return await self._repo.save(report, fingerprint=fingerprint)
         prior_version = stored.report_version if stored is not None and stored.report_version else 0
         summary = build_summary(facts)
         audio_url = await self._synthesize(
@@ -121,7 +131,28 @@ class ReportService:
             audio_url=audio_url,
             report_version=prior_version + 1,
         )
-        return self._repo.save(report, fingerprint=fingerprint)
+        return await self._repo.save(report, fingerprint=fingerprint)
+
+    async def _restore_audio(
+        self,
+        stored: DailyReport,
+        binding_version: int | None,
+        actor_id: str,
+    ) -> DailyReport:
+        """同指纹直取存量日报；但曾有音频而字节缺失（如进程重启、SQL 仓储跨进程）
+        → 补合成恢复音频，**不升版本**（"补音频不升版"冻结口径）。
+        当初降级纯文字（audio_url 为空）的维持降级，不反复打 TTS。"""
+        key = (stored.elder_id, stored.business_date)
+        if stored.status != "ready" or stored.audio_url is None or key in self._audio:
+            return stored
+        audio_url = await self._synthesize(
+            stored.elder_id, stored.business_date, binding_version, stored.summary or "", actor_id
+        )
+        if audio_url is None:
+            return stored
+        restored = stored.model_copy(update={"audio_url": audio_url})
+        prior_fp = await self._repo.fingerprint_of(stored.elder_id, stored.business_date)
+        return await self._repo.save(restored, fingerprint=prior_fp or "")
 
     def audio_bytes(self, elder_id: str, business_date: date) -> bytes | None:
         """直调合同（消费方：platform /report-audio 端点，PR#94 回签按位置参数直调本方法）。
