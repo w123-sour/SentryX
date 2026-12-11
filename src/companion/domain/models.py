@@ -512,6 +512,9 @@ class DailyReport(Base):
     summary: Mapped[str | None] = mapped_column(Text, nullable=True)
     audio_url: Mapped[str | None] = mapped_column(String(512), nullable=True)
     report_version: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    # services 域 ReportService.synthesize 计算的 daily_facts 列表 SHA-256 指纹。
+    # facts 变了但 summary 没变时，服务端据此判定"要不要 bump report_version"。
+    facts_fingerprint: Mapped[str | None] = mapped_column(String(64), nullable=True)
     created_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), server_default=func.now(), nullable=False
     )

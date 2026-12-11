@@ -246,6 +246,19 @@
         "SpeechCancelPayload": {
           "additionalProperties": false,
           "properties": {
+            "asr_turn_id": {
+              "anyOf": [
+                {
+                  "pattern": "^[A-Za-z0-9_-]{1,64}$",
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null,
+              "title": "Asr Turn Id"
+            },
             "reason": {
               "enum": [
                 "interrupted",
