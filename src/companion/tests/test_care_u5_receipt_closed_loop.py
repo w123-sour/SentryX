@@ -1,12 +1,14 @@
 """U5 来电回执闭环：call.response.v1 → care 域 delivery 落库。
 
 真库里 consume_call_delivery 的读写语义已由 test_care_day05_postgres 覆盖，
-这里只钉三件生产装配上的事：
+这里只钉四件生产装配上的事：
 1. 回执字段原样搬到 delivery 口径（call_id/event_id/occurred_at 不能丢）；
 2. _on_call_response 真的把回执交给了 care 仓储（不是收下就扔）；
-3. 畸形事件不炸进程（设备侧脏数据不能让 WS 循环挂掉）。
+3. 畸形事件不炸进程（设备侧脏数据不能让 WS 循环挂掉）；
+4. 落库日志带 trace_id（平板回填后与调度侧同一条，否则 grep 不出一条链路）。
 """
 
+import logging
 from datetime import UTC, datetime
 
 import pytest
@@ -106,3 +108,26 @@ async def test_malformed_response_is_ignored(monkeypatch: pytest.MonkeyPatch) ->
     await _on_call_response({"event_type": "call.response.v1", "payload": {}})
 
     assert fake.locked == []
+
+
+async def test_receipt_log_carries_trace_id(
+    monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    """落库日志必须带 trace_id：平板已回填同一条 trace，不打出来就 grep 不到链路。"""
+    fake = _FakeRepository()
+    monkeypatch.setattr(main_module, "PostgresReminderRepository", lambda sessions: fake)
+    monkeypatch.setattr(main_module.app.state, "session_factory", object(), raising=False)
+
+    with caplog.at_level(logging.INFO, logger="companion.main"):
+        await _on_call_response(
+            {
+                "event_id": "evt_accepted",
+                "event_type": "call.response.v1",
+                "occurred_at": NOW.isoformat(),
+                "trace_id": "trace_001",
+                "payload": {"call_id": "call_001", "status": "accepted"},
+            }
+        )
+
+    assert "trace_001" in caplog.text
+    assert "updated" in caplog.text
