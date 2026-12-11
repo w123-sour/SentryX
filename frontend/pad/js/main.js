@@ -71,14 +71,21 @@ function resolveDeviceId() {
     return localStorage.getItem('pad.device') || 'pad_demo_01';
 }
 
-// 身份展示：AuthContext 只有 identity_mode + elder_id，没有 display_name
 // generic=还没认出人（双人间待声纹），verified=已锁定本人
 function renderIdentity(me) {
+    const verified = me?.identity_mode === 'verified';
+    const sameElder = me?.elder_id && me.elder_id === state.elder?.elder_id
+        && me.device_id === state.elder?.device_id
+        && me.binding_version === state.elder?.binding_version;
     state.elder = me;
-    state.persona = me?.persona || state.persona;
+    if (!verified) {
+        state.persona = null;
+    } else if (Object.hasOwn(me, 'persona') || !sameElder) {
+        state.persona = me.persona ?? null;
+    }
+    avatar.setModel(state.persona?.vrm_ref);
     const nameEl = $('elder-name');
     if (!nameEl) return;
-    const verified = me?.identity_mode === 'verified';
     if (verified) {
         nameEl.textContent = `已识别：${me.elder_id || me.actor_id}`;
         nameEl.dataset.identity = 'verified';
@@ -114,9 +121,16 @@ function renderVoiceStrip(verified, me) {
 
 // 提升发生在「下一次已鉴权请求」：声纹判定回来前，启动时那次 /auth/me 还是 generic
 // 所以这里主动再问一次，把 generic → verified 的变化显示出来
+let appliedIdentityRequest = 0;
+let identityRequest = 0;
 async function refreshIdentity() {
+    const request = ++identityRequest;
     try {
-        renderIdentity(await padMe());
+        const me = await padMe();
+        if (request > appliedIdentityRequest) {
+            appliedIdentityRequest = request;
+            renderIdentity(me);
+        }
         return true;
     } catch (err) {
         console.warn('[identity] 刷新失败:', err.message);
@@ -215,8 +229,6 @@ async function boot() {
     // Fallback: mock
     bootStatus.textContent = '后端未连接，使用演示模式';
     await new Promise(r => setTimeout(r, 800));
-    state.elder = MOCK_ME_DEVICE_A;
-    state.persona = MOCK_ME_DEVICE_A.persona;
     renderIdentity(MOCK_ME_DEVICE_A); // ★ 复用统一入口，声纹条一并更新（演示模式也认出长者）
     showView('chat');
     greet();
