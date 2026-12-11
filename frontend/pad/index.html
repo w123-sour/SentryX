@@ -68,6 +68,19 @@
     </footer>
 </section>
 
+<!-- ========== U5 主动来电浮层 ========== -->
+<div id="call-overlay" hidden style="position:fixed;inset:0;background:rgba(0,0,0,.55);z-index:999;display:flex;align-items:center;justify-content:center;">
+    <div style="background:#fff;border-radius:20px;padding:36px 48px;text-align:center;box-shadow:0 8px 40px rgba(0,0,0,.2);max-width:360px;">
+        <div style="font-size:64px;margin-bottom:16px;">📞</div>
+        <h2 style="font-size:28px;margin:0 0 8px;">有呼叫</h2>
+        <div id="call-purpose" style="font-size:20px;color:#666;margin-bottom:24px;">—</div>
+        <div style="display:flex;gap:16px;justify-content:center;">
+            <button onclick="declineCall()" style="padding:12px 32px;font-size:20px;background:#e74c3c;color:#fff;border:none;border-radius:12px;cursor:pointer;">拒接</button>
+            <button onclick="acceptCall()" style="padding:12px 32px;font-size:20px;background:#27ae60;color:#fff;border:none;border-radius:12px;cursor:pointer;">接听</button>
+        </div>
+    </div>
+</div>
+
 <!-- ========== 用药提醒弹窗 ========== -->
 <section id="view-medication" class="view modal">
     <div class="modal-card">

@@ -46,6 +46,8 @@ const state = {
         speaking: false, playback: null, ttsPending: null,
         // 对话空闲超时计时器：播报完后 N 秒无新对话 → 自动回待机
         idleTimer: null,
+        // 来电状态（U5）：call={callId, purpose, timer}；null=无来电
+        call: null,
     },
     // 播放进度：session_id / position_seconds / sequence 由 playback 授权返回
     playback: { mediaId: null, sessionId: null, sequence: 0, position: 0, timer: null },
@@ -386,6 +388,7 @@ function connectSignaling() {
             let msg;
             try { msg = JSON.parse(ev.data); } catch { return; }
             if (msg.event_type === 'speech.transcript.v1') handleTranscript(msg.payload || {});
+            else if (msg.event_type === 'call.requested.v1') showIncomingCall(msg.payload || {});
             else if (msg.type === 'wake') handleWake(msg);
             else if (msg.type === 'tts_audio') handleTtsAudio(msg);
             else if (msg.type === 'tts_error') handleTtsError(msg);
@@ -436,6 +439,48 @@ function sendVoiceEvent(eventType, payload) {
         console.warn('[voice] 事件发送失败:', err.message);
         return false;
     }
+}
+
+// ========== U5 主动来电（care 调度 → companion push_event → 平板响铃） ==========
+
+/** companion 推来 call.requested.v1 → 弹响铃浮层，60s 超时自动拒接 */
+function showIncomingCall(payload) {
+    const callId = payload.call_id;
+    const purposeText = payload.purpose === 'medication' ? '用药提醒'
+        : payload.purpose === 'health' ? '健康采集' : '陪伴呼叫';
+    // 已有来电 → 先清掉（同 call_id 跳过，不同 call_id 视为新来电覆盖）
+    if (state.voice.call) declineCall('superseded');
+    const overlay = $('call-overlay');
+    if (overlay) overlay.hidden = false;
+    const purposeEl = $('call-purpose');
+    if (purposeEl) purposeEl.textContent = purposeText;
+    // 60s 超时拒接（expires_at 可能比这个短，但前端先兜底）
+    const timer = setTimeout(() => declineCall('timeout'), 60_000);
+    state.voice.call = { callId, purpose: payload.purpose, timer };
+}
+
+/** 用户点击接听 → 发 call.response.v1 accepted，进入对话模式 */
+function acceptCall() {
+    const call = state.voice.call;
+    if (!call) return;
+    clearTimeout(call.timer);
+    sendVoiceEvent('call.response.v1', { call_id: call.callId, status: 'accepted' });
+    state.voice.call = null;
+    const overlay = $('call-overlay');
+    if (overlay) overlay.hidden = true;
+    // 切入对话模式让 ASR 正常转写，由 companion 端调度主动播报内容
+    startVoice({ idleMode: false });
+}
+
+/** 拒接或超时 → 发 call.response.v1 declined，回到待机 */
+function declineCall(reason = 'declined') {
+    const call = state.voice.call;
+    if (!call) return;
+    clearTimeout(call.timer);
+    sendVoiceEvent('call.response.v1', { call_id: call.callId, status: 'declined' });
+    state.voice.call = null;
+    const overlay = $('call-overlay');
+    if (overlay) overlay.hidden = true;
 }
 
 /** 静默停止本地播报（不发回执，回执由 cancelSpeech 统一负责） */
