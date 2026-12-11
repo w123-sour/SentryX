@@ -51,9 +51,9 @@ def issue_stream_token(
 def issue_report_audio_token(
     elder_id: str,
     business_date: date,
-    actor_id: str,
     binding_version: int | None = None,
     *,
+    actor_id: str,
     stream_jwt_secret: str,
     stream_jwt_ttl_seconds: int = 600,
     jwt_algorithm: str = "HS256",
@@ -63,6 +63,9 @@ def issue_report_audio_token(
     token 只证身份不授内容权，端点每请求重查家属-长者绑定关系，
     解绑/过期即失效。
     签发/验签归位 platform：单一密钥事实源，services 只直调本函数。
+
+    签名变更（2026-12-11 PR#97）：actor_id 改为 keyword-only 必填，
+    强制调用方显式传 actor_id=家属actor_id，避免位置参数语义漂移。
     """
     now = datetime.now(UTC)
     payload = {
