@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import logging
 import socket
 from collections.abc import AsyncIterator, Mapping
@@ -596,6 +597,12 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
     redis = create_redis(settings)
     app.state.session_factory = create_session_factory(engine)
     app.state.redis = redis
+    # ★ 语音启动探测（方案 A）：后台任务，不阻塞 FastAPI startup
+    # companion 启动时立刻把 8765/TLS/token 错配暴露到日志，
+    # 而不是等用户打开 pad 才发现 banner 卡住"正在连接语音..."
+    if _speech is not None:
+        # 后台探测（短生命周期，不保存引用）
+        asyncio.create_task(_speech.probe())  # noqa: RUF006
     if settings.platform_store == "db" and app.state.authorizer is _default_authorizer:
         repo = SqlPlatformRepository(app.state.session_factory)
         app.state.authorizer = PlatformAuthorizer(
@@ -648,6 +655,24 @@ def create_app(
         services_router,
     ):
         app.include_router(router)
+
+    # ── 语音健康检查端点（方案 A）──
+    # companion 启动探测 + 手动刷新探测，方便运维/排查
+    @app.get("/health/voice")
+    async def health_voice() -> dict[str, object]:
+        if _speech is None:
+            return {
+                "voice": "disabled",
+                "reason": "SPEECH_INTERNAL_TOKEN 未配置（显式关闭）",
+                "signaling_url": _settings.speech_signaling_url,
+            }
+        ok = await _speech.probe()
+        return {
+            "voice": "ok" if ok else "down",
+            "signaling_url": _settings.speech_signaling_url,
+            "tls_insecure": _settings.speech_tls_insecure,
+            "internal_token_set": bool(_settings.speech_internal_token),
+        }
 
     # ── 公开流式端点 GET /stream/{media_id}?token={jwt} ──
     # 钉板：必须在 mount("/", StaticFiles) 之前注册，否则被根挂载遮蔽
@@ -911,13 +936,38 @@ app = create_app(
 )
 
 
+def _probe_line_sync() -> str:
+    """同步跑一次语音探测，返回一行 banner 字符串。
+
+    用于 companion.run() 的启动 banner，让 dev.ps1（reload=True）的终端
+    里直接看到语音链路通不通，而不是等 lifespan 里那条 asyncio 子进程日志。
+    """
+    if _speech is None:
+        return "🎤 语音：未配置 SPEECH_INTERNAL_TOKEN（显式关闭）"
+    try:
+        ok = asyncio.run(_speech.probe())
+    except Exception as exc:
+        return f"🎤 语音：探测异常 {type(exc).__name__}: {exc}"
+    if ok:
+        url = _speech.config.signaling_url
+        return f"🎤 语音：OK → {url}"
+    return "🎤 语音：FAILED（日志里见详情）"
+
+
 def run() -> None:
     # ── 启动前打印正确访问地址，抵消 uvicorn 打印 "0.0.0.0:8000" 的误导 ──
     # host 必须监听 0.0.0.0（平板要通过局域网 IP 访问），但客户端浏览器不能连 0.0.0.0。
     _proto = "https" if (_settings.tls_certfile and _settings.tls_keyfile) else "http"
     _ips = ["127.0.0.1", *_local_ipv4()]
+
+    # ★ 语音同步探测（方案 A 增强）：在 print banner 里同步跑 probe，
+    # 这样 dev.ps1（reload=True）和手动 uvicorn（不带 reload）都能直接看到结果。
+    # asyncio.create_task(lifespan) 里那条保留做运行时自动探测。
+    _voice_line = _probe_line_sync()
+
     print(f"\n{'=' * 56}")
     print(f"  companion 启动中（{_proto}://0.0.0.0:8000）")
+    print(f"  {_voice_line}")
     print("  👉 浏览器请访问：")
     for _ip in _ips:
         print(f"     {_proto}://{_ip}:8000/        登录页")
