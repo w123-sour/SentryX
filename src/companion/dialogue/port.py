@@ -3,11 +3,12 @@
 from __future__ import annotations
 
 import time
+from collections.abc import AsyncIterator
 from dataclasses import dataclass
 from uuid import uuid4
 
 from companion.contracts.ports import AuthContext
-from companion.dialogue.api import DialogueIn, DialogueOut
+from companion.dialogue.api import DialogueEvent, DialogueIn, DialogueOut
 from companion.dialogue.rules import UX_04, UX_08, RuleEngine
 from companion.dialogue.s1 import S1Decision
 from companion.dialogue.s1_adapter import SystemOneAdapter
@@ -38,6 +39,15 @@ class ThreadRegistry:
 class _CachedTurn:
     outcome: DialogueOut
     payload: tuple[str, str, str]
+
+
+@dataclass(frozen=True)
+class _S2Pending:
+    """路由已判定需要升级 System 2；由调用方决定流式或整段生成。"""
+
+
+_S2_PENDING = _S2Pending()
+_Routed = DialogueOut | _S2Pending
 
 
 class DialoguePort:
@@ -101,13 +111,93 @@ class DialoguePort:
             turn_id=body.turn_id,
             elder_id=actor.elder_id,
         )
-        outcome = await self._route(body, actor, trace)
+        routed = await self._route(body, actor, trace)
+        outcome = (
+            await self._s2_outcome(body, actor, trace) if isinstance(routed, _S2Pending) else routed
+        )
         trace.latency_ms = round((time.perf_counter() - started) * 1000, 3)
         self._traces.record(trace)
         self._cache[key] = _CachedTurn(outcome=outcome, payload=payload)
         return outcome
 
-    async def _route(self, body: DialogueIn, actor: AuthContext, trace: TraceRecord) -> DialogueOut:
+    async def stream(
+        self, body: DialogueIn, actor: AuthContext, *, trace_id: str | None = None
+    ) -> AsyncIterator[DialogueEvent]:
+        """SSE 增量流：路由/幂等/trace/缓存与 execute() 一致，仅 S2 按 token 下发。
+
+        S1/规则/安全阶段是确定性结果，整段作为一个 delta；
+        S2 走 provider 的 stream_respond 逐段下发。provider 不支持流式时
+        退回 _s2_outcome，行为与 POST /dialogues 完全一致。
+        """
+
+        owner = actor.elder_id or actor.actor_id
+        self._threads.claim(body.thread_id, owner)
+        key = (owner, body.request_id)
+        payload = (body.text, body.thread_id, body.turn_id)
+        cached = self._cache.get(key)
+        if cached is not None:
+            if cached.payload != payload:
+                raise ContractError(
+                    409, "IDEMPOTENCY_CONFLICT", "同一 request_id 的请求内容不一致。"
+                )
+            yield DialogueEvent("done", cached.outcome.model_dump(mode="json"))
+            return
+
+        started = time.perf_counter()
+        trace = TraceRecord(
+            trace_id=trace_id or uuid4().hex,
+            request_id=body.request_id,
+            thread_id=body.thread_id,
+            turn_id=body.turn_id,
+            elder_id=actor.elder_id,
+        )
+        routed = await self._route(body, actor, trace)
+        outcome: DialogueOut
+        if not isinstance(routed, _S2Pending):
+            outcome = routed
+            yield DialogueEvent("delta", {"text": outcome.reply_text})
+        else:
+            stream_respond = getattr(self._s2, "stream_respond", None)
+            if stream_respond is None:
+                outcome = await self._s2_outcome(body, actor, trace)
+                yield DialogueEvent("delta", {"text": outcome.reply_text})
+            else:
+                trace.stage = "s2"
+                trace.escalated_to_s2 = True
+                trace.s2_called = True
+                s2_started = time.perf_counter()
+                pieces: list[str] = []
+                first_text_ms: float | None = None
+                async for piece in stream_respond(body.text, actor):
+                    if not piece:
+                        continue
+                    if first_text_ms is None:
+                        first_text_ms = round((time.perf_counter() - s2_started) * 1000, 3)
+                    pieces.append(piece)
+                    yield DialogueEvent("delta", {"text": piece})
+                reply = "".join(pieces).strip()
+                trace.s2_elapsed_ms = round((time.perf_counter() - s2_started) * 1000, 3)
+                if reply:
+                    trace.route = "agent"
+                    trace.ux_code = None
+                    trace.s2_first_text_ms = first_text_ms or trace.s2_elapsed_ms
+                    outcome = DialogueOut(
+                        reply_text=reply, route="agent", needs_clarification=False
+                    )
+                else:
+                    trace.route = "fallback"
+                    trace.ux_code = "UX-04"
+                    outcome = DialogueOut(
+                        reply_text=UX_04, route="fallback", needs_clarification=False
+                    )
+                    yield DialogueEvent("delta", {"text": UX_04})
+
+        trace.latency_ms = round((time.perf_counter() - started) * 1000, 3)
+        self._traces.record(trace)
+        self._cache[key] = _CachedTurn(outcome=outcome, payload=payload)
+        yield DialogueEvent("done", outcome.model_dump(mode="json"))
+
+    async def _route(self, body: DialogueIn, actor: AuthContext, trace: TraceRecord) -> _Routed:
         verdict = self._safety.evaluate(body.text, actor)
         if verdict is not None:
             return await self._safety_outcome(body, actor, trace, verdict)
@@ -164,7 +254,7 @@ class DialoguePort:
 
     async def _s1_then_s2(
         self, body: DialogueIn, actor: AuthContext, trace: TraceRecord
-    ) -> DialogueOut:
+    ) -> _Routed:
         decision = await self._s1.classify(body.text, actor)
         trace.s1_status = decision.status
         trace.s1_elapsed_ms = decision.elapsed_ms
@@ -196,7 +286,7 @@ class DialoguePort:
             if not decision.needs_escalation and self._is_direct_intent(decision.intent):
                 return await self._s1_direct(body, actor, trace, decision)
 
-        return await self._s2_outcome(body, actor, trace)
+        return _S2_PENDING
 
     async def _s1_direct(
         self,
@@ -204,11 +294,11 @@ class DialoguePort:
         actor: AuthContext,
         trace: TraceRecord,
         decision: S1Decision,
-    ) -> DialogueOut:
+    ) -> _Routed:
         assert decision.intent is not None
         rule = await self._rules.direct_by_intent(decision.intent, body.text, actor, body.turn_id)
         if rule is None:
-            return await self._s2_outcome(body, actor, trace)
+            return _S2_PENDING
 
         if rule.route == "clarify":
             trace.stage = "clarify"

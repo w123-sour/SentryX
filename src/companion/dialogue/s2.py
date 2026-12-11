@@ -2,7 +2,9 @@
 
 from __future__ import annotations
 
+import json
 import logging
+from collections.abc import AsyncIterator
 from typing import Protocol
 
 import httpx
@@ -71,8 +73,8 @@ class OpenAICompatibleS2:
         self._timeout_seconds = timeout_ms / 1000
         self._transport = transport
 
-    async def respond(self, text: str, auth_context: AuthContext) -> str | None:
-        payload = {
+    def _payload(self, text: str, *, stream: bool) -> dict[str, object]:
+        return {
             "model": self._model,
             "messages": [
                 {"role": "system", "content": SYSTEM_PROMPT},
@@ -80,15 +82,17 @@ class OpenAICompatibleS2:
             ],
             "temperature": 0.7,
             "max_tokens": 512,
-            "stream": False,
+            "stream": stream,
         }
+
+    async def respond(self, text: str, auth_context: AuthContext) -> str | None:
         try:
             async with httpx.AsyncClient(
                 timeout=self._timeout_seconds, transport=self._transport
             ) as client:
                 response = await client.post(
                     self._url,
-                    json=payload,
+                    json=self._payload(text, stream=False),
                     headers={"Authorization": f"Bearer {self._api_key}"},
                 )
                 response.raise_for_status()
@@ -101,3 +105,52 @@ class OpenAICompatibleS2:
             # 只记录异常类型，不记录输入文本、Key 或响应体。
             logger.warning("S2 provider failure: %s", type(error).__name__)
             return None
+
+    async def stream_respond(self, text: str, auth_context: AuthContext) -> AsyncIterator[str]:
+        """按 ``data: {...}`` 增量帧逐段产出回复文本。
+
+        传输或协议失败只记异常类型后结束迭代；调用方按"已产出多少"决定
+        继续使用部分回复还是回退 UX-04，不在这里编造内容。
+        """
+        try:
+            async with (
+                httpx.AsyncClient(
+                    timeout=self._timeout_seconds, transport=self._transport
+                ) as client,
+                client.stream(
+                    "POST",
+                    self._url,
+                    json=self._payload(text, stream=True),
+                    headers={"Authorization": f"Bearer {self._api_key}"},
+                ) as response,
+            ):
+                response.raise_for_status()
+                async for line in response.aiter_lines():
+                    piece = _delta_text(line)
+                    if piece:
+                        yield piece
+        except Exception as error:
+            logger.warning("S2 provider stream failure: %s", type(error).__name__)
+            return
+
+
+def _delta_text(line: str) -> str | None:
+    """解析一行 SSE 增量帧；非 data 行、[DONE]、空增量一律返回 None。"""
+    if not line.startswith("data:"):
+        return None
+    raw = line[len("data:") :].strip()
+    if not raw or raw == "[DONE]":
+        return None
+    try:
+        chunk = json.loads(raw)
+    except json.JSONDecodeError:
+        return None
+    choices = chunk.get("choices") if isinstance(chunk, dict) else None
+    if not isinstance(choices, list) or not choices:
+        return None
+    first = choices[0]
+    if not isinstance(first, dict):
+        return None
+    delta = first.get("delta") or {}
+    content = delta.get("content") if isinstance(delta, dict) else None
+    return content if isinstance(content, str) and content else None

@@ -62,6 +62,88 @@ export function dialogue(text, threadId, turnId, requestId) {
     });
 }
 
+/**
+ * 流式对话（SSE）—— POST /api/v1/dialogues/stream
+ * onDelta 收到一段增量文本；resolve 为 done 事件（与 dialogue() 同结构）。
+ * 旧后端没有该端点时抛 PadApiError(404)，由调用方回退 dialogue() 整段接口。
+ */
+export async function dialogueStream(text, threadId, turnId, requestId, { onDelta, signal } = {}) {
+    const headers = { 'Content-Type': 'application/json' };
+    const token = getDeviceToken();
+    if (token) headers['Authorization'] = `Bearer ${token}`;
+    let res;
+    try {
+        res = await fetch(BASE + '/api/v1/dialogues/stream', {
+            method: 'POST',
+            headers,
+            signal,
+            body: JSON.stringify({ request_id: requestId, thread_id: threadId, turn_id: turnId, text, locale: 'zh-CN' }),
+        });
+    } catch (err) {
+        if (err?.name === 'AbortError') throw err;
+        throw new PadApiError(0, 'NETWORK', '连接不上服务器');
+    }
+    if (!res.ok) {
+        const json = await res.json().catch(() => ({}));
+        throw new PadApiError(res.status, json.error?.code, json.error?.message || json.detail);
+    }
+    if (!res.body) throw new PadApiError(0, 'STREAM_UNSUPPORTED', '当前浏览器不支持流式读取');
+
+    const reader = res.body.getReader();
+    const decoder = new TextDecoder();
+    let buffer = '';
+    let done = null;
+    try {
+        for (;;) {
+            const { value, done: eof } = await reader.read();
+            if (eof) break;
+            buffer += decoder.decode(value, { stream: true });
+            // SSE 帧以空行分隔
+            let idx;
+            while ((idx = buffer.indexOf('\n\n')) >= 0) {
+                const frame = buffer.slice(0, idx);
+                buffer = buffer.slice(idx + 2);
+                const evt = parseSseFrame(frame);
+                if (!evt) continue;
+                if (evt.event === 'delta') {
+                    if (evt.data.text) onDelta?.(evt.data.text);
+                } else if (evt.event === 'done') {
+                    done = evt.data;
+                } else if (evt.event === 'error') {
+                    throw new PadApiError(
+                        evt.data.status || 502,
+                        evt.data.code || 'STREAM_ERROR',
+                        evt.data.message || '流式对话失败',
+                    );
+                }
+            }
+        }
+    } catch (err) {
+        try { await reader.cancel(); } catch { /* 连接已关闭 */ }
+        throw err;
+    } finally {
+        try { reader.releaseLock(); } catch { /* 已释放 */ }
+    }
+    if (!done) throw new PadApiError(502, 'STREAM_INCOMPLETE', '流式回复未完整返回');
+    return done;
+}
+
+function parseSseFrame(frame) {
+    let event = 'message';
+    const dataLines = [];
+    for (const rawLine of frame.split('\n')) {
+        const line = rawLine.replace(/\r$/, '');
+        if (line.startsWith('event:')) event = line.slice(6).trim();
+        else if (line.startsWith('data:')) dataLines.push(line.slice(5).trimStart());
+    }
+    if (!dataLines.length) return null;
+    try {
+        return { event, data: JSON.parse(dataLines.join('\n')) };
+    } catch {
+        return null;
+    }
+}
+
 // ---- 用药确认（device）----
 /** ConfirmIn {reminder_id, result: confirmed|not_taken|refused|unclear, thread_id} → Reminder */
 export function confirmMedication(elderId, planId, reminderId, result, threadId, key) {

@@ -5,7 +5,8 @@
  * 「暂未实现」功能（提醒推送等）由 features.js 开关控制，接通后自动开放。
  */
 import {
-    deviceLogin, padMe, getElder, dialogue, confirmMedication, listPlans, submitHealth,
+    deviceLogin, padMe, getElder, dialogue, dialogueStream, PadApiError,
+    confirmMedication, listPlans, submitHealth,
     createHelpOrder, getPreferences, setDeviceToken, getDeviceToken, clearDeviceToken,
     newKey, rtcClose,
 } from './api.js';
@@ -82,6 +83,46 @@ const ROUTE_LABEL = {
     entertainment: '娱乐点播', medication: '用药提醒', health: '健康采集',
     identity: '身份确认', preference: '偏好记忆', companion: '日常陪伴', handoff: '人工服务',
 };
+
+// ---------- 回复流式上屏（SSE 增量）----------
+/** 回复占位气泡：首帧 delta 到达前显示呼吸态，避免界面像卡住 */
+function addReplyBubble() {
+    const area = $('bubble-area');
+    const b = document.createElement('div');
+    b.className = 'bubble avatar thinking';
+    b.textContent = '……';
+    area.append(b);
+    area.scrollTop = area.scrollHeight;
+    while (area.children.length > 60) area.firstChild.remove();
+    return b;
+}
+
+/** 追加一段增量文本：首帧时清空占位并切到打字光标态 */
+function appendReplyDelta(bubble, piece) {
+    if (!bubble || !piece) return;
+    if (bubble.classList.contains('thinking')) {
+        bubble.classList.remove('thinking');
+        bubble.classList.add('streaming');
+        bubble.textContent = '';
+    }
+    bubble.textContent += piece;
+    const area = $('bubble-area');
+    area.scrollTop = area.scrollHeight;
+}
+
+/** 收尾：落定全文、去掉光标，并按原有样式挂路由徽标 */
+function finishReplyBubble(bubble, reply, routeLabel) {
+    bubble.classList.remove('thinking', 'streaming');
+    bubble.textContent = reply;
+    if (routeLabel) {
+        const tag = document.createElement('span');
+        tag.className = 'route-tag';
+        tag.textContent = routeLabel;
+        bubble.append(document.createElement('br'), tag);
+    }
+    const area = $('bubble-area');
+    area.scrollTop = area.scrollHeight;
+}
 
 // ---------- 数字人 ----------
 const avatar = createPadAvatar($('avatar-3d'), $('avatar-fallback'));
@@ -259,12 +300,26 @@ async function processInput(clean, turnId) {
     voice.clearIdleTimer();
     voice.mode = 'dialogue';
     const tid = turnId || ('turn-' + crypto.randomUUID());
+    const reqId = 'req-' + crypto.randomUUID();
     addBubble(clean, 'user');
     avatarStatus('小伴正在想…');
+    const replyBubble = addReplyBubble();
     try {
-        const r = await dialogue(clean, state.threadId, tid, 'req-' + crypto.randomUUID());
+        let r;
+        try {
+            r = await dialogueStream(clean, state.threadId, tid, reqId, {
+                onDelta: piece => appendReplyDelta(replyBubble, piece),
+            });
+        } catch (err) {
+            // 旧后端没有 SSE 端点：回退整段接口，整段作为一次增量上屏
+            if (!(err instanceof PadApiError) || ![404, 405, 501].includes(err.status)) throw err;
+            replyBubble.classList.remove('thinking');
+            replyBubble.textContent = '';
+            r = await dialogue(clean, state.threadId, tid, reqId);
+            appendReplyDelta(replyBubble, r.reply_text || '我在呢，您再说一遍好吗？');
+        }
         const reply = r.reply_text || '我在呢，您再说一遍好吗？';
-        addBubble(reply, 'avatar', ROUTE_LABEL[r.route] || r.route);
+        finishReplyBubble(replyBubble, reply, ROUTE_LABEL[r.route] || r.route);
         voice.speakReply(reply, tid);
         if (r.client_action) {
             player.handleAction(r.client_action);
@@ -273,6 +328,7 @@ async function processInput(clean, turnId) {
         if (r.needs_clarification) avatarStatus('想再确认一下您的意思');
         setTimeout(refreshIdentity, 1200); // 声纹晋升在下一次鉴权请求生效
     } catch (err) {
+        replyBubble.remove(); // 失败时撤掉未完成的流式气泡
         if (err.status === 401) {
             addBubble('我需要重新连接一下社区服务，请稍等再叫我～', 'avatar');
             boot(state.deviceId);
