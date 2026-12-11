@@ -437,7 +437,42 @@ if ($NoApp) {
     exit 0
 }
 
-Write-Host "启动 FastAPI：127.0.0.1:8000/docs（协议由 .env 的 TLS_CERTFILE/TLS_KEYFILE 决定）" -ForegroundColor Green
+# ── 访问指南：启动前打出来，避免新人踩 0.0.0.0 / 证书 / 防火墙 三个坑 ──
+Write-Host ""
+Write-Host "═══════════════════════════════════════════════════════════" -ForegroundColor Cyan
+Write-Host "  访问地址（复制到浏览器）" -ForegroundColor Cyan
+Write-Host "═══════════════════════════════════════════════════════════" -ForegroundColor Cyan
+Write-Host ""
+Write-Host "  管理后台（登录页）：" -ForegroundColor White
+Write-Host "    https://127.0.0.1:8000/     运营 / 护工 / 医生 / 家属 用这里登" -ForegroundColor White
+Write-Host "  平板端（数字人）：" -ForegroundColor White
+Write-Host "    https://127.0.0.1:8000/pad/?device=pad_demo_01   长者设备，自动登录" -ForegroundColor White
+Write-Host "  Swagger 文档：" -ForegroundColor White
+Write-Host "    https://127.0.0.1:8000/docs" -ForegroundColor White
+Write-Host ""
+Write-Host "  ⚠ 不要用 https://0.0.0.0:8000  —— 0.0.0.0 是服务端监听地址，客户端必须连 127.0.0.1" -ForegroundColor Yellow
+Write-Host "  ⚠ 自签证书首次访问会弹警告     —— 点「高级」→「继续前往」即可，开发环境不用换正式证书" -ForegroundColor Yellow
+Write-Host ""
+# 防火墙自检：Public profile 下 Block python.exe 会导致 LISTENING 但连不上
+try {
+    $pyPath = (Get-Command python -ErrorAction Stop).Source
+    $blocked = Get-NetFirewallRule -Direction Inbound -Action Block -Enabled True -ErrorAction SilentlyContinue |
+               Get-NetFirewallApplicationFilter -ErrorAction SilentlyContinue |
+               Where-Object { $_.Program -eq $pyPath }
+    if ($blocked) {
+        Write-Host "  🔍 检测到防火墙有 python.exe 入站 Block 规则（Public profile 常见）。" -ForegroundColor Yellow
+        Write-Host "      companion 会 LISTENING 但浏览器连不上。修复（管理员 PowerShell）：" -ForegroundColor Yellow
+        Write-Host '       New-NetFirewallRule -DisplayName "Companion 8000" -Direction Inbound' -ForegroundColor DarkGray
+        Write-Host '         -Action Allow -Protocol TCP -LocalPort 8000 -Program "' + $pyPath + '"' -ForegroundColor DarkGray
+        Write-Host ""
+    }
+} catch {
+    # 无权限或命令不存在时静默跳过，不影响启动
+}
+Write-Host "═══════════════════════════════════════════════════════════" -ForegroundColor Cyan
+Write-Host ""
+
+Write-Host "启动 FastAPI（TLS 已启用，证书 deploy/dev-tls/）..." -ForegroundColor Green
 # 走 companion console script → main.py::run()，TLS 与 Origin 配置在单一入口读取（Day05）
 if (Get-Command uv -ErrorAction SilentlyContinue) {
     uv run companion
