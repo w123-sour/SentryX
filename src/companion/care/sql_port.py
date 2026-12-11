@@ -1,4 +1,4 @@
-"""Build the persistent Care write port with platform-owned authorization callbacks."""
+"""Build the PostgreSQL Care port with platform-owned authorization."""
 
 from collections.abc import Awaitable, Callable
 from datetime import datetime
@@ -9,7 +9,11 @@ from companion.care.confirmation import ReminderConfirmationPort
 from companion.care.plan_changes import PlanChangeRequestPort
 from companion.care.sql_plan_changes import PostgresPlanChangeRepository, PostgresPlanReviewPort
 from companion.care.sql_reminders import PostgresReminderRepository
-from companion.care.sql_work_orders import PostgresWorkOrderRepository
+from companion.care.sql_work_orders import (
+    PostgresWorkOrderRepository,
+    SqlWorkOrderReads,
+    WorkOrderScope,
+)
 from companion.care.work_orders import WorkOrderClaimPort
 from companion.contracts.ports import AuthContext, DomainPort
 from companion.platform.http import unavailable
@@ -25,6 +29,7 @@ class PostgresCareWrites:
         authorize_thread: Callable[[str, AuthContext], Awaitable[bool]],
         authorize_elder: Callable[[AuthContext, str], Awaitable[bool]],
         authorize_building: Callable[[AuthContext, str], Awaitable[bool]] | None = None,
+        work_order_scope: WorkOrderScope | None = None,
     ) -> None:
         self.reminders = PostgresReminderRepository(sessions)
         self._ports: dict[str, DomainPort] = {
@@ -42,9 +47,13 @@ class PostgresCareWrites:
             "review_plan_change": PostgresPlanReviewPort(sessions, authorize_elder, clock),
         }
 
+        work_orders = PostgresWorkOrderRepository(sessions)
+        if work_order_scope is not None:
+            reads = SqlWorkOrderReads(work_orders, work_order_scope)
+            self._ports.update(list_work_orders=reads, get_work_order=reads)
         if authorize_building is not None:
             self._ports["claim_work_order"] = WorkOrderClaimPort(
-                PostgresWorkOrderRepository(sessions),
+                work_orders,
                 authorize_building,
             )
 

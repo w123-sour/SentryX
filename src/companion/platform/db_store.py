@@ -16,13 +16,14 @@ from contextlib import asynccontextmanager
 from datetime import UTC, datetime, timedelta
 from typing import Any
 
-from sqlalchemy import select
+from sqlalchemy import Select, select
 from sqlalchemy.exc import IntegrityError, InterfaceError, OperationalError
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from companion.contracts.ports import AuthContext
 from companion.domain.models import (
     AccessBinding,
+    ConversationThread,
     Device,
     DeviceBinding,
     DeviceRegistration,
@@ -485,3 +486,32 @@ class SqlPlatformRepository:
                 )
             ).first()
             return row is not None
+
+    def active_work_order_scope(self, actor: AuthContext) -> Select[str | None]:
+        """Provide a live, composable platform scope for Care to apply in SQL."""
+        scope_id = AccessBinding.building_id if actor.role == "staff" else AccessBinding.elder_id
+        return select(scope_id).where(
+            AccessBinding.actor_id == actor.actor_id,
+            AccessBinding.role == actor.role,
+            AccessBinding.status == "active",
+            scope_id.is_not(None),
+        )
+
+    async def owns_active_thread(self, thread_id: str, actor: AuthContext) -> bool:
+        """Check a persisted session against the authenticated device and elder."""
+        if actor.role != "device" or actor.identity_mode != "verified":
+            return False
+        if actor.elder_id is None or actor.device_id is None:
+            return False
+        async with self._tx() as session:
+            return (
+                await session.scalar(
+                    select(ConversationThread.thread_id).where(
+                        ConversationThread.thread_id == thread_id,
+                        ConversationThread.elder_id == actor.elder_id,
+                        ConversationThread.device_id == actor.device_id,
+                        ConversationThread.ended_at.is_(None),
+                    )
+                )
+                is not None
+            )

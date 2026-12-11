@@ -1,16 +1,24 @@
-"""PostgreSQL row locking and receipts for Care work-order claims."""
+"""PostgreSQL work-order reads, claims, and idempotency receipts."""
 
-from collections.abc import AsyncIterator
+from collections.abc import AsyncIterator, Callable
 from contextlib import asynccontextmanager
 from dataclasses import dataclass
+from datetime import date, datetime, time, timedelta
+from typing import get_args
 
 from pydantic import ValidationError
+from sqlalchemy import Select, func, select, true
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
+from sqlalchemy.orm import aliased
 
-from companion.care.api import Claim, Order
+from companion.care.api import Claim, Kind, Order, OrderList, WorkState
+from companion.care.reminders import BUSINESS_TIMEZONE
 from companion.care.sql_receipts import ReceiptScope
 from companion.care.work_orders import ClaimReceipt
+from companion.contracts.models import Page
+from companion.contracts.ports import AuthContext
 from companion.domain.models import WorkOrder
+from companion.platform.http import ContractError, unavailable
 
 
 def order_from_row(row: WorkOrder) -> Order:
@@ -35,6 +43,64 @@ def order_from_row(row: WorkOrder) -> Order:
 @dataclass(frozen=True)
 class PostgresWorkOrderRepository:
     sessions: async_sessionmaker[AsyncSession]
+
+    async def list_orders(
+        self,
+        actor: AuthContext,
+        scope: Select[str | None],
+        filters: OrderList,
+    ) -> Page[Order]:
+        query = _scoped_orders(actor, scope)
+        if filters.status is not None:
+            query = query.where(WorkOrder.status == filters.status)
+        if filters.kind is not None:
+            query = query.where(WorkOrder.type == filters.kind)
+        if filters.date_from is not None and filters.date_from != date.min:
+            first = datetime.combine(filters.date_from, time.min, BUSINESS_TIMEZONE)
+            query = query.where(WorkOrder.created_at >= first)
+        if filters.date_to is not None and filters.date_to != date.max:
+            end = datetime.combine(filters.date_to + timedelta(days=1), time.min, BUSINESS_TIMEZONE)
+            query = query.where(WorkOrder.created_at < end)
+
+        # A single statement keeps the count and page on the same authorization snapshot.
+        rows = query.cte("authorized_orders")
+        totals = select(func.count().label("total")).select_from(rows).subquery()
+        page = (
+            select(rows)
+            .order_by(rows.c.created_at.desc(), rows.c.order_id)
+            .limit(filters.limit)
+            .offset(filters.offset)
+            .subquery()
+        )
+        paged_order = aliased(WorkOrder, page)
+        statement = (
+            select(paged_order, totals.c.total)
+            .select_from(totals)
+            .outerjoin(page, true())
+            .order_by(page.c.created_at.desc(), page.c.order_id)
+        )
+        async with self.sessions() as session:
+            result = (await session.execute(statement)).all()
+            return Page[Order](
+                items=[order_from_row(row) for row, _ in result if row is not None],
+                total=result[0][1],
+                limit=filters.limit,
+                offset=filters.offset,
+            )
+
+    async def get_order(
+        self,
+        actor: AuthContext,
+        scope: Select[str | None],
+        order_id: str,
+    ) -> Order:
+        async with self.sessions() as session:
+            row = await session.scalar(
+                _scoped_orders(actor, scope).where(WorkOrder.order_id == order_id),
+            )
+            if row is None:
+                raise ContractError(403, "FORBIDDEN", "当前身份无权查看此工单。")
+            return order_from_row(row)
 
     @asynccontextmanager
     async def claim_transaction(self, order_id: str) -> AsyncIterator["WorkOrderClaimTransaction"]:
@@ -82,3 +148,46 @@ class WorkOrderClaimTransaction:
             Claim(expected_version=receipt.expected_version),
             receipt.order,
         )
+
+
+WorkOrderScope = Callable[[AuthContext], Select[str | None]]
+
+
+def _scoped_orders(
+    actor: AuthContext,
+    scope: Select[str | None],
+) -> Select[WorkOrder]:
+    order = select(WorkOrder).where(
+        WorkOrder.building_id.is_not(None),
+        WorkOrder.source_event_id.is_not(None),
+        WorkOrder.detail.is_not(None),
+        WorkOrder.type.in_(get_args(Kind)),
+        WorkOrder.status.in_(get_args(WorkState)),
+    )
+    if actor.role == "staff":
+        return order.where(WorkOrder.building_id.in_(scope))
+    if actor.role in ("doctor", "family"):
+        return order.where(WorkOrder.elder_id.in_(scope))
+    raise ContractError(403, "FORBIDDEN", "当前身份无权查看此工单。")
+
+
+@dataclass(frozen=True)
+class SqlWorkOrderReads:
+    repository: PostgresWorkOrderRepository
+    scope: WorkOrderScope
+
+    async def execute(
+        self,
+        operation: str,
+        actor: AuthContext,
+        arguments: dict[str, object],
+    ) -> object:
+        if operation == "list_work_orders":
+            filters = arguments["filters"]
+            assert isinstance(filters, OrderList)
+            return await self.repository.list_orders(actor, self.scope(actor), filters)
+        if operation == "get_work_order":
+            order_id = arguments["order_id"]
+            assert isinstance(order_id, str)
+            return await self.repository.get_order(actor, self.scope(actor), order_id)
+        raise unavailable()
