@@ -112,7 +112,7 @@ async def test_relogin_replaces_old_connection() -> None:
     await _wait_for(lambda: {"type": "login_ok"} in ws_new.sent)
 
     assert {"type": "error", "reason": "replaced"} in ws_old.sent
-    assert (1008, "replaced") in ws_old.close_calls
+    assert (4001, "replaced") in ws_old.close_calls
     await task_old  # 旧 handler 必须已收尾（finally 清完）
     assert service._connections["pad_01"].ws is ws_new
 
@@ -139,6 +139,41 @@ async def test_relogin_waits_for_old_cleanup_before_login_ok() -> None:
     await _wait_for(lambda: {"type": "login_ok"} in ws_new.sent)
     ws_new.end()
     await task_new
+
+
+async def test_concurrent_logins_are_serialized() -> None:
+    """两条同 code 连接同时 login：持锁按序顶替，后到者不能越过先到者去顶它。"""
+    service = _service()
+    ws_old = _FakeWs([_login("pad_01")], end_on_close=False)
+    task_old = asyncio.create_task(service.handle(ws_old))
+    await _wait_for(lambda: {"type": "login_ok"} in ws_old.sent)
+
+    # A 先 login：进入顶替流程，卡在等旧连接清理（锁被 A 持有）
+    ws_a = _FakeWs([])
+    task_a = asyncio.create_task(service.handle(ws_a))
+    ws_a.feed(_login("pad_01"))
+    await _wait_for(lambda: bool(ws_old.close_calls))
+
+    # B 同时 login：必须排队，不能抢先把 A 顶掉
+    ws_b = _FakeWs([])
+    task_b = asyncio.create_task(service.handle(ws_b))
+    ws_b.feed(_login("pad_01"))
+    await asyncio.sleep(0.05)
+    assert ws_a.close_calls == []  # A 还没拿到 login_ok，B 不能动它
+    assert {"type": "login_ok"} not in ws_b.sent
+
+    # 旧连接清理完 → A 完成登记 → 锁释放 → B 按序顶掉 A
+    ws_old.end()
+    await task_old
+    await _wait_for(lambda: {"type": "login_ok"} in ws_b.sent)
+    assert {"type": "login_ok"} in ws_a.sent  # A 确实先完成过登录
+    assert (4001, "replaced") in ws_a.close_calls
+    await task_a
+    assert service._connections["pad_01"].ws is ws_b
+
+    ws_b.end()
+    await task_b
+    assert service._connections == {}
 
 
 async def test_different_devices_coexist() -> None:

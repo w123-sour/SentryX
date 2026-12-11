@@ -251,12 +251,24 @@ class SpeechRuntime:
                 if channel.client is not None and msg.get("type") != "answer":
                     with suppress(RuntimeError):
                         await channel.client.send_text(raw)
-        except Exception:
+        except Exception as exc:
             if channel.answer and not channel.answer.done():
                 channel.answer.set_exception(SpeechError("SPEECH_UNAVAILABLE", "课堂信令连接断开"))
+            # 4001 = 被同设备新连接顶替（8765 专用码）：不是网络故障，
+            # 用同码关平板让前端停止自动重连，避免两个 companion 互顶乒乓
+            replaced = isinstance(exc, websockets.ConnectionClosed) and (
+                (exc.rcvd is not None and exc.rcvd.code == 4001)
+                or (exc.sent is not None and exc.sent.code == 4001)
+            )
+            if replaced:
+                LOG.warning(
+                    "语音通道被同设备新连接顶替（4001），停止本通道 device=%s session=%s",
+                    channel.device_id,
+                    channel.session_id,
+                )
             if channel.client is not None:
                 with suppress(RuntimeError):
-                    await channel.client.close(code=1011)
+                    await channel.client.close(code=4001 if replaced else 1011)
         finally:
             channel.closed = True
             self._owners.pop(channel.session_id, None)

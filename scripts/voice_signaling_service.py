@@ -491,6 +491,8 @@ class SignalingService:
         self._voiceprint_timeout_s = voiceprint_timeout_s
         # device_code → 当前连接：同一设备重登时"新顶旧"，防止双连接并存串资源
         self._connections: dict[str, _Connection] = {}
+        # 顶号串行化：两条同 code 连接同时 login 时按序顶替，避免竞态互覆盖
+        self._register_lock = asyncio.Lock()
         # ICE failed 主动回收的清理任务：不能放进 session.tasks（close 会取消它们）
         self._cleanup_tasks: set[asyncio.Task[None]] = set()
 
@@ -503,24 +505,29 @@ class SignalingService:
     async def _register(self, device_code: str, ws: ServerConnection) -> _Connection:
         """登录成功后登记连接；同 device_code 的旧连接先踢掉并等它清理完。
 
-        等待有上限（3 s）：旧 handler 若卡在慢 IO，close 已发出、读循环必然退出，
-        超时只告警不阻塞新登录——可用性优先，旧 session 由 finally 兜底回收。
+        全程持锁：两条同 code 连接同时 login 时按序顶替，不会出现"都去顶旧、
+        后注册者覆盖先注册者"的竞态。等待有上限（3 s）：旧 handler 若卡在慢
+        IO，close 已发出、读循环必然退出，超时只告警不阻塞新登录——可用性
+        优先，旧 session 由 finally 兜底回收。
         """
-        old = self._connections.get(device_code)
-        if old is not None and old.ws is ws:
-            return old  # 同一条连接重复 login：幂等
-        if old is not None:
-            LOG.info("同一设备重登，顶掉旧连接：%s", device_code)
-            await self._send(old.ws, {"type": "error", "reason": "replaced"})
-            with contextlib.suppress(Exception):
-                await old.ws.close(1008, "replaced")
-            try:
-                await asyncio.wait_for(old.closed.wait(), timeout=3.0)
-            except TimeoutError:
-                LOG.warning("旧连接清理超时（3s），继续放行新登录：%s", device_code)
-        conn = _Connection(ws=ws)
-        self._connections[device_code] = conn
-        return conn
+        async with self._register_lock:
+            old = self._connections.get(device_code)
+            if old is not None and old.ws is ws:
+                return old  # 同一条连接重复 login：幂等
+            if old is not None:
+                LOG.info("同一设备重登，顶掉旧连接：%s", device_code)
+                await self._send(old.ws, {"type": "error", "reason": "replaced"})
+                with contextlib.suppress(Exception):
+                    # 4001 = 被顶替（专用码）：被顶方可据此停止自动重连，
+                    # 与网络断开（1006/1011）区分，避免互顶乒乓
+                    await old.ws.close(4001, "replaced")
+                try:
+                    await asyncio.wait_for(old.closed.wait(), timeout=3.0)
+                except TimeoutError:
+                    LOG.warning("旧连接清理超时（3s），继续放行新登录：%s", device_code)
+            conn = _Connection(ws=ws)
+            self._connections[device_code] = conn
+            return conn
 
     def _unregister(self, device_code: str, conn: _Connection) -> None:
         """handler 收尾：只摘自己那条，不误删顶替上来的新连接。"""

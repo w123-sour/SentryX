@@ -94,7 +94,7 @@ export function createVoice({ avatar, callbacks, idleTimeoutSec = 10 }) {
                 cb.onRawMessage?.(msg);
             };
             ws.onerror = () => { if (st.ws === ws) cb.onStatus('语音连接异常，可以先用文字输入', 'error'); };
-            ws.onclose = () => {
+            ws.onclose = (ev) => {
                 if (st.ws !== ws) return;
                 st.connected = false;
                 cb.onListeningChange(false, st.mode);
@@ -104,6 +104,13 @@ export function createVoice({ avatar, callbacks, idleTimeoutSec = 10 }) {
                 releaseRtc();
                 clearIdleTimer();
                 if (st.closedByUser) return;
+                // 4001 = 被同设备新连接顶替（服务端专用码）：自动重连会把对方顶掉、
+                // 形成互顶乒乓，这里停止自动重连，等长者手动点「说话」再连
+                if (ev.code === 4001) {
+                    st.closedByUser = true;
+                    cb.onStatus('这台平板的语音已在别处连接，小伴先停在这里；需要时点「说话」重新连接', 'error');
+                    return;
+                }
                 // 一直自动重连：间隔 2 秒、4 秒、8 秒……最长 5 分钟一次。长者不必自己点「说话」
                 const delay = Math.min(RECONNECT_MAX_MS, 2000 * 2 ** st.reconnectAttempts);
                 st.reconnectAttempts += 1;
