@@ -140,3 +140,99 @@ async def test_same_source_retry_no_duplicate() -> None:
     recalled = await gateway.get_preferences(VERIFIED)
     assert recalled == [first]  # 仍然只有一条
     assert len(repo.records()) == 1
+
+
+# ---------------------------------------------------------------------------
+# Day06 红测：完整 HTTP 写入偏好后召回 + 内容调用留 Trace
+# ---------------------------------------------------------------------------
+
+from httpx import ASGITransport, AsyncClient  # noqa: E402
+
+from companion.main import create_app  # noqa: E402
+from companion.services.memory import SupportGateway  # noqa: E402
+from companion.services.port import ServicesPort  # noqa: E402
+from companion.services.repos import MediaRepo, PreferenceRepo  # noqa: E402
+from companion.tests.platform_fakes import memory_platform  # noqa: E402
+
+
+async def test_recall_after_real_write() -> None:
+    """完整 HTTP 写入偏好后，get_preferences 召回同值（同人跨会话）。
+
+    真实 Authorizer（内存平台种子设备 pad_demo_01 → 单人间锁定 elder_demo_a）走完整链路：
+    设备登录 → POST 写入 → 重新登录换会话 → GET 召回；直调裸 list 与 HTTP Page 五键双侧对账。
+    """
+    _, authorizer, platform_port = memory_platform()
+    repo = PreferenceRepo()
+    app = create_app(
+        authorizer=authorizer,
+        domain_ports={
+            "platform": platform_port,
+            "services": ServicesPort(repo=MediaRepo(), preferences=SupportGateway(repo=repo)),
+        },
+    )
+    async with AsyncClient(transport=ASGITransport(app=app), base_url="https://test") as client:
+        first_login = await client.post(
+            "/api/v1/auth/device",
+            json={"device_id": "pad_demo_01", "registration_token": "reg-pad-01"},
+        )
+        assert first_login.status_code == 200, first_login.text
+        headers = {"Authorization": f"Bearer {first_login.json()['data']['access_token']}"}
+        written = await client.post(
+            "/api/v1/elders/elder_demo_a/preferences",
+            headers=headers,
+            json={
+                "key": "preferred_name",
+                "value": "王阿姨",
+                "source_event_id": "evt_demo_01",
+            },
+        )
+        assert written.status_code == 200, written.text
+        record = written.json()["data"]
+        assert set(record) == {"elder_id", "key", "value", "status", "source_event_id"}
+        # 同人跨会话：重新登录换会话再召回同值
+        second_login = await client.post(
+            "/api/v1/auth/device",
+            json={"device_id": "pad_demo_01", "registration_token": "reg-pad-01"},
+        )
+        assert second_login.status_code == 200, second_login.text
+        recalled = await client.get(
+            "/api/v1/elders/elder_demo_a/preferences",
+            headers={"Authorization": f"Bearer {second_login.json()['data']['access_token']}"},
+        )
+        assert recalled.status_code == 200, recalled.text
+        assert recalled.json()["data"]["items"] == [record]
+    # 双侧对账（守则2）：直调裸 list 与 HTTP Page 内层五键逐字一致，任一侧漂移即红
+    direct = await SupportGateway(repo=repo).get_preferences(
+        AuthContext(
+            actor_id="pad_demo_01",
+            role="device",
+            device_id="pad_demo_01",
+            elder_id="elder_demo_a",
+            identity_mode="verified",
+        )
+    )
+    assert direct == [record]
+
+
+async def test_content_call_carries_trace() -> None:
+    """任一媒体调用响应 trace_id 与 X-Trace-Id 头一致（内容调用留 Trace）。"""
+    _, authorizer, platform_port = memory_platform()
+    app = create_app(
+        authorizer=authorizer,
+        domain_ports={
+            "platform": platform_port,
+            "services": ServicesPort(repo=MediaRepo()),
+        },
+    )
+    async with AsyncClient(transport=ASGITransport(app=app), base_url="https://test") as client:
+        login = await client.post(
+            "/api/v1/auth/device",
+            json={"device_id": "pad_demo_01", "registration_token": "reg-pad-01"},
+        )
+        assert login.status_code == 200, login.text
+        response = await client.get(
+            "/api/v1/media/search",
+            headers={"Authorization": f"Bearer {login.json()['data']['access_token']}"},
+        )
+    assert response.status_code == 200, response.text
+    assert response.json()["trace_id"] == response.headers["X-Trace-Id"]

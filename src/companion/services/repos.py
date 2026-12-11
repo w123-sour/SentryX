@@ -4,7 +4,7 @@ from collections.abc import Iterable, Mapping
 from dataclasses import dataclass
 
 from companion.contracts.models import Page
-from companion.services.api import Media, MediaList
+from companion.services.api import Media, MediaCreate, MediaList, MediaPatch
 
 
 class MediaRepo:
@@ -21,6 +21,35 @@ class MediaRepo:
         self._revoked = set(revoked_licenses)
         self._assets = dict(assets or {})
         self._asset_refs = dict(asset_refs or {})
+        self._next_id = 0
+
+    def create(self, body: MediaCreate) -> Media:
+        """operator 运营新建：version=1、默认 draft，media_id 应用侧生成。"""
+        self._next_id += 1
+        media = Media(
+            **body.model_dump(exclude={"asset_ref"}),
+            media_id=f"media_{self._next_id}",
+            version=1,
+        )
+        self._items.append(media)
+        self._asset_refs[media.media_id] = body.asset_ref
+        return media
+
+    def update(self, media_id: str, change: MediaPatch) -> tuple[Media | None, str]:
+        """乐观锁 patch：返回 (素材, stored/missing/stale)。
+        过期 expected_version 一律 stale 不覆盖新版本；未知素材 missing（不能发布）。"""
+        for index, item in enumerate(self._items):
+            if item.media_id != media_id:
+                continue
+            if change.expected_version != item.version:
+                return item, "stale"
+            changes = change.model_dump(exclude_unset=True, exclude={"expected_version"})
+            updated = item.model_copy(update={**changes, "version": item.version + 1})
+            self._items[index] = updated
+            if changes.get("asset_ref"):
+                self._asset_refs[media_id] = str(changes["asset_ref"])
+            return updated, "stored"
+        return None, "missing"
 
     def _playable(self, item: Media) -> bool:
         """发布状态与授权双重过滤，缺一不可。"""

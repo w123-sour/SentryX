@@ -161,6 +161,46 @@ class SpeechRuntime:
                 raise SpeechError("SPEECH_LOGIN", f"课堂拒绝登录：{msg.get('reason')}")
         raise SpeechError("SPEECH_UNAVAILABLE", "课堂信令登录超时")
 
+    async def probe(self) -> bool:
+        """启动时探测 8765 是否可用。失败打日志但不阻塞 companion 启动。
+
+        仅做 TCP+TLS 连接 + 关闭，不发 login 消息（避免污染上游会话表）。
+        每次浏览器连进来还是会走正式的 _ensure_channel → login，这里只是
+        让 companion 启动时就能把 8765/TLS/token 错配暴露出来，而不是等用户
+        打开 pad 才发 banner 卡住"正在连接语音..."。
+        """
+        t0 = time.monotonic()
+        try:
+            ws = await self._connect(self.config.signaling_url)
+            await ws.close()
+            dt_ms = int((time.monotonic() - t0) * 1000)
+            LOG.info(
+                "语音探测 OK → %s (%dms)",
+                self.config.signaling_url,
+                dt_ms,
+            )
+            return True
+        except SpeechError as exc:
+            dt_ms = int((time.monotonic() - t0) * 1000)
+            LOG.warning(
+                "语音探测 FAILED → %s (%dms) code=%s msg=%s",
+                self.config.signaling_url,
+                dt_ms,
+                exc.code,
+                exc.message,
+            )
+            return False
+        except Exception as exc:
+            dt_ms = int((time.monotonic() - t0) * 1000)
+            LOG.warning(
+                "语音探测 FAILED → %s (%dms) type=%s msg=%s",
+                self.config.signaling_url,
+                dt_ms,
+                type(exc).__name__,
+                exc,
+            )
+            return False
+
     def uid_for(self, device_id: str) -> str:
         return self.config.device_uids.get(device_id, device_id)
 
