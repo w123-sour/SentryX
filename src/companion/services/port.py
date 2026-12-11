@@ -12,7 +12,9 @@ from companion.platform.api import Listing
 from companion.platform.http import ContractError
 from companion.platform.stream import issue_stream_token
 from companion.services.api import (
+    MediaCreate,
     MediaList,
+    MediaPatch,
     MediaProgress,
     OutputFormat,
     PlaybackGrant,
@@ -56,6 +58,10 @@ class ServicesPort:
                 return self._get_playback(actor, arguments)
             case "update_media_progress":
                 return self._update_progress(actor, arguments)
+            case "create_media":
+                return self._create_media(actor, arguments)
+            case "update_media":
+                return self._update_media(actor, arguments)
             case "check_playable":
                 media_id = arguments["media_id"]
                 assert isinstance(media_id, str)
@@ -178,6 +184,27 @@ class ServicesPort:
             expires_at=datetime.now(UTC) + timedelta(minutes=15),
             content_type="audio/wav",
         )
+
+    def _create_media(self, actor: AuthContext, arguments: dict[str, object]) -> object:
+        body = arguments["body"]
+        assert isinstance(body, MediaCreate)
+        if actor.role != "operator":
+            raise ContractError(403, "FORBIDDEN", "仅运营角色可维护素材。")
+        return self._repo.create(body)
+
+    def _update_media(self, actor: AuthContext, arguments: dict[str, object]) -> object:
+        body = arguments["body"]
+        assert isinstance(body, MediaPatch)
+        media_id = arguments["media_id"]
+        assert isinstance(media_id, str)
+        if actor.role != "operator":
+            raise ContractError(403, "FORBIDDEN", "仅运营角色可维护素材。")
+        item, outcome = self._repo.update(media_id, body)
+        if outcome == "missing":
+            raise ContractError(404, "NOT_FOUND", "素材不存在，不能发布。")
+        if outcome == "stale":
+            raise ContractError(409, "STATE_CONFLICT", "素材已被更新，请重新取版本后再试。")
+        return item
 
     def _update_progress(self, actor: AuthContext, arguments: dict[str, object]) -> MediaProgress:
         body = arguments["body"]
