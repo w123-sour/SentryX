@@ -91,6 +91,9 @@ class Settings(BaseSettings):
     s2_base_url: str = ""
     s2_model: str = ""
     s2_timeout_ms: int = Field(default=1500, ge=1)
+    # 思考模式透传（火山方舟豆包等支持 thinking 参数的供应商用）：
+    # 空=不带该字段（DeepSeek/Qwen 等不认）；disabled/enabled/auto=透传 thinking.type
+    s2_thinking: Literal["", "disabled", "enabled", "auto"] = ""
 
     # 外部依赖适配器
     asr_adapter: Literal["mock", "real"] = "mock"
