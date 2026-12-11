@@ -4,7 +4,7 @@
 
 Python 包为 `companion`，开发分支为 `dev`。这是 PRD v1.6 和《五人并行开发实现与契约手册》的实现基线。课程使用教学档案和模拟外部业务接口，核心业务待各模块实现并取证。
 
-> **当前进度（2026-12-10，dev `331687b`，Day05 集成版本日）**：T1 HTTPS 启动 + cookie/Origin 收敛、T3① `close_device` 失败重试已合入；T4 200 条冻结评测集已由成员 1 复核签字、T2 RTC/HTTP 权限语义核对 + 9/9 跨设备/过期会话拒绝实测已出（证据见 `docs/development/day05-t*.md`）；0008/0009 迁移经真库验收；U4 声纹全链路与唤醒词已合入 dev。**未闭合**：T3② 跨进程/重启失效需与成员 4 联调、直连 vs 代理耗时对比缺成员 4 的 P50/P95 数据、真机平板 HTTPS 未实测、原始音频 72h 自动删除未落地。详见 [SECURITY.md](./SECURITY.md) 与 `docs/development/member-01-platform.md` §13.6。
+> **当前进度（2026-12-10，dev `331687b`，Day05 集成版本日）**：T1 HTTPS 启动 + cookie/Origin 收敛、T3① `close_device` 失败重试已合入；T4 200 条冻结评测集已由成员 1 复核签字、T2 RTC/HTTP 权限语义核对 + 9/9 跨设备/过期会话拒绝实测已出（证据见 `docs/development/day05-t*.md`）；0008/0009 迁移经真库验收；U4 声纹全链路与唤醒词已合入 dev。**未闭合**：直连 vs 代理耗时对比缺成员 4 的 P50/P95 数据、跨设备（真机平板 / 局域网 IP）HTTPS 未实测。**2026-12-11 更新**：T3② 在**单进程单实例**部署下已闭合（撤销后旧设备每请求 401、进程重启由 8765 自行释放会话；多进程需额外机制，见 [SECURITY.md](./SECURITY.md) 第五节第 1 条）、原始音频 72h 自动删除已落地（`scripts/cleanup_audio.py` + compose 定时）、本机 HTTPS 一键可用（证书文件存在守卫 + `.env` 自动回填，见第五节第 3 条）。详见 [SECURITY.md](./SECURITY.md) 与 `docs/development/member-01-platform.md` §13.6。
 
 ## 项目边界
 
@@ -18,7 +18,7 @@ Python 包为 `companion`，开发分支为 `dev`。这是 PRD v1.6 和《五人
 .\scripts\dev.ps1
 ```
 
-`GET /healthz` 验证进程启动；`/docs`、`/openapi.json` 展示现行 HTTP 合同。一键启动用 `.\scripts/dev.ps1`。脚本会依次自检并补齐 `.env`（含语音变量）、Python 依赖、平板 `dist`、数据库迁移与种子，最后启动 FastAPI；不要只用 `uv run uvicorn companion.main:app`，不生成 `.env` 时 voice 域不会挂载（`/rtc/*` 全部 503），缺少 `frontend/pad/dist` 时 `/pad` 也会 404。`uv sync --extra dev --extra audio --locked` 用于语音开发者，已有 `scripts/bench_audio.py` 是组件基准，用于复测配置，不是实际端到端验收。
+`GET /healthz` 验证进程启动；`/docs`、`/openapi.json` 展示现行 HTTP 合同。一键启动用 `.\scripts/dev.ps1`。脚本会依次自检并补齐 `.env`（含语音变量与 TLS 证书路径）、本地 CA 证书、Python 依赖、平板 `dist`、数据库迁移与种子，最后启动 FastAPI；不要只用 `uv run uvicorn companion.main:app`，不生成 `.env` 时 voice 域不会挂载（`/rtc/*` 全部 503），缺少 `frontend/pad/dist` 时 `/pad` 也会 404。`uv sync --extra dev --extra audio --locked` 用于语音开发者，已有 `scripts/bench_audio.py` 是组件基准，用于复测配置，不是实际端到端验收。
 
 ## 并行开发入口
 
@@ -70,7 +70,7 @@ docker load -i sentryx-funasr-routeA.tar
 | 10096 | FunASR（容器 `sentryx-funasr`，课堂容器可复用） | wss | `dev.ps1` 段① | 语音全链路不可用，`/pad` 降级文字 |
 | 8765 | 自建语音信令 `scripts/voice_signaling_service.py` | ws/wss | `dev.ps1` 段② | `/rtc/*` 503、`/ws/signaling` 1013 |
 | 8766 | 声纹服务 `scripts/voiceprint_service.py`（**宿主进程，不进 docker-compose**） | http | `dev.ps1` 段②.5（`VOICEPRINT_INTERNAL_TOKEN` 为空则跳过） | 双人间保持 generic，ASR/TTS 与主链路不受影响 |
-| 8000 | companion（FastAPI） | http/https（**条件启用**：配齐 `TLS_CERTFILE`/`TLS_KEYFILE` 才以 TLS 起，未配则明文，见 `main.py:806-816`） | `dev.ps1` 段③ | — |
+| 8000 | companion（FastAPI） | http/https（**条件启用**：`TLS_CERTFILE`/`TLS_KEYFILE` 有成对值、且两个证书文件都真实存在才以 TLS 起，未配或文件缺失均退回明文，见 `main.py:1100` 的 `_tls_files_ready`） | `dev.ps1` 段③ | — |
 
 声纹服务的 token 必须独立：`VOICEPRINT_INTERNAL_TOKEN` 不回落 `SPEECH_INTERNAL_TOKEN`，语音服务无权调声纹服务；`VOICEPRINT_REF_SECRET` 为空时 companion 不下发候选（fail-closed）。8766 只接收 `voiceprint_ref` 与 `candidate_token`，不接收 `elder_id`；向量只存内存、72 h TTL、不落盘。
 
