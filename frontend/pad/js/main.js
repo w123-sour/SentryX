@@ -14,6 +14,7 @@ import { createVoice } from './voice.js';
 import { createPlayer } from './player.js';
 import { createPadAvatar } from './avatar.js';
 import { FEATURES, PENDING_NOTES } from './features.js';
+import { getDeviceCredential } from './credentials.js';
 
 const $ = id => document.getElementById(id);
 const DEBUG = new URLSearchParams(location.search).get('debug') === '1';
@@ -166,50 +167,55 @@ const voice = createVoice({
 });
 
 // ---------- 启动 ----------
-// 种子设备注册口令（platform/seed.py REGISTRATIONS，仅教学演示）
-const REG_TOKENS = {
-    pad_demo_01: 'reg-pad-01',
-    pad_demo_02: 'reg-pad-02',
-    pad_demo_03: 'reg-pad-03',
-};
-function resolveDeviceId() {
-    const q = new URLSearchParams(location.search).get('device');
-    return q || localStorage.getItem('yx.pad.device') || 'pad_demo_01';
-}
-
-async function boot(deviceId) {
+// 设备凭证由 credentials.js 提供：本机注入（window.__DEVICE_CRED__ / device-cred.json），
+// 演示构建可用 ?device= 选演示设备（生产构建已剔除 demo-devices.js，该参数自动失效）。
+// 前端不再带任何注册口令，长者身份一律由服务端从绑定推导。
+async function boot() {
     if (state.booting) return;
     state.booting = true;
-    state.deviceId = deviceId;
-    state.threadId = loadThreadId();
-    localStorage.setItem('yx.pad.device', deviceId);
     $('boot-error').hidden = true;
     $('boot-ring').hidden = false;
     $('boot-status').textContent = '正在连接社区服务…';
     try {
-        const regToken = REG_TOKENS[deviceId] || `reg-${deviceId}-token`;
-        const login = await deviceLogin(deviceId, regToken);
+        const cred = await getDeviceCredential();
+        if (!cred) {
+            // 设计方案 §4.1：无凭证停在维护页，不进对话
+            throw Object.assign(new Error('本机未配置设备凭证'), { noCredential: true });
+        }
+        state.deviceId = cred.device_id;
+        state.threadId = loadThreadId();
+        const login = await deviceLogin(cred.device_id, cred.registration_token);
         setDeviceToken(login.access_token);
         const me = await padMe();
         applyIdentity(me);
         $('boot-status').textContent = '小伴准备好啦～';
         showView('view-main');
         addBubble(`您好呀，我是${state.persona.display_name}。想聊天就点下面的大按钮，或者直接说「小伴小伴」叫我。想听戏看剧、说说身体情况，都可以找我～`, 'avatar');
-        voice.connect(deviceId);
+        voice.connect(cred.device_id);
         startIdentityPolling();
         requestWakeLock();
         if (DEBUG) initDebug();
     } catch (err) {
         $('boot-ring').hidden = true;
         $('boot-error').hidden = false;
-        $('boot-device').value = ['pad_demo_01', 'pad_demo_02', 'pad_demo_03'].includes(deviceId) ? deviceId : 'pad_demo_01';
-        $('boot-error-text').textContent = err.status === 401 || err.status === 404
-            ? `设备「${deviceId}」登录失败：${err.message}。请确认后端已启动、设备已在运营后台登记。`
-            : `连接不上社区服务（${err.message}）。请确认后端已启动后重试。`;
+        if (err.noCredential) {
+            $('boot-error-text').textContent = '本机未配置设备凭证，请联系运营在后台登记设备并下发 device-cred.json。';
+            document.querySelector('.boot-device-row').hidden = true;
+            $('boot-retry').textContent = '重新检测';
+        } else {
+            $('boot-error-text').textContent = err.status === 401 || err.status === 404
+                ? `设备「${state.deviceId || ''}」登录失败：${err.message}。请确认后端已启动、设备已在运营后台登记。`
+                : `连接不上社区服务（${err.message}）。请确认后端已启动后重试。`;
+        }
     } finally {
         state.booting = false;
     }
 }
+
+$('boot-retry').addEventListener('click', () => {
+    clearDeviceToken();
+    boot();
+});
 
 function applyIdentity(me) {
     state.identityMode = me.identity_mode || 'generic';
@@ -331,7 +337,7 @@ async function processInput(clean, turnId) {
         replyBubble.remove(); // 失败时撤掉未完成的流式气泡
         if (err.status === 401) {
             addBubble('我需要重新连接一下社区服务，请稍等再叫我～', 'avatar');
-            boot(state.deviceId);
+            boot();
             return;
         }
         if (err.status === 404) {
@@ -1027,4 +1033,4 @@ window.addEventListener('beforeunload', () => {
     if (voice.state.sessionId) rtcClose(voice.state.sessionId).catch(() => {});
 });
 
-boot(resolveDeviceId());
+boot();
