@@ -1,7 +1,7 @@
 const DEFAULT_MODEL = { file: 'xiaoban.vrm' };
 const PERSONA_MODELS = new Map([
     ['vrm/granddaughter.vrm', { file: 'yoimiya.vrm' }],
-    ['vrm/colleague.vrm', { file: 'firefly.vrm', mouthMorph: '29.あ' }],
+    ['vrm/colleague.vrm', { file: 'jingyuan.vrm' }],
 ]);
 
 function applyIdlePose(humanoid) {
