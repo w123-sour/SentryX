@@ -105,3 +105,35 @@ def verify_stream_token(
             raise HTTPException(401, f"STREAM_TOKEN_MISSING_FIELD: {field}")
 
     return payload
+
+
+def verify_report_audio_token(
+    token: str,
+    *,
+    stream_jwt_secret: str,
+    stream_jwt_ttl_seconds: int = 600,
+    jwt_algorithm: str = "HS256",
+) -> dict:
+    """校验日报音频短寿命 JWT；过期/签名错/缺失必要字段 → HTTPException(401)。
+
+    与 verify_stream_token 同密钥事实源，audience=report-audio。
+    """
+    try:
+        payload = jwt.decode(
+            token,
+            stream_jwt_secret,
+            algorithms=[jwt_algorithm],
+            audience="report-audio",
+            issuer="companion-platform",
+            options={"verify_exp": True},
+        )
+    except jwt.ExpiredSignatureError as exc:
+        raise HTTPException(401, "REPORT_AUDIO_TOKEN_EXPIRED") from exc
+    except jwt.InvalidTokenError as exc:
+        raise HTTPException(401, f"REPORT_AUDIO_TOKEN_INVALID: {exc}") from exc
+
+    for field in ("elder_id", "business_date"):
+        if not payload.get(field):
+            raise HTTPException(401, f"REPORT_AUDIO_TOKEN_MISSING_FIELD: {field}")
+
+    return payload
