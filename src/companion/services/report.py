@@ -118,6 +118,9 @@ class ReportService:
         return self._repo.save(report, fingerprint=fingerprint)
 
     def audio_bytes(self, elder_id: str, business_date: date) -> bytes | None:
+        """直调合同（消费方：platform /report-audio 端点，PR#94 回签按位置参数直调本方法）。
+        返回该日期日报音频字节；None = 暂无摘要音频（端点映射 404）。
+        签名与语义即合同——变更须走口径变更三件套并通知成员1端点同步。"""
         return self._audio.get((elder_id, business_date))
 
     async def _synthesize(
