@@ -1,3 +1,20 @@
+function applyIdlePose(humanoid) {
+    for (const side of ['left', 'right']) {
+        const upperArm = humanoid.getNormalizedBoneNode(`${side}UpperArm`);
+        const lowerArm = humanoid.getNormalizedBoneNode(`${side}LowerArm`);
+        if (!upperArm || !lowerArm) continue;
+
+        const { x, y } = lowerArm.position;
+        const direction = Math.sign(x);
+        const restAngle = Math.atan2(y, Math.abs(x));
+        const idleAngle = -70 * Math.PI / 180;
+
+        // The normalized arms extend in opposite X directions, so lowering them mirrors the Z rotation.
+        upperArm.rotation.z += direction * (idleAngle - restAngle);
+        lowerArm.rotation.z -= direction * (8 * Math.PI / 180);
+    }
+}
+
 export function createPadAvatar(container, fallback) {
     let vrm;
     let audioContext;
@@ -73,11 +90,13 @@ export function createPadAvatar(container, fallback) {
         const model = userData.vrm;
         if (!model) throw new Error('无有效 VRM 模型');
         VRMUtils.rotateVRM0(model);
+        applyIdlePose(model.humanoid);
+        model.humanoid.update();
 
         const scene = new runtime.Scene();
-        const camera = new runtime.PerspectiveCamera(30, 4 / 3, 0.1, 10);
+        const camera = new runtime.PerspectiveCamera(34, 4 / 3, 0.1, 10);
         camera.position.set(0, 1.41, 1.6);
-        camera.lookAt(0, 1.34, 0);
+        camera.lookAt(0, 1.25, 0);
         scene.add(new runtime.HemisphereLight(0xffffff, 0xa3acbf, 2));
         const frontLight = new runtime.DirectionalLight(0xffffff, 2);
         frontLight.position.set(1, 2, 3);
