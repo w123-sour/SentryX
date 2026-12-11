@@ -780,11 +780,14 @@ def create_app(
             if payload["business_date"] != query_date.isoformat():
                 raise HTTPException(403, "TOKEN_BUSINESS_DATE_MISMATCH")
 
-            # ── 每请求重查绑定：elder 必须存在 ──
+            # ── 每请求重查绑定：家属-长者 access_binding + elder 存在 ──
             platform_port = request.app.state.domain_ports.get("platform")
             if platform_port is None:
                 raise HTTPException(503, "PLATFORM_UNAVAILABLE")
             repo = platform_port._repo
+            # 家属-长者授权绑定重查（没绑定立即失效，token 只证身份不授内容权）
+            if not await repo.has_access(payload["actor_id"], elder_id):
+                raise HTTPException(403, "NO_ACTIVE_BINDING")
             elder = await repo.get_entity("elders", elder_id)
             if elder is None:
                 raise HTTPException(404, "ELDER_NOT_FOUND")

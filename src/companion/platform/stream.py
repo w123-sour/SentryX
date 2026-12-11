@@ -51,7 +51,8 @@ def issue_stream_token(
 def issue_report_audio_token(
     elder_id: str,
     business_date: date,
-    binding_version: int | None,
+    actor_id: str,
+    binding_version: int | None = None,
     *,
     stream_jwt_secret: str,
     stream_jwt_ttl_seconds: int = 600,
@@ -59,13 +60,15 @@ def issue_report_audio_token(
 ) -> str:
     """日报音频短寿命 token（口径1，机制六钉同 platform /stream）。
 
-    token 只证身份不授内容权，端点每请求重查绑定，解绑/过期即失效。
+    token 只证身份不授内容权，端点每请求重查家属-长者绑定关系，
+    解绑/过期即失效。
     签发/验签归位 platform：单一密钥事实源，services 只直调本函数。
     """
     now = datetime.now(UTC)
     payload = {
         "elder_id": elder_id,
         "business_date": business_date.isoformat(),
+        "actor_id": actor_id,
         "binding_version": binding_version,
         "iat": int(now.timestamp()),
         "exp": int((now + timedelta(seconds=stream_jwt_ttl_seconds)).timestamp()),
@@ -132,7 +135,7 @@ def verify_report_audio_token(
     except jwt.InvalidTokenError as exc:
         raise HTTPException(401, f"REPORT_AUDIO_TOKEN_INVALID: {exc}") from exc
 
-    for field in ("elder_id", "business_date"):
+    for field in ("elder_id", "business_date", "actor_id"):
         if not payload.get(field):
             raise HTTPException(401, f"REPORT_AUDIO_TOKEN_MISSING_FIELD: {field}")
 
