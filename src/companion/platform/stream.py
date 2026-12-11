@@ -51,21 +51,27 @@ def issue_stream_token(
 def issue_report_audio_token(
     elder_id: str,
     business_date: date,
-    binding_version: int | None,
+    binding_version: int | None = None,
     *,
+    actor_id: str,
     stream_jwt_secret: str,
     stream_jwt_ttl_seconds: int = 600,
     jwt_algorithm: str = "HS256",
 ) -> str:
     """日报音频短寿命 token（口径1，机制六钉同 platform /stream）。
 
-    token 只证身份不授内容权，端点每请求重查绑定，解绑/过期即失效。
+    token 只证身份不授内容权，端点每请求重查家属-长者绑定关系，
+    解绑/过期即失效。
     签发/验签归位 platform：单一密钥事实源，services 只直调本函数。
+
+    签名变更（2026-12-11 PR#97）：actor_id 改为 keyword-only 必填，
+    强制调用方显式传 actor_id=家属actor_id，避免位置参数语义漂移。
     """
     now = datetime.now(UTC)
     payload = {
         "elder_id": elder_id,
         "business_date": business_date.isoformat(),
+        "actor_id": actor_id,
         "binding_version": binding_version,
         "iat": int(now.timestamp()),
         "exp": int((now + timedelta(seconds=stream_jwt_ttl_seconds)).timestamp()),
@@ -103,5 +109,37 @@ def verify_stream_token(
     for field in ("media_id", "device_id", "session_id"):
         if not payload.get(field):
             raise HTTPException(401, f"STREAM_TOKEN_MISSING_FIELD: {field}")
+
+    return payload
+
+
+def verify_report_audio_token(
+    token: str,
+    *,
+    stream_jwt_secret: str,
+    stream_jwt_ttl_seconds: int = 600,
+    jwt_algorithm: str = "HS256",
+) -> dict:
+    """校验日报音频短寿命 JWT；过期/签名错/缺失必要字段 → HTTPException(401)。
+
+    与 verify_stream_token 同密钥事实源，audience=report-audio。
+    """
+    try:
+        payload = jwt.decode(
+            token,
+            stream_jwt_secret,
+            algorithms=[jwt_algorithm],
+            audience="report-audio",
+            issuer="companion-platform",
+            options={"verify_exp": True},
+        )
+    except jwt.ExpiredSignatureError as exc:
+        raise HTTPException(401, "REPORT_AUDIO_TOKEN_EXPIRED") from exc
+    except jwt.InvalidTokenError as exc:
+        raise HTTPException(401, f"REPORT_AUDIO_TOKEN_INVALID: {exc}") from exc
+
+    for field in ("elder_id", "business_date", "actor_id"):
+        if not payload.get(field):
+            raise HTTPException(401, f"REPORT_AUDIO_TOKEN_MISSING_FIELD: {field}")
 
     return payload

@@ -2,6 +2,7 @@
 
 from collections.abc import Mapping, Sequence
 from datetime import UTC, date, datetime
+from hashlib import sha256
 from typing import Protocol
 
 from companion.config import Settings
@@ -27,22 +28,49 @@ def build_summary(facts: Sequence[Mapping[str, object]]) -> str:
     return f"今日有 {len(facts)} 条生活记录。{fragments}"
 
 
+def fact_fingerprint(facts: Sequence[Mapping[str, object]]) -> str:
+    """事实指纹（2026-12-11 口径）：四字段全参与，按 source_id 排序后 SHA256。
+
+    与 build_summary 的零读取红线互不影响：摘要只读条数与片段，指纹独立读全四键。
+    """
+    rows = [
+        "|".join(
+            str(fact[name]) for name in ("source_id", "kind", "occurred_at", "summary_fragment")
+        )
+        for fact in sorted(facts, key=lambda fact: str(fact["source_id"]))
+    ]
+    return sha256("\n".join(rows).encode("utf-8")).hexdigest()
+
+
 class DailyReportRepo:
-    """按 (elder_id, business_date) 存一条有效日报；重生成收敛到同一条。"""
+    """按 (elder_id, business_date) 存一条有效日报；重生成收敛到同一条。
+
+    指纹与日报同键存取（不进公开 DTO）：重放比对指纹相同不升版本、不重合成。
+    """
 
     def __init__(self) -> None:
         self._reports: dict[tuple[str, date], DailyReport] = {}
+        self._fingerprints: dict[tuple[str, date], str] = {}
 
     def get(self, elder_id: str, business_date: date) -> DailyReport | None:
         return self._reports.get((elder_id, business_date))
 
-    def save(self, report: DailyReport) -> DailyReport:
-        self._reports[(report.elder_id, report.business_date)] = report
+    def fingerprint_of(self, elder_id: str, business_date: date) -> str | None:
+        return self._fingerprints.get((elder_id, business_date))
+
+    def save(self, report: DailyReport, *, fingerprint: str) -> DailyReport:
+        key = (report.elder_id, report.business_date)
+        self._reports[key] = report
+        self._fingerprints[key] = fingerprint
         return report
 
 
 class ReportService:
-    """日报生成：无事实 → empty 三无；有事实 → ready 脱敏摘要，TTS 失败降级纯文字。"""
+    """日报生成：无事实 → empty 三无；有事实 → ready 脱敏摘要，TTS 失败降级纯文字。
+
+    指纹收敛（Day06）：重放比对事实指纹，相同不升版本不重合成不重复触达；
+    事实变化 → report_version +1、旧音频作废重合成（补音频不升版口径不变）。
+    """
 
     def __init__(
         self,
@@ -58,12 +86,19 @@ class ReportService:
         self._audio: dict[tuple[str, date], bytes] = {}
 
     async def get_report(
-        self, elder_id: str, business_date: date, binding_version: int | None = None
+        self,
+        elder_id: str,
+        business_date: date,
+        binding_version: int | None = None,
+        actor_id: str = "",
     ) -> DailyReport:
-        stored = self._repo.get(elder_id, business_date)
-        if stored is not None:
-            return stored
         facts = await self._care.daily_facts(elder_id, business_date)
+        fingerprint = fact_fingerprint(facts)
+        stored = self._repo.get(elder_id, business_date)
+        if stored is not None and self._repo.fingerprint_of(elder_id, business_date) == fingerprint:
+            return stored
+        key = (elder_id, business_date)
+        self._audio.pop(key, None)  # 事实已变，旧音频一律作废
         if not facts:
             # 空态彻底三无（含不带生成时间），对齐 Day01 冻结样例
             report = DailyReport(
@@ -71,9 +106,12 @@ class ReportService:
                 business_date=business_date,
                 status="empty",
             )
-            return self._repo.save(report)
+            return self._repo.save(report, fingerprint=fingerprint)
+        prior_version = stored.report_version if stored is not None and stored.report_version else 0
         summary = build_summary(facts)
-        audio_url = await self._synthesize(elder_id, business_date, binding_version, summary)
+        audio_url = await self._synthesize(
+            elder_id, business_date, binding_version, summary, actor_id
+        )
         report = DailyReport(
             elder_id=elder_id,
             business_date=business_date,
@@ -81,11 +119,14 @@ class ReportService:
             summary=summary,
             updated_at=datetime.now(UTC),
             audio_url=audio_url,
-            report_version=1,
+            report_version=prior_version + 1,
         )
-        return self._repo.save(report)
+        return self._repo.save(report, fingerprint=fingerprint)
 
     def audio_bytes(self, elder_id: str, business_date: date) -> bytes | None:
+        """直调合同（消费方：platform /report-audio 端点，PR#94 回签按位置参数直调本方法）。
+        返回该日期日报音频字节；None = 暂无摘要音频（端点映射 404）。
+        签名与语义即合同——变更须走口径变更三件套并通知成员1端点同步。"""
         return self._audio.get((elder_id, business_date))
 
     async def _synthesize(
@@ -94,6 +135,7 @@ class ReportService:
         business_date: date,
         binding_version: int | None,
         summary: str,
+        actor_id: str = "",
     ) -> str | None:
         """合成日报语音；送入 TTS 的只能是脱敏摘要，云端失败降级纯文字（不虚假完成）。"""
         if self._tts is None:
@@ -106,12 +148,13 @@ class ReportService:
         token = issue_report_audio_token(
             elder_id,
             business_date,
-            binding_version,
+            actor_id=actor_id,
+            binding_version=binding_version,
             stream_jwt_secret=self._settings.stream_jwt_secret,
             stream_jwt_ttl_seconds=self._settings.stream_jwt_ttl_seconds,
             jwt_algorithm=self._settings.jwt_algorithm,
         )
-        return (
-            f"/api/v1/family/reports/daily?elder_id={elder_id}"
-            f"&business_date={business_date.isoformat()}&format=audio&token={token}"
-        )
+        # 口径（F6，2026-12-11 裁决 A）：audio_url 指向 platform 公开验签端点 /report-audio
+        # （同 /stream 模式）；旧形态 /api/v1/...&format=audio&token= 作废——expose 层要 Bearer，
+        # <audio src> 直连无法携带，家属点必失败
+        return f"/report-audio/{elder_id}?business_date={business_date.isoformat()}&token={token}"
