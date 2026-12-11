@@ -16,9 +16,10 @@ export const FEATURES = {
     /** 健康采集定时外呼（call.requested.v1 purpose=health）。调度尚未实现，保持关闭。 */
     healthScheduledCall: false,
 
-    /** 家属日报语音（GET /family/reports/daily?format=audio）。
-     *  services Mock 无音频缓存，恒 404 AUDIO_NOT_FOUND。 */
-    reportAudio: false,
+    /** 家属日报语音（audio_url 直连 /report-audio/{elder_id}?...&token=...，<audio src> 免鉴权头）。
+     *  契约 family_report_ready_with_audio 已就绪（http.examples.json 五类样例齐）；
+     *  audio_url=null 是降级态 family_report_ready，页面不出播放器只留文字摘要。 */
+    reportAudio: true,
 
     /** POST /api/v1/audio/upload：后端明确保持 503（语音上行只走 WebRTC）。 */
     audioUpload: false,
@@ -39,7 +40,7 @@ export const PENDING_NOTES = {
     },
     reportAudio: {
         title: '语音日报',
-        desc: '日报音频生成尚未接入，文字摘要不受影响。',
+        desc: 'audio_url 直连播放已开放（免鉴权头）。audio_url 为 null 的日报没有语音版，只显示文字摘要。',
     },
     audioUpload: {
         title: '音频 HTTP 上传',

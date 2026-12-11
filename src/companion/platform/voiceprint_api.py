@@ -283,10 +283,10 @@ class VoiceprintService:
                     "忽略设备传入的 elder_id（与上下文不一致）device=%s", actor.actor_id[:6]
                 )
             return actor.elder_id
-        if actor.role == "staff":
+        if actor.role in ("staff", "operator"):
             if not elder_id:
                 raise ContractError(
-                    422, "VOICEPRINT_ELDER_REQUIRED", "护工操作声纹必须指定 elder_id。"
+                    422, "VOICEPRINT_ELDER_REQUIRED", "护工/运营操作声纹必须指定 elder_id。"
                 )
             return elder_id
         raise ContractError(403, "VOICEPRINT_FORBIDDEN", "该身份不能操作声纹。")
