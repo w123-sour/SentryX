@@ -58,3 +58,7 @@ deploy/dev-tls/
 
 # 本地运行产物：语音证据 JSONL、声纹模型与临时文件（var/evidence 含设备定位信息，不入库）
 var/
+
+# 本机设备凭证（set_pad_device.ps1 生成，随设备分发，不入库）
+frontend/pad/device-cred.json
+frontend/pad/dist/device-cred.json
