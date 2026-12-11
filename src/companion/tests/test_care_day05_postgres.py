@@ -29,7 +29,7 @@ from companion.care.sql_port import PostgresCareWrites
 from companion.care.sql_reminders import PostgresReminderRepository
 from companion.config import get_settings
 from companion.contracts.events import CallDelivery, CallDeliveryPayload, CallRequested
-from companion.contracts.ports import AuthContext, DeviceLoginIn, LoginIn, LoginOut
+from companion.contracts.ports import AuthContext, DeviceLoginIn, LoginIn, LoginOut, PersonaRef
 from companion.domain import models
 from companion.main import create_app
 from companion.platform.http import ContractError
@@ -342,6 +342,9 @@ class CareTestAuthorizer:
 
     def __init__(self, actors: dict[str, AuthContext]) -> None:
         self.actors = actors
+
+    async def persona_for(self, actor: AuthContext) -> PersonaRef | None:
+        return None
 
     async def authenticate(self, token: str) -> AuthContext | None:
         return self.actors.get(token)

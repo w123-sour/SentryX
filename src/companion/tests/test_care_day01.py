@@ -21,7 +21,7 @@ from companion.care.api import (
 )
 from companion.contracts.events import CallDelivery, CallRequested
 from companion.contracts.models import Instant
-from companion.contracts.ports import AuthContext, DeviceLoginIn, LoginIn, LoginOut
+from companion.contracts.ports import AuthContext, DeviceLoginIn, LoginIn, LoginOut, PersonaRef
 from companion.main import create_app
 from companion.platform.http import ContractError
 
@@ -35,6 +35,9 @@ def load_example(name: str) -> dict[str, Any]:
 class FakeCareAuthorizer:
     def __init__(self) -> None:
         self.can_access = True
+
+    async def persona_for(self, actor: AuthContext) -> PersonaRef | None:
+        return None
 
     async def authenticate(self, token: str) -> AuthContext | None:
         if token == "family-fixture":

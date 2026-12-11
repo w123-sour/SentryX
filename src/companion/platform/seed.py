@@ -55,12 +55,15 @@ ELDERS: list[dict[str, Any]] = [
         "display_name": "王奶奶（教学）",
         "status": "active",
         "version": 1,
+        # ★ 陪伴人设绑定：/auth/me 据此附带 persona，平板切换数字人形象
+        "persona_id": "persona_demo_01",
     },
     {
         "elder_id": "elder_demo_b",
         "display_name": "李爷爷（教学）",
         "status": "active",
         "version": 1,
+        "persona_id": "persona_demo_02",
     },
     {
         "elder_id": "elder_demo_c",

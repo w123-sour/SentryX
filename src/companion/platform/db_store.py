@@ -431,6 +431,18 @@ class SqlPlatformRepository:
             ).first()
             return row[0] if row is not None else None
 
+    async def persona_of_elder(self, elder_id: str) -> dict[str, Any] | None:
+        async with self._tx() as session:
+            persona_id = (
+                await session.execute(select(Elder.persona_id).where(Elder.elder_id == elder_id))
+            ).scalar_one_or_none()
+            if not persona_id:
+                return None
+            row = await session.get(Persona, persona_id)
+            if row is None or row.status != "active":
+                return None
+            return _persona_dict(row)
+
     async def get_active_binding_for(self, actor_id: str) -> dict[str, Any] | None:
         """actor 当前有效的授权关系（登录注入 elder_id 用）。
 

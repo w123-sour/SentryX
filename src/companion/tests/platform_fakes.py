@@ -8,7 +8,7 @@
 
 from __future__ import annotations
 
-from companion.contracts.ports import AuthContext, DeviceLoginIn, LoginIn, LoginOut
+from companion.contracts.ports import AuthContext, DeviceLoginIn, LoginIn, LoginOut, PersonaRef
 from companion.platform.authorizer import PlatformAuthorizer
 from companion.platform.port import PlatformPort
 from companion.platform.store import PlatformStore
@@ -25,6 +25,9 @@ class FakeAuth:
         return None
 
     async def login_device(self, payload: DeviceLoginIn) -> LoginOut | None:
+        return None
+
+    async def persona_for(self, actor: AuthContext) -> PersonaRef | None:
         return None
 
     async def authenticate(self, token: str) -> AuthContext | None:

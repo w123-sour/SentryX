@@ -13,6 +13,7 @@ from companion.contracts.ports import (
     DeviceLoginIn,
     LoginIn,
     LoginOut,
+    PersonaRef,
 )
 from companion.dialogue.defaults import build_dialogue_port
 from companion.dialogue.port import DialoguePort, ThreadRegistry
@@ -60,6 +61,9 @@ GENERIC = AuthContext(
 
 
 class FakeAuth:
+    async def persona_for(self, actor: AuthContext) -> PersonaRef | None:
+        return None
+
     async def authenticate(self, token: str) -> AuthContext | None:
         if token == "verified":
             return VERIFIED

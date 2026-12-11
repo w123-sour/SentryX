@@ -8,13 +8,16 @@ from fastapi import FastAPI
 from httpx import ASGITransport, AsyncClient
 
 from companion.config import Settings
-from companion.contracts.ports import AuthContext, DeviceLoginIn, LoginIn, LoginOut
+from companion.contracts.ports import AuthContext, DeviceLoginIn, LoginIn, LoginOut, PersonaRef
 from companion.main import create_app
 from companion.platform.stream import verify_stream_token
 from companion.services.api import Media
 
 
 class FakeAuth:
+    async def persona_for(self, actor: AuthContext) -> PersonaRef | None:
+        return None
+
     async def authenticate(self, token: str) -> AuthContext | None:
         if token == "device-fixture":
             return AuthContext(

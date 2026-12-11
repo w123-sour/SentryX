@@ -12,7 +12,7 @@ from httpx import ASGITransport, AsyncClient, Response
 from companion.care.api import Order
 from companion.care.reminders import ReminderInstance
 from companion.care.work_orders import ClaimReceipt, WorkOrderClaimPort
-from companion.contracts.ports import AuthContext, DeviceLoginIn, LoginIn, LoginOut
+from companion.contracts.ports import AuthContext, DeviceLoginIn, LoginIn, LoginOut, PersonaRef
 from companion.main import create_app
 from companion.tests.test_care_missed_dose import (
     ACTOR,
@@ -93,6 +93,9 @@ class FakeClaimAuthorizer:
             STAFF_B: building_id,
             OUTSIDE_STAFF: "building_other",
         }
+
+    async def persona_for(self, actor: AuthContext) -> PersonaRef | None:
+        return None
 
     async def authenticate(self, token: str) -> AuthContext | None:
         if token not in {STAFF_A, STAFF_B, OUTSIDE_STAFF}:

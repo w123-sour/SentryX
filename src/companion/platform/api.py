@@ -209,6 +209,10 @@ async def login_device(
 
 @router.get("/auth/me", response_model=Result[AuthContext], responses=ERROR_RESPONSES)
 async def me(request: Request, actor: Actor) -> dict[str, object]:
+    # 已识别身份实时附带陪伴人设（数字人形象/音色），未绑定则为 None
+    persona = await authorizer(request).persona_for(actor)
+    if persona is not None:
+        actor = actor.model_copy(update={"persona": persona})
     return envelope(request, actor)
 
 
