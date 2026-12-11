@@ -6,7 +6,7 @@ import logging
 import socket
 from collections.abc import AsyncIterator, Mapping
 from contextlib import asynccontextmanager
-from datetime import UTC, datetime
+from datetime import UTC, date, datetime
 from pathlib import Path
 
 import uvicorn
@@ -29,7 +29,7 @@ from companion.platform.idempotency import InMemoryIdempotencyStore, SqlIdempote
 from companion.platform.port import PlatformPort
 from companion.platform.speaker_port import HttpSpeakerPort, UnavailableSpeakerPort
 from companion.platform.store import PlatformStore
-from companion.platform.stream import verify_stream_token
+from companion.platform.stream import verify_report_audio_token, verify_stream_token
 from companion.platform.voiceprint_api import InMemoryVoiceprintStore, VoiceprintService
 from companion.platform.voiceprint_registry import SqlVoiceprintRegistry
 from companion.services.api import router as services_router
@@ -669,6 +669,15 @@ def create_app(
             if payload["media_id"] != media_id:
                 raise HTTPException(403, "TOKEN_MEDIA_MISMATCH")
 
+            # ── F7：每请求重查设备绑定（token 只证身份不授内容权） ──
+            platform_port = request.app.state.domain_ports.get("platform")
+            if platform_port is None:
+                raise HTTPException(503, "PLATFORM_UNAVAILABLE")
+            repo = platform_port._repo
+            device_binding = await repo.current_binding_version(payload["device_id"])
+            if device_binding is None:
+                raise HTTPException(403, "DEVICE_UNBOUND")
+
             services_port = request.app.state.domain_ports.get("services")
             if services_port is None:
                 raise HTTPException(503, "SERVICES_UNAVAILABLE")
@@ -716,6 +725,60 @@ def create_app(
                     "X-Stream-Media": media_id,
                     "Cache-Control": "no-store",
                 },
+            )
+
+        # ── F6：公开验签端点 GET /report-audio/{elder_id} ──
+        # 同 /stream 模式：短寿命 report-audio token 验签 → 重查绑定 → 取音频
+        @app.get("/report-audio/{elder_id}")
+        async def report_audio(
+            elder_id: str,
+            token: str,
+            business_date: str,
+            request: Request,
+        ) -> Response:
+            payload = verify_report_audio_token(
+                token,
+                stream_jwt_secret=stream_jwt_secret,
+                stream_jwt_ttl_seconds=stream_jwt_ttl_seconds,
+                jwt_algorithm=jwt_algorithm,
+            )
+
+            # 比对路径 elder_id 与 token 内 elder_id（防篡改）
+            if payload["elder_id"] != elder_id:
+                raise HTTPException(403, "TOKEN_ELDER_MISMATCH")
+
+            # 比对 query business_date 与 token 内 business_date
+            try:
+                query_date = date.fromisoformat(business_date)
+            except ValueError as exc:
+                raise HTTPException(400, "INVALID_BUSINESS_DATE") from exc
+            if payload["business_date"] != query_date.isoformat():
+                raise HTTPException(403, "TOKEN_BUSINESS_DATE_MISMATCH")
+
+            # ── 每请求重查绑定：elder 必须存在 ──
+            platform_port = request.app.state.domain_ports.get("platform")
+            if platform_port is None:
+                raise HTTPException(503, "PLATFORM_UNAVAILABLE")
+            repo = platform_port._repo
+            elder = await repo.get_entity("elders", elder_id)
+            if elder is None:
+                raise HTTPException(404, "ELDER_NOT_FOUND")
+
+            # ── 调 services 直调合同取音频字节 ──
+            services_port = request.app.state.domain_ports.get("services")
+            if services_port is None:
+                raise HTTPException(503, "SERVICES_UNAVAILABLE")
+            report_service = getattr(services_port, "_reports", None)
+            if report_service is None:
+                raise HTTPException(503, "REPORT_SERVICE_UNAVAILABLE")
+            audio = report_service.audio_bytes(elder_id, query_date)
+            if audio is None:
+                raise HTTPException(404, "AUDIO_NOT_FOUND")
+
+            return Response(
+                content=audio,
+                media_type="audio/mpeg",
+                headers={"Cache-Control": "no-store"},
             )
 
     if pad_dist is not None:
