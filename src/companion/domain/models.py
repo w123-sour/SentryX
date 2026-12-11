@@ -270,6 +270,14 @@ class WorkOrder(Base):
             name="ck_work_orders_kind",
         ),
         CheckConstraint("version >= 1", name="ck_work_orders_version"),
+        # ★ 0008 建的两个索引：模型要与数据库同口径，否则 alembic check 会误判为"待删除"
+        Index(
+            "uq_work_orders_source",
+            "source_event_id",
+            unique=True,
+            postgresql_where=text("source_event_id IS NOT NULL"),
+        ),
+        Index("ix_work_orders_building_status", "building_id", "status"),
     )
 
 
@@ -619,6 +627,8 @@ class ReminderInstance(Base):
             name="ck_reminder_instance_outcome",
         ),
         CheckConstraint("plan_version >= 1", name="ck_reminder_instance_version"),
+        # ★ 0008 建的普通索引：待执行提醒按状态+到期时间拉取，模型补齐避免漂移误判
+        Index("ix_reminder_instances_waiting_due", "state", "scheduled_at"),
     )
 
 
@@ -702,6 +712,9 @@ class MedicationPlanChange(Base):
         CheckConstraint(
             "status IN ('pending','approved','rejected')", name="ck_plan_change_status"
         ),
+        # ★ 0008 建的两个索引：变更申请按计划/长者+状态查询，模型补齐避免漂移误判
+        Index("ix_plan_changes_plan", "plan_id"),
+        Index("ix_plan_changes_elder_status", "elder_id", "status"),
     )
 
 
