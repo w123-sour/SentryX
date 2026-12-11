@@ -112,6 +112,24 @@ class DailyReport(Contract):
         return self
 
 
+class Preference(Contract):
+    """低敏偏好对外五键封闭；preference_id/superseded_by 等内部键绝不外露。"""
+
+    elder_id: Id
+    key: Id
+    value: Text
+    status: Literal["active", "superseded"]
+    source_event_id: Id
+
+
+class PreferenceWrite(Contract):
+    """写入偏好：elder_id 不由客户端传入，服务端从绑定上下文取。"""
+
+    key: Id
+    value: Text
+    source_event_id: Id
+
+
 router = APIRouter(prefix="/api/v1", tags=["services"])
 MEDIA = ("device", "staff", "operator")
 OP = ("operator",)
@@ -167,4 +185,24 @@ expose(
     filters=ReportFilters,
     roles=("family",),
     binary=True,
+)
+expose(
+    router,
+    "services",
+    "GET",
+    "/elders/{elder_id}/preferences",
+    "get_preferences",
+    Page[Preference],
+    filters=Listing,
+    roles=("device",),
+)
+expose(
+    router,
+    "services",
+    "POST",
+    "/elders/{elder_id}/preferences",
+    "remember_preference",
+    Preference,
+    body=PreferenceWrite,
+    roles=("device",),
 )

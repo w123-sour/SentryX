@@ -82,5 +82,22 @@
       "error": {"code": "NOT_FOUND", "message": "该日期暂无摘要音频。"},
       "trace_id": "trace_demo_13"
     }
+  },
+  "family_report_ready_with_audio": {
+    "query": {"elder_id": "elder_demo_a", "business_date": "2026-12-07"},
+    "headers": {"Authorization": "Bearer <family-token-bound>"},
+    "response": {
+      "data": {
+        "elder_id": "elder_demo_a",
+        "business_date": "2026-12-07",
+        "status": "ready",
+        "summary": "今日有 3 条生活记录。长者自述已服。已完成健康自报，部分项目缺项。护工已完成人工跟进。",
+        "updated_at": "2026-12-07T13:00:00Z",
+        "audio_url": "/report-audio/elder_demo_a?business_date=2026-12-07&token=eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJlbGRlcl9pZCI6ImVsZGVyX2RlbW9fYSIsImF1ZCI6InJlcG9ydC1hdWRpbyJ9.demo_signature",
+        "report_version": 1
+      },
+      "error": null,
+      "trace_id": "trace_demo_14"
+    }
   }
 }
