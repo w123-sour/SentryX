@@ -130,6 +130,33 @@ services:
         max-size: "20m"
         max-file: "3"
 
+  # 原始音频 72h 清理：纯标准库脚本，挂载 var/ 后每 24h 扫一轮。
+  # 只删 var/audio/raw 下超 72h 的音频，删前写 var/evidence/audio_cleanup.jsonl 审计。
+  audio-cleanup:
+    image: python:3.12-slim
+    container_name: sentryx-audio-cleanup
+    working_dir: /app
+    volumes:
+      - ./scripts/cleanup_audio.py:/app/scripts/cleanup_audio.py:ro
+      - ./var:/app/var
+    command:
+      - python
+      - scripts/cleanup_audio.py
+      - --root
+      - /app/var/audio/raw
+      - --audit
+      - /app/var/evidence/audio_cleanup.jsonl
+      - --ttl-hours
+      - "72"
+      - --interval-hours
+      - "24"
+    restart: unless-stopped
+    logging:
+      driver: json-file
+      options:
+        max-size: "5m"
+        max-file: "3"
+
 volumes:
   companion_pgdata:
   companion_redisdata:

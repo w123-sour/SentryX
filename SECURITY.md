@@ -55,8 +55,9 @@
    - 已闭合（进程内）：Day05 起 `voice/runtime.py:405` 的 `close_device` 先同步 `_detach_channel` 摘表（立即失效、不抛），网络关闭交给后台任务按指数退避重试（0.2s×2、上限 3 次、耗尽落 ERROR 日志，不静默吞、不冒泡到 `bind_device`）；`platform/port.py` 撤销回调另加 try/except 兜底。落点见 `test_day05_https_e13.py`。
    - 仍缺：只关本进程 `_channels` 里的 channel；跨进程/重启后旧会话失效仍无保证，需与成员 4 联调（T3②，本次未做）。
 
-2. **`0004` 的 `downgrade()` 无 NULL 计数守卫**
-   - 现状：`migrations/versions/0004_platform_legacy_relax.py:36` 的 downgrade 直接对四列 `alter_column(... nullable=False)`，注释写明"前提是这四列无 NULL"，但代码没有前置检查。库里一旦有 NULL 行，回退会被 PG 拒绝、硬失败。
+2. ~~**`0004` 的 `downgrade()` 无 NULL 计数守卫**~~ **【已闭合 2026-12-11】**
+   - 现状（已修复）：`migrations/versions/0004_platform_legacy_relax.py` 的 `downgrade()` 在执行四个 `alter_column(... nullable=False)` 之前，先调 `assert_no_nulls(op.get_bind())` 逐列 `SELECT count(*) ... IS NULL`，发现 NULL 即带表名和数量抛 `RuntimeError`，拒绝回退且不改库。离线 `--sql` 模式无活动连接，守卫跳过、由 `scripts/check_downgrade_guards.py` 只读取证。
+   - 证据：`src/companion/tests/test_downgrade_guard_0004.py`（假 conn 覆盖四列有 NULL 拒绝、无 NULL 放行、多列报首个）；`alembic check` 无漂移。
 
 3. **真机平板 HTTPS 未实测**（本地 HTTPS 已闭合，设备侧待验）
    - 已闭合（本地）：Day05 起 companion 支持 HTTPS 启动，`config.py` 的 `signaling_origins` 含 https 回环源，`dev.sh`/`dev.ps1` 改走 `companion` 入口使 TLS 配置生效。实测：`https://127.0.0.1:8000/docs` 200、`wss://` 带 secure cookie 握手 101、白名单外恶意 Origin 403。`secure=True` 的语义保持不变，不再靠去掉 secure 绕过。
@@ -64,8 +65,10 @@
    - 状态同步（2026-12-10，成员 1 审核后）：代码默认值仍是空串（`config.py:75-76`，未配证书即退回 HTTP 的兼容行为不变），但本地 `.env:78-79` 已填证书路径，**本地实际以 HTTPS 启动**。`scripts/make_dev_cert.py` 已由 #83（`22f664e`）升级为**本地 CA 签发**：生成 `ca.pem`（根 CA，平板装一次）、`cert.pem`（服务器证书，`issuer=CA ≠ subject`，真实证书链）、`key.pem`；自动枚举本机 IPv4 进 SAN，`--ip <地址>` 可多次追加（替代早期 `DEV_CERT_EXTRA_HOSTS`）。
    - 仍缺（保持未闭合）：**目标平板安装 `ca.pem` + 真机 wss 握手/麦克风权限未实测**。Android `adb reverse` 走 `127.0.0.1` 已在默认 SAN，仍需设备装 CA；iPad 走局域网 IP 需 `make_dev_cert.py --ip <平板IP>` 重签、并把该地址加进 `SIGNALING_ORIGINS`，否则证书主机名不匹配且 WS 403。装 CA 一次后该 CA 签发的所有证书均被信任，无需逐张安装。这两步只能在真机上做，代码侧无法代替。
 
-4. **原始音频 72 小时自动删除未落地**
-   - 业务边界写明"原始音频 72 小时自动删除、只存结构化摘要与脱敏文本"，但当前代码库未检出任何定时清理/TTL 删除任务；`domain/models.py:90` 只在注释里提到该口径。此项为边界承诺与实现之间的缺口，不得对外声称已落实。
+4. ~~**原始音频 72 小时自动删除未落地**~~ **【已闭合 2026-12-11】**
+   - 落点：`scripts/cleanup_audio.py` 扫描原始音频目录（默认 `var/audio/raw`、可配），按文件 mtime 删除超过 72h 的音频（`.wav/.mp3/.m4a/.ogg/.flac/.pcm/.aac`），只保留结构化摘要与脱敏文本；删除前先向 `var/evidence/audio_cleanup.jsonl` 写审计（相对路径/年龄/字节/动作，不含 elder_id 或音频内容），支持 `--dry-run` / `--once` / 常驻 `--interval-hours`。声纹向量属长期落盘、不在此脚本范围。
+   - 定时：`docker-compose.yml` 的 `audio-cleanup` 服务挂载 `var/`，每 24h 跑一轮。
+   - 证据：`src/companion/tests/test_audio_cleanup.py`（73h 旧音频被删+审计、71h 保留、dry-run 不删、非音频不碰、空目录静默）；`docker compose config` 校验通过。
 
 ---
 

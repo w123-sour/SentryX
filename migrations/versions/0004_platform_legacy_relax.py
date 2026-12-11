@@ -33,8 +33,36 @@ def upgrade() -> None:
     op.alter_column("personas", "name", existing_type=sa.String(64), nullable=True)
 
 
+# ★ 守卫列：downgrade 要把这四列恢复 NOT NULL，任一有 NULL 行 PG 都会硬失败并停在半路。
+_GUARD_COLUMNS = (
+    ("devices", "room_id"),
+    ("devices", "device_jwt"),
+    ("elders", "name"),
+    ("personas", "name"),
+)
+
+
+def assert_no_nulls(conn: sa.Connection) -> None:
+    """★ 可单测的守卫纯逻辑：有 NULL 就带表名/数量报错，绝不吞。
+
+    抽成函数是为了不依赖真库也能验证——测试传一个假 conn 即可。
+    """
+    for table, column in _GUARD_COLUMNS:
+        count = conn.execute(
+            sa.text(f"SELECT count(*) FROM {table} WHERE {column} IS NULL")
+        ).scalar_one()
+        if count:
+            raise RuntimeError(
+                f"downgrade blocked: {table}.{column} has {count} NULL rows; "
+                "clean or backfill before reverting 0004"
+            )
+
+
 def downgrade() -> None:
-    # ★ 恢复 NOT NULL 的前提：这四列无 NULL（先清理或回填仅契约行），否则 PG 会拒绝
+    # ★ 恢复 NOT NULL 的前提：这四列无 NULL（先清理或回填仅契约行），否则 PG 会拒绝。
+    #   离线 --sql 模式没有活动连接，守卫交给 scripts/check_downgrade_guards.py 只读取证。
+    if not op.get_context().as_sql:
+        assert_no_nulls(op.get_bind())
     op.alter_column("personas", "name", existing_type=sa.String(64), nullable=False)
     op.alter_column("elders", "name", existing_type=sa.String(64), nullable=False)
     op.alter_column("devices", "device_jwt", existing_type=sa.String(512), nullable=False)
