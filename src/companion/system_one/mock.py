@@ -2,10 +2,19 @@
 
 from __future__ import annotations
 
+import logging
 import time
 
 from companion.security.guards import RuntimeContext
 from companion.system_one.base import Decision, Intent, SystemOneClassifier
+from companion.system_one.openai_compat import (
+    EscalateAllClassifier,
+    OpenAICompatibleSystemOne,
+)
+
+logger = logging.getLogger(__name__)
+
+_REAL_PROVIDERS = frozenset({"chinese-jev", "laya"})
 
 # 意图关键词表：命中即按确定意图直接路由，不调用大模型
 _INTENT_KEYWORDS: dict[Intent, tuple[str, ...]] = {
@@ -85,11 +94,27 @@ class MockClassifier:
 
 
 def get_classifier(settings: object) -> SystemOneClassifier:
-    """配置切换入口：真模型接入时只需实现 SystemOneClassifier 并在这里注册。"""
+    """配置切换入口：mock 关键词表，或本地 OpenAI 兼容推理服务。"""
     provider = getattr(settings, "system_one_provider", "mock")
     threshold = getattr(settings, "system_one_confidence_threshold", 0.85)
     if provider == "mock":
         return MockClassifier(confidence_threshold=threshold)
-    raise NotImplementedError(
-        f"System One 提供者 {provider!r} 待接入：实现 SystemOneClassifier 并在工厂注册即可"
-    )
+    if provider in _REAL_PROVIDERS:
+        base_url = str(getattr(settings, "system_one_base_url", "") or "")
+        model = str(getattr(settings, "system_one_model", "") or "")
+        if base_url and model:
+            return OpenAICompatibleSystemOne(
+                provider=provider,
+                api_key=str(getattr(settings, "system_one_api_key", "") or ""),
+                base_url=base_url,
+                model=model,
+                confidence_threshold=threshold,
+                timeout_ms=int(getattr(settings, "system_one_timeout_ms", 200)),
+            )
+        # 配置不完整不伪造分类结果：降级为"全部升级 S2"，等配置补齐后重启
+        logger.warning(
+            "System One provider=%s 但 base_url/model 未配置，降级为全部升级 S2", provider
+        )
+        return EscalateAllClassifier()
+    logger.warning("未知 System One provider=%s，降级为全部升级 S2", provider)
+    return EscalateAllClassifier()
