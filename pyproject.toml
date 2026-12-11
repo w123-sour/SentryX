@@ -123,6 +123,12 @@ module = [
 ]
 ignore_missing_imports = true
 
+[[tool.mypy.overrides]]
+module = ["companion.*"]
+# 项目内自己的模块（companion.*）禁用 import-untyped：
+# 逐步给子包加 py.typed marker，目前 services/defaults.py 是首个 mypy 入口。
+disable_error_code = ["import-untyped"]
+
 [dependency-groups]
 test = [
     "pytest>=9.2.0",
