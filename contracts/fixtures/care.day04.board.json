@@ -1,0 +1,153 @@
+{
+  "scenario": {
+    "business_timezone": "Asia/Shanghai",
+    "scheduled_at": "2026-12-07T00:00:00Z",
+    "source_event_id": "reminder_demo_day04",
+    "attempts": [
+      {
+        "at": "2026-12-07T00:00:00Z",
+        "status": "offline"
+      },
+      {
+        "at": "2026-12-07T00:05:00Z",
+        "status": "declined"
+      },
+      {
+        "at": "2026-12-07T00:10:00Z",
+        "status": "accepted"
+      }
+    ],
+    "confirmed": false
+  },
+  "cases": {
+    "list_open": {
+      "method": "GET",
+      "path": "/api/v1/work-orders",
+      "actor": "assigned_staff",
+      "query": {
+        "status": "open",
+        "kind": "missed_dose",
+        "limit": 20,
+        "offset": 0
+      },
+      "status": 200,
+      "response": {
+        "data": {
+          "items": [
+            {
+              "order_id": "order_demo_day04",
+              "source_event_id": "reminder_demo_day04",
+              "kind": "missed_dose",
+              "detail": "2026-12-07 08:00 开始提醒，至 2026-12-07 08:15 未收到服药确认。",
+              "elder_id": "elder_demo_a",
+              "building_id": "building_demo_01",
+              "status": "open",
+              "assignee_id": null,
+              "closed_at": null,
+              "resolution": null,
+              "created_at": "2026-12-07T00:15:00Z",
+              "version": 1
+            }
+          ],
+          "limit": 20,
+          "offset": 0,
+          "total": 1
+        },
+        "error": null,
+        "trace_id": "trace_board_list"
+      }
+    },
+    "detail": {
+      "method": "GET",
+      "path": "/api/v1/work-orders/order_demo_day04",
+      "actor": "assigned_staff",
+      "status": 200,
+      "response": {
+        "data": {
+          "order_id": "order_demo_day04",
+          "source_event_id": "reminder_demo_day04",
+          "kind": "missed_dose",
+          "detail": "2026-12-07 08:00 开始提醒，至 2026-12-07 08:15 未收到服药确认。",
+          "elder_id": "elder_demo_a",
+          "building_id": "building_demo_01",
+          "status": "open",
+          "assignee_id": null,
+          "closed_at": null,
+          "resolution": null,
+          "created_at": "2026-12-07T00:15:00Z",
+          "version": 1
+        },
+        "error": null,
+        "trace_id": "trace_board_detail"
+      }
+    },
+    "empty": {
+      "method": "GET",
+      "path": "/api/v1/work-orders",
+      "actor": "assigned_staff",
+      "query": {
+        "status": "closed",
+        "kind": "missed_dose",
+        "limit": 20,
+        "offset": 0
+      },
+      "status": 200,
+      "response": {
+        "data": {
+          "items": [],
+          "limit": 20,
+          "offset": 0,
+          "total": 0
+        },
+        "error": null,
+        "trace_id": "trace_board_empty"
+      }
+    },
+    "unauthenticated": {
+      "method": "GET",
+      "path": "/api/v1/work-orders",
+      "actor": "anonymous",
+      "status": 401,
+      "response": {
+        "data": null,
+        "error": {
+          "code": "UNAUTHENTICATED",
+          "message": "请先登录。"
+        },
+        "trace_id": "trace_board_login"
+      }
+    },
+    "forbidden": {
+      "method": "GET",
+      "path": "/api/v1/work-orders/order_demo_day04",
+      "actor": "other_building_staff",
+      "status": 403,
+      "response": {
+        "data": null,
+        "error": {
+          "code": "FORBIDDEN",
+          "message": "当前身份无权访问此工单。"
+        },
+        "trace_id": "trace_board_forbidden"
+      }
+    },
+    "claim_conflict": {
+      "method": "POST",
+      "path": "/api/v1/work-orders/order_demo_day04/claim",
+      "actor": "assigned_staff",
+      "idempotency_key": "claim_demo_stale",
+      "body": {
+        "expected_version": 1
+      },
+      "status": 409,
+      "response": {
+        "data": null,
+        "error": {
+          "code": "STATE_CONFLICT",
+          "message": "工单状态或版本已变化，请刷新后重试。"
+        },
+        "trace_id": "trace_board_conflict"
+      }
+    }
+  }
+}

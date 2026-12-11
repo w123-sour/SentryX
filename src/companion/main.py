@@ -5,16 +5,19 @@ from __future__ import annotations
 import asyncio
 import logging
 import socket
-from collections.abc import AsyncIterator, Mapping
-from contextlib import asynccontextmanager
+from collections.abc import AsyncIterator, Callable, Mapping
+from contextlib import AsyncExitStack, asynccontextmanager
 from datetime import UTC, date, datetime
 from pathlib import Path
 
 import uvicorn
 from fastapi import FastAPI, HTTPException, Request, Response
+from fastapi.responses import HTMLResponse
 from fastapi.staticfiles import StaticFiles
+from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from companion.care.api import router as care_router
+from companion.care.reminder_job import ReminderJob
 from companion.config import get_settings
 from companion.contracts.ports import AuthContext, Authorizer, DomainPort
 from companion.dialogue.api import router as dialogue_router
@@ -623,7 +626,11 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
             ),
         )
     try:
-        yield
+        async with AsyncExitStack() as stack:
+            if app.state.care_reminder_job is not None:
+                job = app.state.care_reminder_job(app.state.session_factory)
+                await stack.enter_async_context(job.running())
+            yield
     finally:
         if _speech is not None:
             await _speech.aclose()
@@ -637,6 +644,7 @@ def create_app(
     domain_ports: Mapping[str, DomainPort] | None = None,
     signaling_port: SignalingPort | None = None,
     signaling_origins: tuple[str, ...] = (),
+    care_reminder_job: Callable[[async_sessionmaker[AsyncSession]], ReminderJob] | None = None,
     web_dist: Path | None = None,
     pad_dist: Path | None = None,
     # /stream 公开端点配置；None 时跳过注册（纯测试场景）
@@ -648,6 +656,7 @@ def create_app(
     app.state.authorizer = authorizer
     app.state.domain_ports = dict(domain_ports or {})
     app.state.signaling_port = signaling_port
+    app.state.care_reminder_job = care_reminder_job
     app.state.signaling_origins = frozenset(signaling_origins)
     install_http(app)
     for router in (
@@ -821,6 +830,18 @@ def create_app(
             )
 
     if pad_dist is not None:
+        # Pad 配置注入：读取 index.html 后替换占位值，把 Settings 里的 pad_idle_timeout_sec
+        # 注入给前端 window.__PAD_CONFIG__。必须在 StaticFiles mount 之前注册，否则被根挂载遮蔽。
+        @app.get("/pad", response_class=HTMLResponse)
+        async def pad_index() -> HTMLResponse:
+            html_path = pad_dist / "index.html"
+            raw = html_path.read_text(encoding="utf-8")
+            raw = raw.replace(
+                "window.__PAD_CONFIG__ = {idleTimeoutSec: 10};",
+                f"window.__PAD_CONFIG__ = {{idleTimeoutSec: {_settings.pad_idle_timeout_sec}}};",
+            )
+            return HTMLResponse(content=raw)
+
         app.mount("/pad", StaticFiles(directory=pad_dist, html=True), name="pad")
     if web_dist is not None:
         app.mount("/", StaticFiles(directory=web_dist, html=True), name="web")

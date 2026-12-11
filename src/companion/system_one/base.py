@@ -17,6 +17,7 @@ class Intent(str, Enum):
     MOVIE = "看电影"
     WEATHER = "天气"
     HEALTH = "健康采集"
+    STANDBY = "待机"
     OTHER = "其他"
 
 

@@ -44,6 +44,8 @@ const state = {
         turnId: null, partialText: '', pendingFinal: '', finalTimer: null,
         // 播报状态：playback={turnId, startedAt, startedAtMs, utterance|audio}
         speaking: false, playback: null, ttsPending: null,
+        // 对话空闲超时计时器：播报完后 N 秒无新对话 → 自动回待机
+        idleTimer: null,
     },
     // 播放进度：session_id / position_seconds / sequence 由 playback 授权返回
     playback: { mediaId: null, sessionId: null, sequence: 0, position: 0, timer: null },
@@ -273,10 +275,42 @@ function queueVoiceFinal(turnId, text) {
     setSpeechBanner('正在整理这句话…', 'active');
 }
 
+/** 获取对话空闲超时秒数（后端注入配置，fallback 10s） */
+function getIdleTimeoutSec() {
+    const cfg = window.__PAD_CONFIG__ || {};
+    const sec = Number(cfg.idleTimeoutSec);
+    return Number.isFinite(sec) && sec > 0 ? sec : 10;
+}
+
+/** 启动对话空闲计时器：到点自动回待机（麦不关，只切 mode） */
+function startIdleTimer() {
+    clearIdleTimer();
+    const sec = getIdleTimeoutSec();
+    // 媒体播放中不启动：娱乐场景保持活跃
+    if (state.view === 'entertainment') return;
+    if (state.voice.mode !== 'dialogue') return;
+    state.voice.idleTimer = setTimeout(() => {
+        state.voice.idleTimer = null;
+        if (state.voice.mode === 'dialogue' && !state.voice.speaking) {
+            console.info('[idle] 对话空闲 %ds，自动回待机', sec);
+            stopVoice(false);
+        }
+    }, sec * 1000);
+}
+
+/** 清除对话空闲计时器 */
+function clearIdleTimer() {
+    if (state.voice.idleTimer) {
+        clearTimeout(state.voice.idleTimer);
+        state.voice.idleTimer = null;
+    }
+}
+
 /** ★ 语音唤醒命中：后端 KWS 识别到"小伴小伴"，自动打断播报 → 视觉反馈 → 切对话模式 */
 async function handleWake(msg) {
     const keyword = msg?.keyword || '小伴小伴';
     console.info('[wake] 唤醒命中:', keyword);
+    clearIdleTimer();
     if (state.voice.speaking) cancelSpeech('wake_interrupted');
     state.voice.mode = 'dialogue';
     setSpeechBanner(`听到啦，我在听～`, 'active');
@@ -332,6 +366,7 @@ function handleTranscript(payload) {
         return;
     }
     if (kind === 'final') {
+        clearIdleTimer(); // 用户开口了，清除空闲计时器
         queueVoiceFinal(turnId, text || state.voice.partialText);
     }
 }
@@ -509,6 +544,7 @@ function handleTtsAudio(msg) {
             played_ms: playedMs,
             completed: true,
         });
+        startIdleTimer(); // 播报完 → 启动空闲计时
     };
     audio.onerror = () => { if (state.voice.playback === pb) cancelSpeech('stopped'); };
     audio.play().then(() => {
@@ -536,6 +572,7 @@ function speakReply(text, turnId) {
     const clean = String(text || '').trim();
     if (!clean) return;
     cancelSpeech('interrupted'); // 新回复先打断旧播报
+    clearIdleTimer(); // 新一轮回复开始，清除空闲计时器
     pulseAvatarOnSpeak(); // ★ 开口瞬间打亮一次光（B 方向记忆点）
     if (requestServerTts(clean, turnId)) return;
     speakLocal(clean, turnId);
@@ -565,6 +602,7 @@ function speakLocal(text, turnId) {
             played_ms: playedMs,
             completed: true,
         });
+        startIdleTimer(); // 播报完 → 启动空闲计时
     };
     utterance.onerror = () => {
         if (state.voice.playback === pb) cancelSpeech('stopped');
@@ -629,6 +667,7 @@ async function stopVoice(forceClose = false) {
     // 结束说话前先提交已聚合的 final，避免最后一句丢失
     flushVoiceFinal();
     cancelSpeech('stopped');
+    clearIdleTimer(); // 手动关闭也清计时器
     if (!forceClose && state.voice.mode === 'dialogue') {
         // 对话结束 → 回待机：不关麦，只切 mode + UI
         state.voice.mode = 'idle';
@@ -704,6 +743,17 @@ async function handleUserInput(text) {
     // MediaAction → 跳转娱乐播放
     if (mediaAction?.type === 'play') {
         setTimeout(() => startEntertainment(mediaAction.media_id), 600);
+    }
+    // MediaAction → 关闭指令：播报完后自动回待机
+    if (mediaAction?.type === 'standby') {
+        // 清除当前 idleTimer，等播报 onend 后由 speakReply 的 onend 重新走 startIdleTimer
+        // 但我们想让它立即回待机，所以在播报完成后强制 stopVoice(false)
+        setTimeout(() => {
+            // 等播报完（speakReply 内部已触发），直接回待机
+            if (state.voice.mode === 'dialogue') {
+                stopVoice(false);
+            }
+        }, 1800); // 等"好的，我先休息啦～"播报完
     }
     // route === 'handoff'：敏感意图已由后端转护工告警；前端只做语音/文字提示，不直连 HIS（业务边界）
     if (route === 'handoff') setSpeechBanner('已通知护工，请稍候', '');
