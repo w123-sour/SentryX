@@ -24,7 +24,7 @@ from fastapi import WebSocket
 from pydantic import ValidationError
 from starlette.websockets import WebSocketDisconnect
 
-from companion.contracts.events import SpeechPlayback
+from companion.contracts.events import CallResponse, SpeechPlayback
 from companion.contracts.ports import AuthContext
 
 LOG = logging.getLogger("companion.voice")
@@ -105,6 +105,7 @@ class SpeechRuntime:
         on_transcript: Callable[[dict[str, Any]], Awaitable[None]] | None = None,
         on_playback: Callable[[dict[str, Any]], Awaitable[None]] | None = None,
         on_speaker: Callable[[dict[str, Any]], Awaitable[None]] | None = None,
+        on_call_response: Callable[[dict[str, Any]], Awaitable[None]] | None = None,
     ) -> None:
         self.config = config
         self.on_transcript = on_transcript
@@ -113,6 +114,8 @@ class SpeechRuntime:
         # 声纹判定钩子（U4-B）：8765 回传的内部帧 speaker_match 由读循环拦下后交给它，
         # 内部帧不得透传给平板 Console；未注入时一律按 generic 处理
         self.on_speaker = on_speaker
+        # 来电回执钩子（U5）：平板接听/拒绝后把 call.response.v1 回执交给 care 域
+        self.on_call_response = on_call_response
         self._channels: dict[str, DeviceChannel] = {}
         self._owners: dict[str, str] = {}
         self._closed = False
@@ -498,6 +501,35 @@ class SpeechRuntime:
         self._close_retries.add(task)
         task.add_done_callback(self._close_retries.discard)
 
+    # ---------- 主动推送（U5 来电） ----------
+
+    async def push_event(self, device_id: str, event: dict[str, Any]) -> bool:
+        """把服务端事件（call.requested.v1 等）推到在线平板。
+
+        离线返回 False，由上层（care 调度器）决定是否转工单或重试。
+        推送到平板的事件走既有 WS，event_type 必须在 contracts/events.py 里。
+        """
+        channel = self._channels.get(device_id)
+        if channel is None or channel.client is None:
+            LOG.info(
+                "push_event 跳过——设备离线 device=%s event_type=%s",
+                device_id,
+                event.get("event_type"),
+            )
+            return False
+        try:
+            await channel.client.send_text(json.dumps(event, ensure_ascii=False))
+            LOG.info("push_event 成功 device=%s event_type=%s", device_id, event.get("event_type"))
+            return True
+        except Exception:
+            LOG.warning(
+                "push_event 失败 device=%s event_type=%s",
+                device_id,
+                event.get("event_type"),
+                exc_info=True,
+            )
+            return False
+
     # ---------- WebSocket 代理 ----------
 
     async def serve(
@@ -557,11 +589,18 @@ class SpeechRuntime:
             payload = {}
         if event_type == "speech.cancel.v1":
             turn_id = str(payload.get("turn_id") or "")
+            asr_turn_id = str(payload.get("asr_turn_id") or "")
+            cancelled_ids = set()
             if turn_id:
-                channel.cancelled.add(turn_id)
+                cancelled_ids.add(turn_id)
+            if asr_turn_id:
+                cancelled_ids.add(asr_turn_id)
+            for tid in cancelled_ids:
+                channel.cancelled.add(tid)
             LOG.info(
-                "收到取消 turn_id=%s reason=%s session=%s",
+                "收到取消 turn_id=%s asr_turn_id=%s reason=%s session=%s",
                 turn_id,
+                asr_turn_id or "(无)",
                 payload.get("reason"),
                 channel.session_id,
             )
@@ -582,6 +621,22 @@ class SpeechRuntime:
             if self.on_playback is not None:
                 with suppress(Exception):
                     await self.on_playback(event)
+            return True
+        if event_type == "call.response.v1":
+            try:
+                CallResponse.model_validate(event)
+            except ValidationError:
+                LOG.warning("来电回执不符合契约，已丢弃 session=%s", channel.session_id)
+                return True
+            LOG.info(
+                "来电回执 call_id=%s status=%s device_id=%s",
+                payload.get("call_id"),
+                payload.get("status"),
+                channel.device_id,
+            )
+            if self.on_call_response is not None:
+                with suppress(Exception):
+                    await self.on_call_response(event)
             return True
         return False
 

@@ -251,10 +251,12 @@ export function createVoice({ avatar, callbacks, idleTimeoutSec = 10 }) {
     function cancelSpeech(reason = 'interrupted') {
         const pending = clearPendingTts();
         const pb = st.playback;
+        // 当前 ASR turn 一并取消：防止用户已退出对话后，晚到的 final 仍进后端触发写操作
+        const asrTurnId = st.turnId;
         if (!pb) {
             if (pending) {
                 avatar?.stopSpeaking();
-                sendEvent('speech.cancel.v1', { turn_id: pending.turnId, reason });
+                sendEvent('speech.cancel.v1', { turn_id: pending.turnId, asr_turn_id: asrTurnId || null, reason });
             }
             return;
         }
@@ -267,7 +269,7 @@ export function createVoice({ avatar, callbacks, idleTimeoutSec = 10 }) {
             started_at: pb.startedAt.toISOString(),
             played_ms: playedMs, completed: false,
         });
-        sendEvent('speech.cancel.v1', { turn_id: pb.turnId, reason });
+        sendEvent('speech.cancel.v1', { turn_id: pb.turnId, asr_turn_id: asrTurnId || null, reason });
     }
 
     function clearPendingTts() {

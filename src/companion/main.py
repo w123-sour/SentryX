@@ -18,6 +18,7 @@ from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from companion.care.api import router as care_router
 from companion.care.reminder_job import ReminderJob
+from companion.care.sql_port import PostgresCareWrites
 from companion.config import get_settings
 from companion.contracts.ports import AuthContext, Authorizer, DomainPort
 from companion.dialogue.api import router as dialogue_router
@@ -37,6 +38,7 @@ from companion.platform.stream import verify_report_audio_token, verify_stream_t
 from companion.platform.voiceprint_api import InMemoryVoiceprintStore, VoiceprintService
 from companion.platform.voiceprint_registry import SqlVoiceprintRegistry
 from companion.services.api import router as services_router
+from companion.services.defaults import build_services_port
 from companion.voice.api import SignalingPort
 from companion.voice.api import router as voice_router
 from companion.voice.domain_port import VoiceDomainPort
@@ -610,10 +612,25 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
     if _speech is not None:
         # 后台探测（短生命周期，不保存引用）
         asyncio.create_task(_speech.probe())  # noqa: RUF006
-    if settings.platform_store == "db" and app.state.authorizer is _default_authorizer:
+    if settings.platform_store == "db" and app.state.uses_default_authorizer:
         repo = SqlPlatformRepository(app.state.session_factory)
-        app.state.authorizer = PlatformAuthorizer(
-            repo, voiceprint_ref_secret=settings.voiceprint_ref_secret
+        authorizer = PlatformAuthorizer(repo, voiceprint_ref_secret=settings.voiceprint_ref_secret)
+        app.state.authorizer = authorizer
+
+        async def authorize_elder(actor: AuthContext, elder_id: str) -> bool:
+            return await authorizer.authorize(actor, "get_elder", {"elder_id": elder_id})
+
+        async def authorize_building(actor: AuthContext, building_id: str) -> bool:
+            return await repo.has_building_access(actor.actor_id, building_id)
+
+        app.state.domain_ports["care"] = PostgresCareWrites(
+            app.state.session_factory,
+            clock=_now_utc,
+            resolve_building=repo.building_of_elder,
+            authorize_thread=repo.owns_active_thread,
+            authorize_elder=authorize_elder,
+            authorize_building=authorize_building,
+            work_order_scope=repo.active_work_order_scope,
         )
         app.state.domain_ports["platform"] = PlatformPort(
             repo,
@@ -624,6 +641,14 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
                 secret=settings.voiceprint_ref_secret,
                 idempotency=SqlIdempotencyStore(app.state.session_factory),
             ),
+        )
+        # services 域重建（与 platform db 形态同步）：
+        # authorizer 已替换为 Sql 版 PlatformAuthorizer，session_factory 已就绪；
+        # 偏好仓储随 session_factory 自动切 SqlPreferenceRepo（services/defaults.py 工厂口径）。
+        app.state.domain_ports["services"] = build_services_port(
+            settings,
+            authorizer=app.state.authorizer,
+            session_factory=app.state.session_factory,
         )
     try:
         async with AsyncExitStack() as stack:
@@ -654,6 +679,7 @@ def create_app(
 ) -> FastAPI:
     app = FastAPI(title="SentryX_颐养", version="1.0.0", lifespan=lifespan)
     app.state.authorizer = authorizer
+    app.state.uses_default_authorizer = authorizer is _default_authorizer
     app.state.domain_ports = dict(domain_ports or {})
     app.state.signaling_port = signaling_port
     app.state.care_reminder_job = care_reminder_job
@@ -952,7 +978,11 @@ _domain_ports: dict[str, DomainPort] = {
         _default_store, on_binding_revoked=_on_binding_revoked, voiceprints=_voiceprints
     ),
     "care": _MockCarePort(),
-    "services": _MockServicesPort(),
+    # 生产 ServicesPort（成员5 Day06 装配工厂）：模块加载时 session_factory 尚未就绪，
+    # 先以 session_factory=None 建内存版（演示形态）；lifespan db 模式下重建。
+    "services": build_services_port(
+        _settings, authorizer=_default_authorizer, session_factory=None
+    ),
     "dialogue": _dialogue_port,
 }
 if _speech is not None:

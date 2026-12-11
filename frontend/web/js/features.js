@@ -2,18 +2,18 @@
  * 功能开关登记 —— 「暂未实现」的唯一事实源
  *
  * 后端能力到位后，把对应开关改为 true 即可开放入口，无需改页面代码。
- * 状态依据（2026-12-11 核对 dev 分支源码）：
+ * 状态依据（2026-12-11 合并 dev 后核对源码）：
  * - platform / dialogue：真实实现（PLATFORM_STORE=db, DIALOGUE_PORT=real）
- * - care / services：HTTP 契约可用，但后端当前挂内存 Mock Port（数据重启即失）
- * - 语音链路（WS/RTC/ASR/TTS/唤醒/声纹）：已实测打通
+ * - services：生产 ServicesPort 装配（dev #105）；care 工单读取有 PostgreSQL 生产路径（dev #109）
+ * - 语音链路（WS/RTC/ASR/TTS/唤醒/声纹）：已实测打通；U5 来电投递闭环已接（dev #110）
  */
 
 export const FEATURES = {
-    /** U5：用药提醒调度 → call.requested.v1 WS 推送 → 平板响铃。
-     *  后端 care/call_dispatch.py 只有事件构造，调度器与投递未接运行时。 */
-    reminderCallPush: false,
+    /** U5：用药提醒调度 → call.requested.v1 WS 推送 → 平板响铃 → call.response 回执。
+     *  投递链路已接通（dev #110）；契约载荷仍只有 reference_id，药品详情待后端附带。 */
+    reminderCallPush: true,
 
-    /** 健康采集定时外呼（call.requested.v1 purpose=health）。同上未接。 */
+    /** 健康采集定时外呼（call.requested.v1 purpose=health）。调度尚未实现，保持关闭。 */
     healthScheduledCall: false,
 
     /** 家属日报语音（GET /family/reports/daily?format=audio）。
@@ -31,7 +31,7 @@ export const FEATURES = {
 export const PENDING_NOTES = {
     reminderCallPush: {
         title: '用药提醒推送',
-        desc: '到点提醒由后端调度器通过 WS 推送 call.requested.v1。事件契约已冻结，调度与投递链路（U5）尚未接入运行时；接通后本入口自动开放。',
+        desc: '到点提醒经 WS 推送 call.requested.v1，平板响铃并回执（dev #110 已接通）。药品详情待后端在推送载荷中附带计划信息，届时平板用药弹窗自动展示。',
     },
     healthScheduledCall: {
         title: '定时健康采集',

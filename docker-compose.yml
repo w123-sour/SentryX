@@ -130,6 +130,61 @@ services:
         max-size: "20m"
         max-file: "3"
 
+  # 段③ 声纹服务：成员 4 voiceprint_service.py（Python 3.12）。
+  # 默认 fixed 后端（零额外依赖），只做链路与阈值验收；真机识人需 --model 传入 CAMPPlus 权重。
+  # companion 通过 8766 + VOICEPRINT_REF_SECRET 连接；不在 compose 网络内时用 127.0.0.1:8766。
+  voiceprint:
+    image: python:3.12-slim
+    container_name: sentryx-voiceprint
+    working_dir: /app
+    ports:
+      - "${VOICEPRINT_PORT:-8766}:8766"
+    volumes:
+      - ./scripts/voiceprint_service.py:/app/voiceprint_service.py:ro
+    command:
+      - sh
+      - -c
+      - pip install --no-cache-dir fastapi uvicorn numpy &&
+        python voiceprint_service.py --host 0.0.0.0 --port 8766
+    healthcheck:
+      test: ["CMD-SHELL", "python -c \"import socket; s=socket.create_connection(('127.0.0.1',8766),timeout=3); s.close()\""]
+      interval: 5s
+      timeout: 3s
+      retries: 10
+    restart: unless-stopped
+    logging:
+      driver: json-file
+      options:
+        max-size: "10m"
+        max-file: "3"
+
+  # 原始音频 72h 清理：纯标准库脚本，挂载 var/ 后每 24h 扫一轮。
+  # 只删 var/audio/raw 下超 72h 的音频，删前写 var/evidence/audio_cleanup.jsonl 审计。
+  audio-cleanup:
+    image: python:3.12-slim
+    container_name: sentryx-audio-cleanup
+    working_dir: /app
+    volumes:
+      - ./scripts/cleanup_audio.py:/app/scripts/cleanup_audio.py:ro
+      - ./var:/app/var
+    command:
+      - python
+      - scripts/cleanup_audio.py
+      - --root
+      - /app/var/audio/raw
+      - --audit
+      - /app/var/evidence/audio_cleanup.jsonl
+      - --ttl-hours
+      - "72"
+      - --interval-hours
+      - "24"
+    restart: unless-stopped
+    logging:
+      driver: json-file
+      options:
+        max-size: "5m"
+        max-file: "3"
+
 volumes:
   companion_pgdata:
   companion_redisdata:
