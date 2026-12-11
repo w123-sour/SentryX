@@ -354,13 +354,14 @@ function handleIncomingCall(payload, debugExtras) {
         debugLog(`收到 ${payload.purpose} 来电，但功能开关未开放，忽略`);
         return;
     }
+    const traceId = payload.__traceId;  // voice.js 88 行透传过来的信封 trace_id
     if (payload.expires_at && new Date(payload.expires_at) < new Date()) {
-        voice.sendEvent('call.response.v1', { call_id: payload.call_id, status: 'declined' });
+        voice.sendEvent('call.response.v1', { call_id: payload.call_id, status: 'declined' }, traceId);
         return;
     }
     lastActiveAt = Date.now();
     leaveIdle(); // 待机时钟页上有来电：回到主界面响铃
-    activeCall = { payload, extras: debugExtras };
+    activeCall = { payload, extras: debugExtras, traceId };
     $('call-purpose').textContent = payload.purpose === 'medication' ? '该吃药啦，小伴提醒您～' : '聊聊今天的身体情况吧';
     $('call-ref').textContent = debugExtras ? '（联调模拟来电）' : '来自社区照护系统';
     $('call-overlay').hidden = false;
@@ -369,7 +370,7 @@ function handleIncomingCall(payload, debugExtras) {
 
 $('btn-call-accept').addEventListener('click', () => {
     if (!activeCall) return;
-    voice.sendEvent('call.response.v1', { call_id: activeCall.payload.call_id, status: 'accepted' });
+    voice.sendEvent('call.response.v1', { call_id: activeCall.payload.call_id, status: 'accepted' }, activeCall.traceId);
     $('call-overlay').hidden = true;
     const { payload, extras } = activeCall;
     activeCall = null;
@@ -378,7 +379,7 @@ $('btn-call-accept').addEventListener('click', () => {
 });
 $('btn-call-decline').addEventListener('click', () => {
     if (!activeCall) return;
-    voice.sendEvent('call.response.v1', { call_id: activeCall.payload.call_id, status: 'declined' });
+    voice.sendEvent('call.response.v1', { call_id: activeCall.payload.call_id, status: 'declined' }, activeCall.traceId);
     $('call-overlay').hidden = true;
     activeCall = null;
 });
