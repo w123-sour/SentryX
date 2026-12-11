@@ -557,11 +557,18 @@ class SpeechRuntime:
             payload = {}
         if event_type == "speech.cancel.v1":
             turn_id = str(payload.get("turn_id") or "")
+            asr_turn_id = str(payload.get("asr_turn_id") or "")
+            cancelled_ids = set()
             if turn_id:
-                channel.cancelled.add(turn_id)
+                cancelled_ids.add(turn_id)
+            if asr_turn_id:
+                cancelled_ids.add(asr_turn_id)
+            for tid in cancelled_ids:
+                channel.cancelled.add(tid)
             LOG.info(
-                "收到取消 turn_id=%s reason=%s session=%s",
+                "收到取消 turn_id=%s asr_turn_id=%s reason=%s session=%s",
                 turn_id,
+                asr_turn_id or "(无)",
                 payload.get("reason"),
                 channel.session_id,
             )
