@@ -311,6 +311,8 @@ html, body {
 .speech-banner[hidden] { display: none; }
 .speech-banner.speech-active { background: rgba(232, 201, 138, .16); color: var(--gold); border-color: rgba(232, 201, 138, .4); }
 .speech-banner.speech-error { background: transparent; color: var(--alert); border-color: rgba(224, 112, 92, .5); }
+.speech-banner.speech-idle { background: rgba(120, 180, 220, .1); color: #7fb3d5; border-color: rgba(120, 180, 220, .3); animation: idle-pulse 3s ease-in-out infinite; }
+@keyframes idle-pulse { 0%,100%{ opacity:.7; } 50%{ opacity:1; } }
 
 /* ========== 媒体播放状态 ========== */
 .ent-status {
