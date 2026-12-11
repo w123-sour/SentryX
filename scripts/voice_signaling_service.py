@@ -431,8 +431,13 @@ class Session:
     ws: Any = None
     awake: bool = True
     wake_stream: Any = None
+    # close 幂等：ICE failed 主动回收与 finally 兜底可能各调一次
+    closed: bool = False
 
     async def close(self) -> None:
+        if self.closed:
+            return
+        self.closed = True
         for task in self.tasks:
             task.cancel()
         self.tasks.clear()
@@ -445,6 +450,14 @@ class Session:
 
 def _ice_ready(pc: RTCPeerConnection) -> bool:
     return pc.iceGatheringState == "complete"
+
+
+@dataclass
+class _Connection:
+    """注册表条目：一条已完成 login 的连接；closed 在 handler 清理完成后置位。"""
+
+    ws: Any
+    closed: asyncio.Event = field(default_factory=asyncio.Event)
 
 
 class SignalingService:
@@ -476,12 +489,44 @@ class SignalingService:
         self._voiceprint_token = voiceprint_token
         # 600 ms：与前端 final 后 700 ms 的合并窗口对齐，超时即整场通用模式
         self._voiceprint_timeout_s = voiceprint_timeout_s
+        # device_code → 当前连接：同一设备重登时"新顶旧"，防止双连接并存串资源
+        self._connections: dict[str, _Connection] = {}
+        # ICE failed 主动回收的清理任务：不能放进 session.tasks（close 会取消它们）
+        self._cleanup_tasks: set[asyncio.Task[None]] = set()
 
     def _authorized(self, ws: ServerConnection) -> bool:
         if not self._token:
             return True
         header = ws.request.headers.get("Authorization", "")
         return header == f"Bearer {self._token}"
+
+    async def _register(self, device_code: str, ws: ServerConnection) -> _Connection:
+        """登录成功后登记连接；同 device_code 的旧连接先踢掉并等它清理完。
+
+        等待有上限（3 s）：旧 handler 若卡在慢 IO，close 已发出、读循环必然退出，
+        超时只告警不阻塞新登录——可用性优先，旧 session 由 finally 兜底回收。
+        """
+        old = self._connections.get(device_code)
+        if old is not None and old.ws is ws:
+            return old  # 同一条连接重复 login：幂等
+        if old is not None:
+            LOG.info("同一设备重登，顶掉旧连接：%s", device_code)
+            await self._send(old.ws, {"type": "error", "reason": "replaced"})
+            with contextlib.suppress(Exception):
+                await old.ws.close(1008, "replaced")
+            try:
+                await asyncio.wait_for(old.closed.wait(), timeout=3.0)
+            except TimeoutError:
+                LOG.warning("旧连接清理超时（3s），继续放行新登录：%s", device_code)
+        conn = _Connection(ws=ws)
+        self._connections[device_code] = conn
+        return conn
+
+    def _unregister(self, device_code: str, conn: _Connection) -> None:
+        """handler 收尾：只摘自己那条，不误删顶替上来的新连接。"""
+        if self._connections.get(device_code) is conn:
+            del self._connections[device_code]
+        conn.closed.set()
 
     async def handle(self, ws: ServerConnection) -> None:
         if not self._authorized(ws):
@@ -490,6 +535,8 @@ class SignalingService:
         session: Session | None = None
         device_code = ""
         device_id = ""
+        conn: _Connection | None = None
+        conn_code = ""
         candidates: dict[str, str] = {}
         try:
             async for raw in ws:
@@ -504,6 +551,13 @@ class SignalingService:
                         await ws.send(json.dumps({"type": "error", "reason": "unknown_device"}))
                         await ws.close(1008)
                         return
+                    if device_code:
+                        if conn is not None and conn_code != device_code:
+                            # 同一连接换了 code 重登：先摘旧登记，避免注册表残留
+                            self._unregister(conn_code, conn)
+                            conn = None
+                        conn = await self._register(device_code, ws)
+                        conn_code = device_code
                     await ws.send(json.dumps({"type": "login_ok"}))
                 elif kind == "invite":
                     continue
@@ -549,6 +603,8 @@ class SignalingService:
         finally:
             if session is not None:
                 await session.close()
+            if conn is not None:
+                self._unregister(conn_code, conn)
 
     async def _send(self, ws: ServerConnection, payload: dict[str, Any]) -> None:
         with contextlib.suppress(ConnectionClosed):
@@ -668,6 +724,12 @@ class SignalingService:
         @pc.on("connectionstatechange")
         def on_state() -> None:
             LOG.info("WebRTC 状态：%s", pc.connectionState)
+            # ICE 断开/失败主动回收（ASR 桥接、音频任务、声纹缓冲），不再等 WS 断开兜底。
+            # 只清 session 不动 ws：平板重开麦会在同一条 WS 上重新 offer。
+            if pc.connectionState in ("failed", "closed") and not session.closed:
+                task = asyncio.create_task(session.close())
+                self._cleanup_tasks.add(task)
+                task.add_done_callback(self._cleanup_tasks.discard)
 
         @pc.on("icecandidate")
         def on_candidate(candidate: Any) -> None:
