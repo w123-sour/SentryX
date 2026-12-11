@@ -364,6 +364,21 @@ class PlatformAuthorizer:
             return []
         return await self._repo.room_candidates(actor.device_id)
 
+    async def claim_options(self, actor: AuthContext) -> list[dict[str, str]]:
+        """手动认领候选：本设备房间的在住长者；非设备返回空。
+
+        声纹的兜底：声纹未启用/未录入/识别不了时，长者可以明确告诉平板「我是谁」。
+        """
+        if actor.role != "device" or actor.device_id is None:
+            return []
+        options: list[dict[str, str]] = []
+        for elder_id in await self._repo.room_candidates(actor.device_id):
+            elder = await self._repo.get_entity("elders", elder_id)
+            if elder is None or elder.get("status") != "active":
+                continue
+            options.append({"elder_id": elder_id, "display_name": str(elder["display_name"])})
+        return options
+
     async def voiceprint_candidates(self, actor: AuthContext) -> list[dict[str, str]]:
         """给 voice 域下发候选：companion 留 token，8765/8766 只见 token 与伪名 ref。
 

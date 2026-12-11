@@ -178,7 +178,7 @@ export function createPlayer({ onBubble }) {
         try {
             const page = await searchMedia({ media_type: browserType || undefined, q: $('browser-q').value.trim() || undefined, limit: 50 });
             const items = page.items || [];
-            catalog = items.length ? items : catalog;
+            // 浏览筛选结果不覆盖全量 catalog：语音「换一个」仍在全片库里轮播
             if (!items.length) {
                 listEl.innerHTML = '<div class="browser-empty">没有找到节目，换个说法试试～</div>';
                 return;

@@ -84,13 +84,19 @@ export function renderStaffOrders(container) {
     container.append(statsRow, listCard.root);
 
     // 页面停在后台时每 30 秒静默刷新一次，倒计时和「已超时」才不会停在旧数字上
+    // 监听器具名并在容器卸载时摘掉：避免每次进看板都累积一个 visibilitychange 监听
+    const onVisible = () => {
+        if (document.visibilityState === 'visible' && document.contains(container)) load({ silent: true });
+    };
+    document.addEventListener('visibilitychange', onVisible);
     const timer = setInterval(() => {
-        if (!document.contains(container)) { clearInterval(timer); return; }
+        if (!document.contains(container)) {
+            clearInterval(timer);
+            document.removeEventListener('visibilitychange', onVisible);
+            return;
+        }
         if (document.visibilityState === 'visible') load({ silent: true });
     }, 30_000);
-    document.addEventListener('visibilitychange', () => {
-        if (document.visibilityState === 'visible' && document.contains(container)) load({ silent: true });
-    });
 
     async function load(opts = {}) {
         const silent = !!opts.silent;
@@ -125,7 +131,7 @@ export function renderStaffOrders(container) {
                         { label: '状态', render: o => badge(o.status) },
                         { label: '负责人', render: o => ownerText(o) },
                         { label: '创建时间', render: o => fmtTime(o.created_at) },
-                        { label: '时限', render: o => timerCell(o) },
+                        { label: '参考时限', render: o => timerCell(o) },
                         { label: '操作', render: o => rowActions(o) },
                     ],
                     rows: items, emptyText: '暂无待办工单',
@@ -152,7 +158,8 @@ export function renderStaffOrders(container) {
     }
     function timerCell(o) {
         const t = timerInfo(o);
-        return el('span', { class: `order-timer ${t.cls}` }, t.text);
+        // Order 契约没有 deadline 字段：这是前端按创建时间估的参考时限，不是后端承诺
+        return el('span', { class: `order-timer ${t.cls}`, title: '参考时限：按创建时间与处置惯例估算，非后端下发' }, t.text);
     }
 
     /** 窄屏卡片：一张卡片一件事，底部一个大按钮 */

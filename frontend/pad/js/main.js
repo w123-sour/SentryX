@@ -8,7 +8,7 @@ import {
     deviceLogin, padMe, getElder, dialogue, dialogueStream, PadApiError,
     confirmMedication, listPlans, submitHealth,
     createHelpOrder, getPreferences, setDeviceToken, getDeviceToken, clearDeviceToken,
-    newKey, rtcClose,
+    newKey, rtcClose, claimOptions, claimIdentity,
 } from './api.js';
 import { createVoice } from './voice.js';
 import { createPlayer } from './player.js';
@@ -25,6 +25,7 @@ const state = {
     elderName: null,
     identityMode: 'generic',
     persona: { display_name: '小伴', vrm_ref: null },
+    claimOptions: [], // 本房间在住长者（手动认领候选）；声纹不可用时的兜底认人路径
     threadId: null, // 启动时按「当前长者」从本机取回，刷新页面后对话能接上
     booting: false,
 };
@@ -148,7 +149,7 @@ const voice = createVoice({
         },
         onPartial: text => { avatarStatus(`🎤 ${text}`); },
         onUserText: (text, turnId) => { handleUserInput(text, turnId); },
-        onWake: () => { avatarStatus('哎，我来啦～'); },
+        onWake: () => { leaveIdle(); avatarStatus('哎，我来啦～'); },
         onSpeakState: speaking => {
             $('avatar-stage').classList.toggle('speaking', speaking);
             avatarStatus(speaking ? '正在说话…' : (voice.mode === 'dialogue' ? '正在听您说' : '静静陪伴中'));
@@ -188,6 +189,8 @@ async function boot() {
         setDeviceToken(login.access_token);
         const me = await padMe();
         applyIdentity(me);
+        await refreshClaimOptions();
+        await restoreClaim();
         $('boot-status').textContent = '小伴准备好啦～';
         showView('view-main');
         addBubble(`您好呀，我是${state.persona.display_name}。想聊天就点下面的大按钮，或者直接说「小伴小伴」叫我。想听戏看剧、说说身体情况，都可以找我～`, 'avatar');
@@ -246,7 +249,73 @@ function renderIdentityChip() {
     chip.dataset.mode = state.identityMode;
     chip.textContent = state.identityMode === 'verified'
         ? `已确认 · ${state.elderName || state.elderId || ''}`
-        : '通用模式 · 聊几句就能认出您';
+        : (state.claimOptions.length
+            ? '还没认出您 · 说「我是××」或到设置里点一下'
+            : '通用模式 · 本设备未绑定房间');
+}
+
+// ---------- 手动认领（声纹兜底：双人间/声纹未启用时明确告诉小伴「我是谁」）----------
+const baseName = n => String(n || '').replace(/（[^）]*）|\([^)]*\)/g, '').trim();
+async function refreshClaimOptions() {
+    try {
+        const page = await claimOptions();
+        state.claimOptions = page.items || [];
+    } catch {
+        state.claimOptions = [];
+    }
+    renderClaim();
+    renderIdentityChip();
+}
+function renderClaim() {
+    const section = $('claim-section');
+    const host = $('claim-list');
+    section.hidden = !state.claimOptions.length;
+    host.innerHTML = '';
+    for (const opt of state.claimOptions) {
+        const btn = document.createElement('button');
+        btn.className = 'big-btn' + (state.elderId === opt.elder_id ? ' listening' : '');
+        btn.textContent = (state.elderId === opt.elder_id ? '✅ ' : '') + baseName(opt.display_name);
+        btn.addEventListener('click', () => doClaim(opt.elder_id));
+        host.append(btn);
+    }
+}
+async function doClaim(elderId, { quiet = false } = {}) {
+    try {
+        const me = await claimIdentity(elderId);
+        localStorage.setItem(claimKey(), elderId);
+        applyIdentity(me);
+        renderClaim();
+        if (quiet) return;
+        const opt = state.claimOptions.find(o => o.elder_id === elderId);
+        const name = baseName(opt?.display_name || state.elderName) || '您';
+        addBubble(`好嘞，记住您是${name}啦～以后我会按您的喜好来陪您。`, 'avatar');
+        voice.speakReply(`好嘞，记住您是${name}啦。`, 'turn-claim-' + Date.now());
+    } catch (err) {
+        if (quiet) { localStorage.removeItem(claimKey()); return; }
+        banner(`认领没成功（${err.message}），稍后再试或找护工帮忙。`, 'error');
+    }
+}
+// 认领锁的是会话：重启后是新会话，用本机记忆按设备静默恢复（「重新认人」会清掉记忆）
+const claimKey = () => 'yx.pad.claim.' + state.deviceId;
+async function restoreClaim() {
+    if (state.identityMode === 'verified') return;
+    const saved = localStorage.getItem(claimKey());
+    if (!saved) return;
+    if (!state.claimOptions.some(o => o.elder_id === saved)) {
+        localStorage.removeItem(claimKey());
+        return;
+    }
+    await doClaim(saved, { quiet: true });
+}
+// 「我是李爷爷」这类句子直接走认领，不进日常对话
+function matchClaim(text) {
+    const m = text.match(/我是\s*([^\s，。!,！?？～~]{1,10})/);
+    if (!m) return null;
+    const said = m[1];
+    return state.claimOptions.find(o => {
+        const name = baseName(o.display_name);
+        return name && (said.startsWith(name) || name.startsWith(said));
+    }) || null;
 }
 
 let identityTimer = null;
@@ -285,6 +354,9 @@ async function handleUserInput(text, turnId = null) {
     lastActiveAt = Date.now();
     // 健康采集弹窗开着时，长者说的话是在回答当前问题，不走日常对话
     if (healthActive && !$('health-modal').hidden) { applySpokenAnswer(clean); return; }
+    // 「我是××」：手动认领，认完形象/偏好立刻跟着换
+    const claimHit = matchClaim(clean);
+    if (claimHit) { await doClaim(claimHit.elder_id); return; }
     if (dialogueBusy) {
         if (dialogueQueue.length < 3) dialogueQueue.push([clean, turnId]);
         else avatarStatus('我在一句一句听，稍等一下哈');
@@ -450,10 +522,12 @@ document.querySelectorAll('#med-modal [data-result]').forEach(btn => {
             voice.speakReply(msg, 'turn-med-' + Date.now());
             if (result === 'not_taken') {
                 // 平板自己 10 分钟后再提醒一次（本机计时，不依赖后端推送）
+                // 闭包捕获当时的上下文：期间若有新来电换了 medContext，旧定时器仍提醒旧药
                 cancelMedSnooze();
+                const snoozePayload = medContext.payload, snoozePlan = medContext.plan;
                 medSnoozeTimer = setTimeout(() => {
                     medSnoozeTimer = null;
-                    if (state.elderId && medContext?.plan) openMedication(medContext.payload, { plan: medContext.plan });
+                    if (state.elderId) openMedication(snoozePayload, { plan: snoozePlan });
                 }, 10 * 60_000);
             } else {
                 cancelMedSnooze();
@@ -492,7 +566,7 @@ const HEALTH_STEPS = [
     { key: 'sleep_hours', label: '睡眠', q: '昨晚睡了几个小时呀？', type: 'number', min: 0, max: 24, unit: '小时' },
     { key: 'mood', label: '心情', q: '今天心情怎么样？', type: 'chips', options: [
         { label: '不太好', re: /不太好|不好|难受|烦|闷|伤心|着急/ },
-        { label: '一般', re: /一般|还行|凑合|马马虎虎|老样子/ },
+        { label: '一般', re: /一般|还行|还好|还可以|凑合|马马虎虎|老样子/ },
         { label: '挺好', re: /挺好|很好|不错|开心|高兴|好/ },
     ] },
     { key: 'chief_complaint', label: '不舒服', q: '身体有没有哪里不舒服？没有就说「没有」。', type: 'text' },
@@ -532,6 +606,9 @@ function closeHealth() {
 const CN_DIGIT = { 零: 0, 一: 1, 二: 2, 两: 2, 三: 3, 四: 4, 五: 5, 六: 6, 七: 7, 八: 8, 九: 9 };
 const CN_UNIT = { 十: 10, 百: 100, 千: 1000 };
 function cnToInt(s) {
+    // 口语「七个半」「半」：半 = 0.5，先摘掉再按整数部分算
+    const half = s.endsWith('半');
+    if (half) s = s.slice(0, -1);
     let section = 0, num = 0, lastUnit = 0, zeroAfterUnit = false;
     for (const ch of s) {
         if (ch in CN_DIGIT) { num = CN_DIGIT[ch]; if (lastUnit) zeroAfterUnit = zeroAfterUnit || num === 0; }
@@ -544,11 +621,11 @@ function cnToInt(s) {
     }
     // 口语省略：「一百四」= 一百四十 = 140（「一百零五」有「零」，不适用）
     if (num && lastUnit >= 100 && !zeroAfterUnit) num *= 10;
-    return section + num;
+    return section + num + (half ? 0.5 : 0);
 }
 function extractNumbers(text) {
     const out = [];
-    for (const m of text.matchAll(/\d+(?:\.\d+)?|[零一二两三四五六七八九十百千]+/g)) {
+    for (const m of text.matchAll(/\d+(?:\.\d+)?|[零一二两三四五六七八九十百千]+半?/g)) {
         out.push(/\d/.test(m[0]) ? Number(m[0]) : cnToInt(m[0]));
     }
     return out;
@@ -819,6 +896,7 @@ $('btn-media').addEventListener('click', () => player.openBrowser());
 $('btn-settings').addEventListener('click', () => {
     updateSettingsIdentity();
     updateSettingsConn();
+    renderClaim();
     renderPrefs();
     renderPending();
     $('device-switch').value = ['pad_demo_01', 'pad_demo_02', 'pad_demo_03'].includes(state.deviceId) ? state.deviceId : 'pad_demo_01';
@@ -834,6 +912,7 @@ function updateSettingsConn() {
     $('set-conn').textContent = voice.connected ? '已连接' : '未连接';
 }
 $('btn-refresh-identity').addEventListener('click', async () => {
+    localStorage.removeItem(claimKey());
     await refreshIdentity();
     voice.startVoice();
     banner('请正常说几句话，我来认一认您', 'active');
