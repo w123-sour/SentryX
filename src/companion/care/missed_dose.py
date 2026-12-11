@@ -7,7 +7,7 @@ from typing import Protocol
 from uuid import uuid4
 
 from companion.care.api import Order
-from companion.care.reminders import EscalationDue, ReminderInstance
+from companion.care.reminders import BUSINESS_TIMEZONE, EscalationDue, ReminderInstance
 
 
 class MissedDoseTransaction(Protocol):
@@ -51,9 +51,12 @@ async def escalate_missed_dose(
         if reminder.state != "waiting":
             return await transaction.find_order()
 
-        order = await ensure_missed_dose_order(
-            transaction, reminder, now, "宽限期内未收到服药确认", resolve_building
+        scheduled = reminder.scheduled_at.astimezone(BUSINESS_TIMEZONE)
+        deadline = reminder.escalation_deadline.astimezone(BUSINESS_TIMEZONE)
+        detail = (
+            f"{scheduled:%Y-%m-%d %H:%M} 开始提醒，至 {deadline:%Y-%m-%d %H:%M} 未收到服药确认。"
         )
+        order = await ensure_missed_dose_order(transaction, reminder, now, detail, resolve_building)
         await transaction.save_reminder(
             reminder.model_copy(update={"state": "escalated", "updated_at": now})
         )

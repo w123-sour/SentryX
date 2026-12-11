@@ -77,8 +77,8 @@ class FakeTransaction:
 
 
 class FakeRepository:
-    def __init__(self, reminder: ReminderInstance) -> None:
-        self.reminders = {reminder.reminder_id: reminder}
+    def __init__(self, reminder: ReminderInstance | None = None) -> None:
+        self.reminders = {reminder.reminder_id: reminder} if reminder is not None else {}
         self.orders: dict[str, Order] = {}
         self.receipts: dict[str, dict[tuple[str, str], ConfirmationReceipt]] = {}
         self.lock = asyncio.Lock()
