@@ -536,6 +536,10 @@ class _MockServicesPort:
                     "audio_url": None,
                     "updated_at": _now_utc().isoformat(),
                 }
+            case "get_report_audio":
+                # F6 直调合同（services 域 execute 分发）：(elder_id, business_date) → bytes | None
+                # Mock 无音频缓存 → 一律 None；平台端点据此映射 404 AUDIO_NOT_FOUND
+                return None
             case _:
                 raise ContractError(503, "DEPENDENCY_UNAVAILABLE", f"services.{operation} 未实现")
 
@@ -780,25 +784,35 @@ def create_app(
             if payload["business_date"] != query_date.isoformat():
                 raise HTTPException(403, "TOKEN_BUSINESS_DATE_MISMATCH")
 
-            # ── 每请求重查绑定：elder 必须存在 ──
+            # ── 每请求重查绑定：家属-长者 access_binding + elder 存在 ──
             platform_port = request.app.state.domain_ports.get("platform")
             if platform_port is None:
                 raise HTTPException(503, "PLATFORM_UNAVAILABLE")
             repo = platform_port._repo
+            # 家属-长者授权绑定重查（没绑定立即失效，token 只证身份不授内容权）
+            if not await repo.has_access(payload["actor_id"], elder_id):
+                raise HTTPException(403, "NO_ACTIVE_BINDING")
             elder = await repo.get_entity("elders", elder_id)
             if elder is None:
                 raise HTTPException(404, "ELDER_NOT_FOUND")
 
-            # ── 调 services 直调合同取音频字节 ──
+            # ── 调 services 直调合同取音频字节（走 DomainPort.execute，同 check_playable 先例） ──
             services_port = request.app.state.domain_ports.get("services")
             if services_port is None:
                 raise HTTPException(503, "SERVICES_UNAVAILABLE")
-            report_service = getattr(services_port, "_reports", None)
-            if report_service is None:
-                raise HTTPException(503, "REPORT_SERVICE_UNAVAILABLE")
-            audio = report_service.audio_bytes(elder_id, query_date)
+            audio = await services_port.execute(
+                "get_report_audio",
+                AuthContext(
+                    actor_id="report-audio-anon",
+                    role="operator",
+                    identity_mode="generic",
+                ),
+                {"elder_id": elder_id, "business_date": query_date},
+            )
             if audio is None:
                 raise HTTPException(404, "AUDIO_NOT_FOUND")
+            if not isinstance(audio, bytes):
+                raise HTTPException(502, "AUDIO_CONTRACT_DRIFT")
 
             return Response(
                 content=audio,
