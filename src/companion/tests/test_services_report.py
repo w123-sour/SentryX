@@ -432,8 +432,9 @@ async def test_tts_receives_only_desensitized_summary() -> None:
     for leak in ("氨氯地平", "5mg", "165/95", "med_plan_demo_01", "2026-12-07T"):
         assert leak not in tts.texts[0], f"送入 TTS 的文本泄露敏感字段：{leak}"
     # 口径1 形态冻结：本端点 + format=audio + 短寿命 token
-    assert report.audio_url.startswith("/api/v1/family/reports/daily")
-    assert "format=audio" in report.audio_url and "token=" in report.audio_url
+    assert report.audio_url.startswith(f"/report-audio/{ELDER_ID}")
+    assert f"business_date={DATE_WITH_FACTS.isoformat()}" in report.audio_url
+    assert "token=" in report.audio_url
     # 音频取用走同一端点 audio 模式，拿到真实字节
     audio = await port.execute(
         "get_daily_report",
@@ -445,3 +446,122 @@ async def test_tts_receives_only_desensitized_summary() -> None:
         },
     )
     assert isinstance(audio, Response) and audio.body == b"<tts-audio>"
+
+
+# ---------------------------------------------------------------------------
+# Day06 红测：事实指纹——重放不升版本不重复触达、事实变化升版且音频作废重合成
+# 口径（2026-12-11 用户拍板）：指纹四字段全参与（source_id/kind/occurred_at/summary_fragment，
+# build_summary 的零读取红线不变，指纹是独立函数）；指纹相同不升版本不重合成；
+# 事实变化 → report_version +1、旧音频作废重合成（补音频不升版口径不变）。
+# ---------------------------------------------------------------------------
+
+from companion.services.notify import NotificationRepo, NotifyService  # noqa: E402
+from companion.services.report import (  # noqa: E402
+    DailyReportRepo,
+    ReportService,
+    build_summary,
+)
+
+
+class RecordingSender:
+    """模拟渠道适配器 Fake：记录发送次数，返回真实回执（供去重断言）。"""
+
+    def __init__(self) -> None:
+        self.calls = 0
+
+    async def send(
+        self, *, channel: str, elder_id: str, business_date: date, report_version: int
+    ) -> dict[str, object]:
+        self.calls += 1
+        return {"receipt_ref": f"rcpt_demo_{self.calls}", "error_code": None}
+
+
+class CountingTts(TtsAdapter):
+    """逐次返回不同字节的 TTS Fake：可证明音频已作废重合成，不是沿用旧字节。"""
+
+    def __init__(self) -> None:
+        self.texts: list[str] = []
+
+    async def synthesize(self, text: str, *, voice_id: str) -> bytes:
+        self.texts.append(text)
+        return f"<tts-audio-{len(self.texts)}>".encode()
+
+
+async def test_replay_generation_keeps_version() -> None:
+    """同 (elder_id, business_date) 再次生成：事实未变化 → 版本不变、不产生第二次通知。"""
+    tts = CountingTts()
+    service = ReportService(repo=DailyReportRepo(), care=FakeCareGateway(DAILY_FACTS), tts=tts)
+    first = await service.get_report(ELDER_ID, DATE_WITH_FACTS, binding_version=1)
+    assert first.report_version == 1
+    sender = RecordingSender()
+    notify = NotifyService(
+        repo=NotificationRepo(), sender=sender, authorizer=FakeAuthorizer("bound")
+    )
+    record1 = await notify.notify_family(FAMILY, ELDER_ID, DATE_WITH_FACTS, 1, "app")
+    # 重放生成：事实未变化 → 指纹相同，版本与内容原样返回
+    replay = await service.get_report(ELDER_ID, DATE_WITH_FACTS, binding_version=1)
+    assert replay.report_version == first.report_version == 1
+    assert replay.summary == first.summary
+    assert len(tts.texts) == 1  # 指纹相同不重合成
+    # 重放触达：同 (报告版本, 渠道) 去重，不产生第二次通知
+    record2 = await notify.notify_family(
+        FAMILY, ELDER_ID, DATE_WITH_FACTS, replay.report_version, "app"
+    )
+    assert record2 == record1
+    assert sender.calls == 1
+
+
+async def test_facts_change_bumps_version() -> None:
+    """换一组不同 DailyFact → 版本递增、旧音频作废重合成。
+
+    指纹口径四字段全参与：逐一单独改动 source_id / kind / occurred_at / summary_fragment
+    都必须升版——前三者不改摘要文本，正是"参与指纹"的证明面（摘要相同 ≠ 事实相同）。
+    """
+    base = DAILY_FACTS[DATE_WITH_FACTS]
+    mutations = [
+        ("source_id", "reminder_demo_01", "reminder_demo_99"),
+        ("kind", "medication", "health"),
+        ("occurred_at", "2026-12-07T00:01:00Z", "2026-12-07T00:02:00Z"),
+        ("summary_fragment", "长者自述已服。", "长者自述未服。"),
+    ]
+    for field, old, new in mutations:
+        changed = [dict(fact) for fact in base]
+        assert changed[0][field] == old
+        changed[0][field] = new
+        facts: dict[date, list[dict[str, str]]] = {DATE_WITH_FACTS: [dict(f) for f in base]}
+        tts = CountingTts()
+        service = ReportService(repo=DailyReportRepo(), care=FakeCareGateway(facts), tts=tts)
+        first = await service.get_report(ELDER_ID, DATE_WITH_FACTS, binding_version=1)
+        assert first.report_version == 1
+        assert service.audio_bytes(ELDER_ID, DATE_WITH_FACTS) == b"<tts-audio-1>"
+        # 换事实组（仅动一个字段）
+        facts[DATE_WITH_FACTS] = changed
+        second = await service.get_report(ELDER_ID, DATE_WITH_FACTS, binding_version=1)
+        assert second.report_version == 2, f"字段 {field} 未参与指纹：相同摘要被误判为重放"
+        assert second.summary == build_summary(changed)
+        assert second.audio_url is not None  # 音频作废后重新合成出新地址
+        assert service.audio_bytes(ELDER_ID, DATE_WITH_FACTS) == b"<tts-audio-2>"
+        assert len(tts.texts) == 2
+
+
+def test_ready_with_audio_sample_has_frozen_url_shape() -> None:
+    """第五类样例 family_report_ready_with_audio：ready+音频全形态，audio_url 走冻结 token 形态。
+
+    既有 ready 类保持 null（TTS 降级演示不动），本样例补"ready 带音频"的形状示范（样例即测试）。
+    """
+    import json
+
+    samples = json.loads((FIXTURES / "http.examples.json").read_text(encoding="utf-8"))
+    sample = samples["family_report_ready_with_audio"]["response"]
+    assert sample["error"] is None
+    ready = DailyReport.model_validate(sample["data"])
+    assert ready.status == "ready" and ready.audio_url is not None
+    # 冻结形态可观测三段（F6 口径变更后）：公开验签端点 + business_date + 短寿命 token
+    assert ready.audio_url.startswith(f"/report-audio/{ELDER_ID}")
+    assert f"business_date={DATE_WITH_FACTS.isoformat()}" in ready.audio_url
+    assert "token=" in ready.audio_url
+    # 摘要与真实现产物全等（样例即测试）
+    assert ready.summary == build_summary(DAILY_FACTS[DATE_WITH_FACTS])
+    # ready 降级演示样本保持不动："ready 音频允许为空"口径继续有效
+    degraded = DailyReport.model_validate(samples["family_report_ready"]["response"]["data"])
+    assert degraded.audio_url is None

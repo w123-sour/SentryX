@@ -6,7 +6,9 @@ from uuid import uuid4
 from fastapi import Response
 
 from companion.config import Settings
+from companion.contracts.models import Page
 from companion.contracts.ports import AuthContext, Authorizer
+from companion.platform.api import Listing
 from companion.platform.http import ContractError
 from companion.platform.stream import issue_stream_token
 from companion.services.api import (
@@ -14,8 +16,11 @@ from companion.services.api import (
     MediaProgress,
     OutputFormat,
     PlaybackGrant,
+    Preference,
+    PreferenceWrite,
     ReportFilters,
 )
+from companion.services.memory import PreferenceDenied, SupportGateway
 from companion.services.report import ReportService
 from companion.services.repos import MediaRepo, ProgressRecord, ProgressRepo
 
@@ -30,12 +35,14 @@ class ServicesPort:
         settings: Settings | None = None,
         reports: ReportService | None = None,
         authorizer: Authorizer | None = None,
+        preferences: SupportGateway | None = None,
     ) -> None:
         self._repo = repo
         self._progress = progress if progress is not None else ProgressRepo()
         self._settings = settings if settings is not None else Settings()
         self._reports = reports
         self._authorizer = authorizer
+        self._preferences = preferences
 
     async def execute(
         self, operation: str, actor: AuthContext, arguments: dict[str, object]
@@ -55,6 +62,10 @@ class ServicesPort:
                 return self._repo.check_playable(media_id)
             case "get_daily_report":
                 return await self._get_daily_report(actor, arguments)
+            case "get_preferences":
+                return await self._get_preferences(actor, arguments)
+            case "remember_preference":
+                return await self._remember_preference(actor, arguments)
             case _:
                 raise ContractError(503, "DEPENDENCY_UNAVAILABLE", "该功能的服务尚未接入。")
 
@@ -71,7 +82,10 @@ class ServicesPort:
         if self._reports is None:
             raise ContractError(503, "DEPENDENCY_UNAVAILABLE", "该功能的服务尚未接入。")
         report = await self._reports.get_report(
-            filters.elder_id, filters.business_date, actor.binding_version
+            filters.elder_id,
+            filters.business_date,
+            actor.binding_version,
+            actor_id=actor.actor_id,
         )
         if filters.format == "json":
             return report
@@ -79,6 +93,51 @@ class ServicesPort:
         if audio is None:
             raise ContractError(404, "NOT_FOUND", "该日期暂无摘要音频。")
         return Response(content=audio, media_type="audio/mpeg")
+
+    @staticmethod
+    def _bound_elder(actor: AuthContext, arguments: dict[str, object]) -> str:
+        """业务层二次校验（E20 教训）：路径 elder_id 必须与服务端绑定一致，generic 一律拒。"""
+        elder_id = arguments.get("elder_id")
+        if (
+            actor.identity_mode == "generic"
+            or actor.elder_id is None
+            or not isinstance(elder_id, str)
+            or elder_id != actor.elder_id
+        ):
+            raise ContractError(403, "FORBIDDEN", "当前身份无权读写此偏好。")
+        return elder_id
+
+    async def _get_preferences(self, actor: AuthContext, arguments: dict[str, object]) -> object:
+        self._bound_elder(actor, arguments)
+        if self._preferences is None:
+            raise ContractError(503, "DEPENDENCY_UNAVAILABLE", "该功能的服务尚未接入。")
+        filters = arguments["filters"]
+        assert isinstance(filters, Listing)
+        try:
+            records = await self._preferences.get_preferences(actor)
+        except PreferenceDenied:
+            raise ContractError(403, "FORBIDDEN", "当前身份无权读写此偏好。") from None
+        items = [Preference(**record) for record in records]
+        window = items[filters.offset : filters.offset + filters.limit]
+        return Page[Preference](
+            items=window, limit=filters.limit, offset=filters.offset, total=len(items)
+        )
+
+    async def _remember_preference(
+        self, actor: AuthContext, arguments: dict[str, object]
+    ) -> Preference:
+        self._bound_elder(actor, arguments)
+        if self._preferences is None:
+            raise ContractError(503, "DEPENDENCY_UNAVAILABLE", "该功能的服务尚未接入。")
+        body = arguments["body"]
+        assert isinstance(body, PreferenceWrite)
+        try:
+            record = await self._preferences.remember_preference(
+                body.key, body.value, body.source_event_id, actor
+            )
+        except PreferenceDenied:
+            raise ContractError(403, "FORBIDDEN", "当前身份无权读写此偏好。") from None
+        return Preference(**record)
 
     def _get_playback(
         self, actor: AuthContext, arguments: dict[str, object]
@@ -104,6 +163,7 @@ class ServicesPort:
             stream_jwt_secret=self._settings.stream_jwt_secret,
             stream_jwt_ttl_seconds=self._settings.stream_jwt_ttl_seconds,
             jwt_algorithm=self._settings.jwt_algorithm,
+            binding_version=actor.binding_version,
         )
         return PlaybackGrant(
             media_id=item.media_id,
