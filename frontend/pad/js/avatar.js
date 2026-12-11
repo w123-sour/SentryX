@@ -54,6 +54,7 @@ export function createPadAvatar(container, fallback) {
     let source;
     let speakingAudio;
     let mouthWeight = 0;
+    let renderPaused = false;
 
     function unlockAudio() {
         if (!window.AudioContext) return;
@@ -141,7 +142,7 @@ export function createPadAvatar(container, fallback) {
         renderer.setAnimationLoop((now) => {
             const delta = Math.min(0.05, Math.max(0, (now - previousTime) / 1000));
             previousTime = now;
-            if (!vrm || container.checkVisibility?.() === false) return;
+            if (renderPaused || !vrm || container.checkVisibility?.() === false) return;
             updateMouth();
             vrm.update(delta);
             renderer.render(scene, camera);
@@ -212,5 +213,9 @@ export function createPadAvatar(container, fallback) {
     }
 
     setModel(null);
-    return { setModel, startSpeaking, stopSpeaking };
+    return {
+        setModel, startSpeaking, stopSpeaking,
+        // 页面切到后台时暂停 3D 渲染（省电、防长时间挂机发热），回到前台再继续
+        setPaused(v) { renderPaused = !!v; },
+    };
 }

@@ -1,989 +1,974 @@
 /**
- * 颐养小伴 · 平板端 SPA 主逻辑
- * ============================================================
- * 接入状态标记：
- * ✅ 已接入：auth/device, auth/me, dialogues（含 S1 五路由）, medication confirm,
- *           health submit, WS /ws/signaling, RTC offer/ice/close, media playback/progress,
- *           wake 唤醒事件（后端 KWS 命中后自动开麦聆听）
- * 🔧 开发中：audio/upload（后端 Day03 明确 503，未接语音服务上传）
- * 每个 async 函数首行注释标注状态。后端未启动时自动 fallback 到 mock。
- * ============================================================
+ * 颐养小伴 · 长者平板端主逻辑
+ *
+ * 数据纪律：所有业务数据来自真实接口；失败给友好提示，不编造数据。
+ * 「暂未实现」功能（提醒推送等）由 features.js 开关控制，接通后自动开放。
  */
 import {
-    deviceLogin, padMe, dialogue, confirmMedication, submitHealth,
-    searchMedia, getPlaybackUrl, reportMediaProgress,
-    openSignaling, rtcOffer, rtcIce, rtcClose,
+    deviceLogin, padMe, getElder, dialogue, confirmMedication, listPlans, submitHealth,
+    createHelpOrder, getPreferences, setDeviceToken, getDeviceToken, clearDeviceToken,
+    newKey, rtcClose,
 } from './api.js';
-import {
-    DEVICE_REGISTRATIONS, MOCK_ME_DEVICE_A, mockDialogue,
-    HEALTH_QUESTIONS, MOCK_REMINDERS,
-} from './mock.js';
+import { createVoice } from './voice.js';
+import { createPlayer } from './player.js';
 import { createPadAvatar } from './avatar.js';
+import { FEATURES, PENDING_NOTES } from './features.js';
 
-const avatar = createPadAvatar(document.getElementById('avatar-3d'), document.getElementById('avatar-fallback'));
+const $ = id => document.getElementById(id);
+const DEBUG = new URLSearchParams(location.search).get('debug') === '1';
 
-// ========== 全局状态 ==========
 const state = {
-    view: 'boot',
-    elder: null,
-    persona: null,
-    threadId: 'thread-' + crypto.randomUUID(),
-    turnSeq: 0,
-    reminder: null,
-    healthIdx: 0,
-    healthData: {},
-    // S1 快决策：最近一次的路由判定与澄清标记
-    lastRoute: null,
-    needClarify: false,
-    // 语音链路：socket=RTC 音频通道, signaling=WS 信令, 状态由 banner 呈现
-    // partialText 按 turn_id 累积；pendingFinal/finalTimer 用于合并被 VAD 切开的慢说句子
-    voice: {
-        signaling: null, pc: null, sessionId: null, connected: false, listening: false,
-        // mode: idle=待机（麦开着但只进 KWS 不进 ASR），dialogue=对话（正常 ASR）
-        mode: 'idle',
-        turnId: null, partialText: '', pendingFinal: '', finalTimer: null,
-        // 播报状态：playback={turnId, startedAt, startedAtMs, utterance|audio}
-        speaking: false, playback: null, ttsPending: null,
-        // 对话空闲超时计时器：播报完后 N 秒无新对话 → 自动回待机
-        idleTimer: null,
-    },
-    // 播放进度：session_id / position_seconds / sequence 由 playback 授权返回
-    playback: { mediaId: null, sessionId: null, sequence: 0, position: 0, timer: null },
+    deviceId: null,
+    elderId: null,
+    elderName: null,
+    identityMode: 'generic',
+    persona: { display_name: '小伴', vrm_ref: null },
+    threadId: null, // 启动时按「当前长者」从本机取回，刷新页面后对话能接上
+    booting: false,
 };
 
-// S1 五路由 → 中文标签（direct/clarify/agent/handoff/fallback）
+// ---------- 对话上下文（thread_id）----------
+// 每位长者一份，保存在平板本机：刷新页面、断网重连后，小伴仍记得刚才聊到哪。
+// 还没认出长者时用「通用」这一份；认出后换到长者自己的那一份，两边不串。
+const THREAD_PREFIX = 'yx.pad.thread.';
+function threadStorageKey() { return THREAD_PREFIX + (state.elderId ? 'elder:' + state.elderId : 'generic'); }
+function loadThreadId() {
+    const key = threadStorageKey();
+    let id = null;
+    try { id = localStorage.getItem(key); } catch { /* 本机存储不可用 */ }
+    if (!id || !/^thread-[\w-]{6,}$/.test(id)) {
+        id = 'thread-' + crypto.randomUUID();
+        try { localStorage.setItem(key, id); } catch { /* 本机存储不可用 */ }
+    }
+    return id;
+}
+function resetThreadId() {
+    try { localStorage.removeItem(threadStorageKey()); } catch { /* 忽略 */ }
+    state.threadId = loadThreadId();
+}
+
+// ---------- 基础 UI ----------
+function showView(id) {
+    document.querySelectorAll('.view').forEach(v => v.classList.remove('active'));
+    $(id).classList.add('active');
+}
+function banner(text, kind = '') {
+    const b = $('voice-banner');
+    b.textContent = text;
+    b.dataset.kind = kind;
+    b.hidden = !text;
+}
+function avatarStatus(text) { $('avatar-status').textContent = text; }
+
+function addBubble(text, who, routeLabel) {
+    const area = $('bubble-area');
+    const b = document.createElement('div');
+    b.className = `bubble ${who}`;
+    b.textContent = text;
+    if (routeLabel) {
+        const tag = document.createElement('span');
+        tag.className = 'route-tag';
+        tag.textContent = routeLabel;
+        b.append(document.createElement('br'), tag);
+    }
+    area.append(b);
+    area.scrollTop = area.scrollHeight;
+    while (area.children.length > 60) area.firstChild.remove();
+    return b;
+}
+
 const ROUTE_LABEL = {
-    direct:   { text: '快速回应', cls: 'route-clear' },
-    clarify:  { text: '待澄清', cls: 'route-clarify' },
-    agent:    { text: '陪伴对话', cls: '' },
-    handoff:  { text: '已通知护工', cls: 'route-handoff' },
-    fallback: { text: '兜底回应', cls: '' },
+    safety_red: '安全关怀', safety_soft: '情绪陪伴', sensitive: '已通知工作人员',
+    entertainment: '娱乐点播', medication: '用药提醒', health: '健康采集',
+    identity: '身份确认', preference: '偏好记忆', companion: '日常陪伴', handoff: '人工服务',
 };
 
-// ========== 工具 ==========
-function $(id) { return document.getElementById(id); }
+// ---------- 数字人 ----------
+const avatar = createPadAvatar($('avatar-3d'), $('avatar-fallback'));
 
-// 设备号：?device=pad_demo_02 > 上次成功登录 > 单人间默认
-// 双人间必须能切到 pad_demo_02，否则登录即 verified，声纹链路根本不会被调用
+// ---------- 播放器 ----------
+const player = createPlayer({ onBubble: text => addBubble(text, 'avatar') });
+
+// ---------- 语音引擎 ----------
+const idleTimeoutSec = Number(window.__PAD_CONFIG__?.idleTimeoutSec ?? 10);
+const voice = createVoice({
+    avatar,
+    idleTimeoutSec,
+    callbacks: {
+        onStatus: (text, kind) => banner(text, kind),
+        onListeningChange: (listening, mode) => {
+            const btn = $('btn-talk');
+            const active = listening && mode === 'dialogue';
+            btn.classList.toggle('listening', active);
+            $('talk-label').textContent = active ? '正在听… 点我结束' : '点我说话';
+            $('conn-dot').className = 'conn-dot' + (voice.connected ? ' on' : ' err');
+            updateSettingsConn();
+        },
+        onPartial: text => { avatarStatus(`🎤 ${text}`); },
+        onUserText: (text, turnId) => { handleUserInput(text, turnId); },
+        onWake: () => { avatarStatus('哎，我来啦～'); },
+        onSpeakState: speaking => {
+            $('avatar-stage').classList.toggle('speaking', speaking);
+            avatarStatus(speaking ? '正在说话…' : (voice.mode === 'dialogue' ? '正在听您说' : '静静陪伴中'));
+        },
+        onMicError: err => {
+            const name = err?.name || '';
+            const hint = name === 'NotAllowedError' ? '麦克风权限被拒绝了，请在浏览器设置里允许，或先用打字'
+                : name === 'NotFoundError' ? '没有找到麦克风，可以先用打字'
+                : '麦克风暂时用不了，可以先用打字';
+            banner(hint, 'error');
+            avatarStatus('可以先打字和我聊');
+        },
+        onCall: payload => handleIncomingCall(payload, null),
+        onRawMessage: msg => debugLog(JSON.stringify(msg).slice(0, 200)),
+    },
+});
+
+// ---------- 启动 ----------
+// 种子设备注册口令（platform/seed.py REGISTRATIONS，仅教学演示）
+const REG_TOKENS = {
+    pad_demo_01: 'reg-pad-01',
+    pad_demo_02: 'reg-pad-02',
+    pad_demo_03: 'reg-pad-03',
+};
 function resolveDeviceId() {
-    const fromQuery = new URLSearchParams(location.search).get('device');
-    if (fromQuery) return fromQuery.trim();
-    return localStorage.getItem('pad.device') || 'pad_demo_01';
+    const q = new URLSearchParams(location.search).get('device');
+    return q || localStorage.getItem('yx.pad.device') || 'pad_demo_01';
 }
 
-// generic=还没认出人（双人间待声纹），verified=已锁定本人
-function renderIdentity(me) {
-    const verified = me?.identity_mode === 'verified';
-    const sameElder = me?.elder_id && me.elder_id === state.elder?.elder_id
-        && me.device_id === state.elder?.device_id
-        && me.binding_version === state.elder?.binding_version;
-    state.elder = me;
-    if (!verified) {
-        state.persona = null;
-    } else if (Object.hasOwn(me, 'persona') || !sameElder) {
-        state.persona = me.persona ?? null;
-    }
-    avatar.setModel(state.persona?.vrm_ref);
-    const nameEl = $('elder-name');
-    if (!nameEl) return;
-    if (verified) {
-        nameEl.textContent = `已识别：${me.elder_id || me.actor_id}`;
-        nameEl.dataset.identity = 'verified';
-    } else {
-        nameEl.textContent = '未识别（通用模式）';
-        nameEl.dataset.identity = 'generic';
-    }
-    $('persona-tag').textContent = state.persona?.display_name || '小伴';
-    // ★ 声纹链路可视化：把 /auth/me 的 identity_mode 变化同步到声纹状态条
-    // generic=双人间还没认出人（不叫名字、不说隐私）；verified=声纹对上、可以个性化
-    renderVoiceStrip(verified, me);
-}
-
-/** ★ 声纹状态条：跟随身份结果切换文案与配色，不碰任何鉴权逻辑 */
-function renderVoiceStrip(verified, me) {
-    const strip = $('voice-strip');
-    if (!strip) return;
-    const textEl = $('voice-strip-text');
-    const subEl = $('voice-strip-sub');
-    const stateEl = $('voice-strip-state');
-    if (verified) {
-        textEl.textContent = '听出来了，是您';
-        subEl.textContent = `声纹已确认 · 可以说名字啦`;
-        stateEl.textContent = '已识别';
-        stateEl.className = 'vstate ok';
-    } else {
-        textEl.textContent = '还没听出是谁';
-        subEl.textContent = '先不叫名字，等声纹确认';
-        stateEl.textContent = '待声纹';
-        stateEl.className = 'vstate wait';
+async function boot(deviceId) {
+    if (state.booting) return;
+    state.booting = true;
+    state.deviceId = deviceId;
+    state.threadId = loadThreadId();
+    localStorage.setItem('yx.pad.device', deviceId);
+    $('boot-error').hidden = true;
+    $('boot-ring').hidden = false;
+    $('boot-status').textContent = '正在连接社区服务…';
+    try {
+        const regToken = REG_TOKENS[deviceId] || `reg-${deviceId}-token`;
+        const login = await deviceLogin(deviceId, regToken);
+        setDeviceToken(login.access_token);
+        const me = await padMe();
+        applyIdentity(me);
+        $('boot-status').textContent = '小伴准备好啦～';
+        showView('view-main');
+        addBubble(`您好呀，我是${state.persona.display_name}。想聊天就点下面的大按钮，或者直接说「小伴小伴」叫我。想听戏看剧、说说身体情况，都可以找我～`, 'avatar');
+        voice.connect(deviceId);
+        startIdentityPolling();
+        requestWakeLock();
+        if (DEBUG) initDebug();
+    } catch (err) {
+        $('boot-ring').hidden = true;
+        $('boot-error').hidden = false;
+        $('boot-device').value = ['pad_demo_01', 'pad_demo_02', 'pad_demo_03'].includes(deviceId) ? deviceId : 'pad_demo_01';
+        $('boot-error-text').textContent = err.status === 401 || err.status === 404
+            ? `设备「${deviceId}」登录失败：${err.message}。请确认后端已启动、设备已在运营后台登记。`
+            : `连接不上社区服务（${err.message}）。请确认后端已启动后重试。`;
+    } finally {
+        state.booting = false;
     }
 }
 
-// 提升发生在「下一次已鉴权请求」：声纹判定回来前，启动时那次 /auth/me 还是 generic
-// 所以这里主动再问一次，把 generic → verified 的变化显示出来
-let appliedIdentityRequest = 0;
-let identityRequest = 0;
+function applyIdentity(me) {
+    state.identityMode = me.identity_mode || 'generic';
+    // 认出的长者变了（或刚认出来）：换到这位长者自己的对话上下文
+    const nextElderId = me.elder_id || null;
+    if (nextElderId !== state.elderId) {
+        state.elderId = nextElderId;
+        state.elderName = null;
+        state.threadId = loadThreadId();
+    }
+    if (me.persona) state.persona = me.persona;
+    renderIdentityChip();
+    $('persona-tag').textContent = state.persona.display_name || '小伴';
+    avatar.setModel(state.persona.vrm_ref);
+    updateSettingsIdentity();
+    // AuthContext 不含姓名：device 有权读绑定长者档案，补显示名
+    if (state.elderId && !state.elderName) {
+        getElder(state.elderId).then(e => {
+            state.elderName = e.display_name || null;
+            renderIdentityChip();
+            updateSettingsIdentity();
+        }).catch(() => { /* 显示 ID 兜底 */ });
+    }
+    if (!state.elderId) state.elderName = null;
+}
+function renderIdentityChip() {
+    const chip = $('identity-chip');
+    chip.dataset.mode = state.identityMode;
+    chip.textContent = state.identityMode === 'verified'
+        ? `已确认 · ${state.elderName || state.elderId || ''}`
+        : '通用模式 · 聊几句就能认出您';
+}
+
+let identityTimer = null;
+function startIdentityPolling() {
+    if (identityTimer) clearInterval(identityTimer);
+    identityTimer = setInterval(refreshIdentity, 8000);
+}
+let identityRequest = 0;       // 发出了几次身份查询
+let identityApplied = 0;       // 已经采用了第几次的结果
 async function refreshIdentity() {
+    if (!getDeviceToken()) return;
     const request = ++identityRequest;
     try {
         const me = await padMe();
-        if (request > appliedIdentityRequest) {
-            appliedIdentityRequest = request;
-            renderIdentity(me);
+        // 网络慢时先发的请求可能后到：只采用最新一次的结果，避免身份显示倒退
+        if (request <= identityApplied) return;
+        identityApplied = request;
+        const changed = me.identity_mode !== state.identityMode || me.elder_id !== state.elderId
+            || me.persona?.persona_id !== state.persona?.persona_id;
+        applyIdentity(me);
+        if (changed && me.identity_mode === 'verified') {
+            addBubble(`认出来啦，${state.elderName || ''}！以后我会记得您的喜好～`, 'avatar');
         }
-        return true;
-    } catch (err) {
-        console.warn('[identity] 刷新失败:', err.message);
-        return false;
-    }
+    } catch { /* 网络波动不打扰 */ }
 }
 
-function startIdentityPolling() {
-    // 首次在 3 秒后补一次（等首个 asr_final + 600ms 比对窗口），之后每 8 秒轻量刷新
-    setTimeout(refreshIdentity, 3000);
-    setInterval(refreshIdentity, 8000);
-}
-function showView(name) {
-    document.querySelectorAll('.view').forEach(v => v.classList.remove('active'));
-    const el = $('view-' + name);
-    if (el) el.classList.add('active');
-    state.view = name;
-    // 已接入的 modal 不再显示"开发中"；仅保留未接的视图标记
-    const badge = $('dev-badge');
-    const developmentViews = [];
-    badge.hidden = !developmentViews.includes(name);
-}
-function uid() { return 'id-' + crypto.randomUUID(); }
-function addBubble(text, who = 'companion') {
-    const area = $('bubble-area');
-    const div = document.createElement('div');
-    div.className = 'bubble ' + who + '-bubble';
-    div.textContent = text;
-    area.appendChild(div);
-    area.scrollTop = area.scrollHeight;
-    return div;
-}
-function setAvatarStatus(s) { $('avatar-status').textContent = s; }
+// ---------- 对话 ----------
+// 同一时刻只处理一句话：小伴还在回答时长者又说了别的，先排队，答完再依次处理，
+// 避免两段回答交叉着念出来。最多排 3 句，再多的话提示稍等。
+let dialogueBusy = false;
+const dialogueQueue = [];
 
-/** ★ 开口光效：B 方向唯一动效——数字人说话瞬间光打亮一次，其余安静 */
-function pulseAvatarOnSpeak() {
-    const stage = document.querySelector('.avatar-stage');
-    if (!stage) return;
-    stage.classList.remove('speaking');
-    void stage.offsetWidth; // 触发重排，让连续两次说话都能重新播放动画
-    stage.classList.add('speaking');
-}
-function setTalkLabel(text) { const el = $('talk-label'); if (el) el.textContent = text; }
-
-// 在 companion 气泡下方挂一个 S1 路由徽标；needs_clarification 时叠加"待澄清"
-function addRouteTag(route, needsClarification) {
-    const meta = ROUTE_LABEL[route] || ROUTE_LABEL.fallback;
-    const tag = document.createElement('div');
-    tag.className = 'route-tag ' + meta.cls;
-    tag.textContent = '💡 ' + meta.text + (needsClarification ? ' · 请再说一遍' : '');
-    $('bubble-area').appendChild(tag);
-    $('bubble-area').scrollTop = $('bubble-area').scrollHeight;
-}
-
-// 媒体弹窗内的加载/错误提示（盖在播放区上）
-function showEntStatus(text) {
-    const el = $('ent-status');
-    if (!el) return;
-    el.textContent = text;
-    el.hidden = false;
-}
-function hideEntStatus() { const el = $('ent-status'); if (el) el.hidden = true; }
-
-// ========== 启动流程 ==========
-async function boot() {
-    const bootStatus = $('boot-status');
-
-    // 尝试真实后端
-    try {
-        // 设备号可切：?device=pad_demo_02（双人间，靠声纹认人）；默认 pad_demo_01（单人间直接锁定）
-        const deviceId = resolveDeviceId();
-        const regToken = DEVICE_REGISTRATIONS[deviceId];
-        if (!regToken) throw new Error(`未登记的设备号：${deviceId}`);
-        bootStatus.textContent = '正在登录设备...';
-        await deviceLogin(deviceId, regToken);
-        localStorage.setItem('pad.device', deviceId);
-
-        bootStatus.textContent = '正在认出您...';
-        renderIdentity(await padMe());
-
-        bootStatus.textContent = '正在启动小伴...';
-        await new Promise(r => setTimeout(r, 400));
-        showView('chat');
-        greet();
-        startIdentityPolling(); // 声纹判定是异步的：再补一次刷新，才能看到 generic → verified
-        connectSignaling(); // ✅ 已接入：启动 WS 信令（失败自动降级，不阻塞进入主页）
-        // ⭐ 语音唤醒：WS 连上后等它 open，自动开麦待机——后端 8765 session.awake=False 时
-        // 音频只进 KWS 不进 ASR；命中"小伴小伴"才升 dialogue 模式
-        state.voice.mode = 'idle';
-        _autoStartIdle();
-        return;
-    } catch (err) {
-        console.warn('[boot] 真实后端不可用，使用 mock:', err.message);
-    }
-
-    // Fallback: mock
-    bootStatus.textContent = '后端未连接，使用演示模式';
-    await new Promise(r => setTimeout(r, 800));
-    renderIdentity(MOCK_ME_DEVICE_A); // ★ 复用统一入口，声纹条一并更新（演示模式也认出长者）
-    showView('chat');
-    greet();
-}
-
-// ========== 语音链路（WS 为主 + RTC 协商备用） ==========
-// ✅ 已接入：WS /ws/signaling/{device_id} 收 speech.transcript.v1
-// ✅ 已接入：RTC offer/ice/close 协商音频通道；失败自动降级为文字输入
-// 🔧 未接：audio/upload（后端 503），录音上行走 RTC 不走 HTTP 上传
-
-// 慢说合并窗口：FunASR 的 VAD 会把一句按停顿切成多个 final，这里短暂聚合再提交
-const VOICE_FINAL_MERGE_MS = 700;
-
-/** 按 turn_id 累积 partial；FunASR 可能返回整句前缀，也可能只返回增量字符 */
-function appendVoicePartial(turnId, text) {
-    if (!turnId || turnId !== state.voice.turnId) {
-        state.voice.turnId = turnId || null;
-        state.voice.partialText = '';
-    }
-    if (!text) return state.voice.partialText;
-    const current = state.voice.partialText;
-    // 前缀判定：text 是完整前缀就替换，否则按增量追加，避免重复或丢字
-    state.voice.partialText = text.startsWith(current) ? text : current + text;
-    return state.voice.partialText;
-}
-
-/** 提交已聚合的 final；幂等，重复调用不会重复送对话 */
-function flushVoiceFinal() {
-    if (state.voice.finalTimer) {
-        clearTimeout(state.voice.finalTimer);
-        state.voice.finalTimer = null;
-    }
-    const text = state.voice.pendingFinal.trim();
-    state.voice.pendingFinal = '';
-    state.voice.partialText = '';
-    if (!text) return;
-    setSpeechBanner('', '');
-    $('speech-banner').hidden = true;
-    handleUserInput(text);
-}
-
-/** final 先入队；700 ms 内还有 final 就合并，避免慢说被切成多句 */
-function queueVoiceFinal(turnId, text) {
+async function handleUserInput(text, turnId = null) {
     const clean = String(text || '').trim();
     if (!clean) return;
-    // 新 turn 的 final 到来时，先把上一句排队内容提交，避免跨句拼接
-    if (state.voice.pendingFinal && turnId && state.voice.turnId && turnId !== state.voice.turnId) {
-        flushVoiceFinal();
+    lastActiveAt = Date.now();
+    // 健康采集弹窗开着时，长者说的话是在回答当前问题，不走日常对话
+    if (healthActive && !$('health-modal').hidden) { applySpokenAnswer(clean); return; }
+    if (dialogueBusy) {
+        if (dialogueQueue.length < 3) dialogueQueue.push([clean, turnId]);
+        else avatarStatus('我在一句一句听，稍等一下哈');
+        return;
     }
-    const prev = state.voice.pendingFinal;
-    state.voice.pendingFinal = prev ? `${prev}，${clean}` : clean;
-    state.voice.turnId = turnId || state.voice.turnId;
-    state.voice.partialText = '';
-    if (state.voice.finalTimer) clearTimeout(state.voice.finalTimer);
-    state.voice.finalTimer = setTimeout(flushVoiceFinal, VOICE_FINAL_MERGE_MS);
-    setSpeechBanner('正在整理这句话…', 'active');
-}
-
-/** 获取对话空闲超时秒数（后端注入配置，fallback 10s） */
-function getIdleTimeoutSec() {
-    const cfg = window.__PAD_CONFIG__ || {};
-    const sec = Number(cfg.idleTimeoutSec);
-    return Number.isFinite(sec) && sec > 0 ? sec : 10;
-}
-
-/** 启动对话空闲计时器：到点自动回待机（麦不关，只切 mode） */
-function startIdleTimer() {
-    clearIdleTimer();
-    const sec = getIdleTimeoutSec();
-    // 媒体播放中不启动：娱乐场景保持活跃
-    if (state.view === 'entertainment') return;
-    if (state.voice.mode !== 'dialogue') return;
-    state.voice.idleTimer = setTimeout(() => {
-        state.voice.idleTimer = null;
-        if (state.voice.mode === 'dialogue' && !state.voice.speaking) {
-            console.info('[idle] 对话空闲 %ds，自动回待机', sec);
-            stopVoice(false);
+    dialogueBusy = true;
+    try {
+        await processInput(clean, turnId);
+    } finally {
+        dialogueBusy = false;
+        if (dialogueQueue.length) {
+            const [next, id] = dialogueQueue.shift();
+            handleUserInput(next, id);
         }
-    }, sec * 1000);
-}
-
-/** 清除对话空闲计时器 */
-function clearIdleTimer() {
-    if (state.voice.idleTimer) {
-        clearTimeout(state.voice.idleTimer);
-        state.voice.idleTimer = null;
     }
 }
 
-/** ★ 语音唤醒命中：后端 KWS 识别到"小伴小伴"，自动打断播报 → 视觉反馈 → 切对话模式 */
-async function handleWake(msg) {
-    const keyword = msg?.keyword || '小伴小伴';
-    console.info('[wake] 唤醒命中:', keyword);
-    clearIdleTimer();
-    if (state.voice.speaking) cancelSpeech('wake_interrupted');
-    state.voice.mode = 'dialogue';
-    setSpeechBanner(`听到啦，我在听～`, 'active');
-    setAvatarStatus('聆听中…');
-    pulseAvatarOnSpeak();
-    // 待机模式麦已经开着（_autoStartIdle 开的），不需要重新 RTC 协商
-    if (!state.voice.listening) {
-        await startVoice();
-    }
-}
-
-/** ⭐ WS 连上后自动开麦待机：后端 session.awake=False → 音频只进 KWS 不进 ASR */
-function _autoStartIdle() {
-    const tryStart = async () => {
-        if (state.voice.connected && state.voice.signaling?.readyState === WebSocket.OPEN) {
-            if (!state.voice.listening) {
-                await startVoice({ idleMode: true });
-            }
+async function processInput(clean, turnId) {
+    voice.clearIdleTimer();
+    voice.mode = 'dialogue';
+    const tid = turnId || ('turn-' + crypto.randomUUID());
+    addBubble(clean, 'user');
+    avatarStatus('小伴正在想…');
+    try {
+        const r = await dialogue(clean, state.threadId, tid, 'req-' + crypto.randomUUID());
+        const reply = r.reply_text || '我在呢，您再说一遍好吗？';
+        addBubble(reply, 'avatar', ROUTE_LABEL[r.route] || r.route);
+        voice.speakReply(reply, tid);
+        if (r.client_action) {
+            player.handleAction(r.client_action);
+            if (r.client_action.type === 'standby') voice.stopVoice(false);
+        }
+        if (r.needs_clarification) avatarStatus('想再确认一下您的意思');
+        setTimeout(refreshIdentity, 1200); // 声纹晋升在下一次鉴权请求生效
+    } catch (err) {
+        if (err.status === 401) {
+            addBubble('我需要重新连接一下社区服务，请稍等再叫我～', 'avatar');
+            boot(state.deviceId);
             return;
         }
-        // 还没连上，500ms 后再试；最多等 15s（30 次）
-        let retries = 0;
-        const timer = setInterval(async () => {
-            retries++;
-            if (state.voice.connected && state.voice.signaling?.readyState === WebSocket.OPEN) {
-                clearInterval(timer);
-                if (!state.voice.listening) await startVoice({ idleMode: true });
-            } else if (retries > 30) {
-                clearInterval(timer);
-                console.warn('[idle] 等待 WS 超时，待机模式未启动');
+        if (err.status === 404) {
+            // 服务端已不记得这段对话（过期或被清理）：换一段新的，请长者再说一遍
+            resetThreadId();
+            addBubble('刚才聊的内容我一时想不起来了，咱们重新聊，您刚才想说什么呀？', 'avatar');
+            avatarStatus('请再说一遍');
+            return;
+        }
+        addBubble('我这会儿有点没听清，您稍后再叫我，或者用打字告诉我。', 'avatar');
+        avatarStatus('稍后再试试');
+    }
+}
+
+// ---------- 来电（提醒推送；链路未接通时仅联调可触发） ----------
+let activeCall = null;
+function handleIncomingCall(payload, debugExtras) {
+    const featureKey = payload.purpose === 'medication' ? 'reminderCallPush' : 'healthScheduledCall';
+    if (!FEATURES[featureKey] && !debugExtras) {
+        debugLog(`收到 ${payload.purpose} 来电，但功能开关未开放，忽略`);
+        return;
+    }
+    if (payload.expires_at && new Date(payload.expires_at) < new Date()) {
+        voice.sendEvent('call.response.v1', { call_id: payload.call_id, status: 'declined' });
+        return;
+    }
+    lastActiveAt = Date.now();
+    leaveIdle(); // 待机时钟页上有来电：回到主界面响铃
+    activeCall = { payload, extras: debugExtras };
+    $('call-purpose').textContent = payload.purpose === 'medication' ? '该吃药啦，小伴提醒您～' : '聊聊今天的身体情况吧';
+    $('call-ref').textContent = debugExtras ? '（联调模拟来电）' : '来自社区照护系统';
+    $('call-overlay').hidden = false;
+    voice.speakReply(payload.purpose === 'medication' ? '到吃药时间啦，接一下好吗？' : '想跟您聊聊今天的身体情况，方便吗？', 'turn-call-' + payload.call_id);
+}
+
+$('btn-call-accept').addEventListener('click', () => {
+    if (!activeCall) return;
+    voice.sendEvent('call.response.v1', { call_id: activeCall.payload.call_id, status: 'accepted' });
+    $('call-overlay').hidden = true;
+    const { payload, extras } = activeCall;
+    activeCall = null;
+    if (payload.purpose === 'medication') openMedication(payload, extras);
+    else openHealth();
+});
+$('btn-call-decline').addEventListener('click', () => {
+    if (!activeCall) return;
+    voice.sendEvent('call.response.v1', { call_id: activeCall.payload.call_id, status: 'declined' });
+    $('call-overlay').hidden = true;
+    activeCall = null;
+});
+
+// ---------- 用药确认 ----------
+let medContext = null;
+let medSnoozeTimer = null; // 「等一会儿再吃」后，平板自己 10 分钟后再提醒一次
+function cancelMedSnooze() {
+    if (medSnoozeTimer) { clearTimeout(medSnoozeTimer); medSnoozeTimer = null; }
+}
+async function openMedication(payload, extras) {
+    cancelMedSnooze();
+    medContext = { reminderId: payload.reference_id, plan: extras?.plan || null, key: newKey('confirm'), payload };
+    const pills = document.querySelectorAll('#med-modal [data-result]');
+    const identifyBtn = $('med-identify');
+    identifyBtn.hidden = true;
+    if (!state.elderId) {
+        $('med-drug').textContent = '该吃药啦';
+        $('med-time').textContent = '';
+        $('med-note').textContent = '我还不确定您是哪位。跟我说几句话，认出您之后才能帮您记录用药哦。';
+        pills.forEach(b => { b.disabled = true; });
+        identifyBtn.hidden = false;
+    } else if (medContext.plan) {
+        $('med-drug').textContent = medContext.plan.medication_label;
+        $('med-time').textContent = `服用时间：${(medContext.plan.schedule_times || []).join('、')}`;
+        $('med-note').textContent = '吃了的话告诉我一声，我帮您记下来。还没吃也没关系，照实说就好。';
+        pills.forEach(b => { b.disabled = false; });
+    } else {
+        // 契约缺口：call.requested.v1 只有 reference_id（提醒ID），无计划详情反查接口。
+        // 接通时需后端在推送中附带 plan_id/药品信息，或提供提醒查询端点。
+        $('med-drug').textContent = '用药提醒';
+        $('med-time').textContent = '';
+        $('med-note').textContent = '提醒详情接口还在建设中（暂未实现）：请按护工安排用药，接通后这里会显示药品和确认按钮。';
+        pills.forEach(b => { b.disabled = true; });
+    }
+    $('med-modal').hidden = false;
+}
+// 还没认出长者时：关掉用药弹窗，直接开始听长者说话（说几句就能认出来）
+$('med-identify').addEventListener('click', () => {
+    $('med-modal').hidden = true;
+    leaveIdle();
+    if (!voice.connected) voice.connect(state.deviceId);
+    voice.startVoice();
+    banner('请随便说几句话，我来认一认您', 'active');
+});
+
+document.querySelectorAll('#med-modal [data-result]').forEach(btn => {
+    btn.addEventListener('click', async () => {
+        if (!medContext?.plan || !state.elderId) return;
+        const result = btn.dataset.result;
+        btn.disabled = true;
+        try {
+            await confirmMedication(state.elderId, medContext.plan.plan_id, medContext.reminderId, result, state.threadId, medContext.key);
+            $('med-modal').hidden = true;
+            const drug = medContext.plan.medication_label;
+            const msg = {
+                confirmed: `好嘞，已经帮您记下「${drug}」吃过了～`,
+                not_taken: `好的，先记着「${drug}」还没吃。过一会儿我再提醒您，别忘了哦。`,
+                refused: `好的，我已经告诉工作人员，请他们来帮您。您先坐下歇会儿，别着急。`,
+            }[result] || '已经记下啦。';
+            addBubble(msg, 'avatar');
+            voice.speakReply(msg, 'turn-med-' + Date.now());
+            if (result === 'not_taken') {
+                // 平板自己 10 分钟后再提醒一次（本机计时，不依赖后端推送）
+                cancelMedSnooze();
+                medSnoozeTimer = setTimeout(() => {
+                    medSnoozeTimer = null;
+                    if (state.elderId && medContext?.plan) openMedication(medContext.payload, { plan: medContext.plan });
+                }, 10 * 60_000);
+            } else {
+                cancelMedSnooze();
             }
-        }, 500);
-    };
-    tryStart();
-}
-
-/** WS 收到 transcript：待机模式直接忽略（后端 awake=False 不进 ASR，前端再卡一层防御） */
-function handleTranscript(payload) {
-    if (state.voice.mode === 'idle') return;
-    if (!payload || !payload.kind) return;
-    const kind = payload.kind;
-    const text = String(payload.text || '').trim();
-    const turnId = payload.turn_id || null;
-    // final 才写业务；partial 只更新状态
-    if (kind === 'partial') {
-        // 上一句已进入合并窗口，又来了新 turn 的 partial：先把上一句提交
-        if (state.voice.pendingFinal && turnId && turnId !== state.voice.turnId) {
-            flushVoiceFinal();
+        } catch (err) {
+            btn.disabled = false;
+            $('med-note').textContent = err.status === 409
+                ? '这条提醒已经记录过了，不用重复确认～'
+                : `没能记上（${err.message}），稍后再试试，或告诉护工。`;
         }
-        const buffered = appendVoicePartial(turnId, text);
-        setSpeechBanner(buffered ? `正在听：${buffered}` : '正在听您说话…', 'active');
-        setAvatarStatus('聆听中…');
-        return;
-    }
-    if (kind === 'final') {
-        clearIdleTimer(); // 用户开口了，清除空闲计时器
-        queueVoiceFinal(turnId, text || state.voice.partialText);
-    }
-}
-
-/** 连接信令 WS；onclose 后标记断线，点说话按钮会尝试重连 */
-function connectSignaling() {
-    const deviceId = state.elder?.device_id || 'pad_demo_01';
-    try {
-        const ws = openSignaling(deviceId);
-        state.voice.signaling = ws;
-        ws.onopen = () => {
-            state.voice.connected = true;
-            // 不打 banner：由 startVoice(idleMode/dialogue) 覆盖正确文案
-            // _autoStartIdle 会在 WS open 后自动调 startVoice({ idleMode:true })
-        };
-        ws.onmessage = (ev) => {
-            let msg;
-            try { msg = JSON.parse(ev.data); } catch { return; }
-            if (msg.event_type === 'speech.transcript.v1') handleTranscript(msg.payload || {});
-            else if (msg.type === 'wake') handleWake(msg);
-            else if (msg.type === 'tts_audio') handleTtsAudio(msg);
-            else if (msg.type === 'tts_error') handleTtsError(msg);
-        };
-        ws.onerror = () => setSpeechBanner('语音连接异常，可继续用文字输入', 'error');
-        ws.onclose = () => {
-            state.voice.connected = false;
-            state.voice.listening = false;
-            $('btn-talk')?.classList.remove('voice-on');
-            setTalkLabel('点我说话');
-            stopSpeechLocal();
-            flushVoiceFinal();
-        };
-    } catch (err) {
-        console.warn('[voice] WS 连接失败:', err.message);
-        setSpeechBanner('语音暂不可用，可继续用文字输入', 'error');
-    }
-}
-
-function setSpeechBanner(text, cls) {
-    const el = $('speech-banner');
-    if (!el) return;
-    el.textContent = text;
-    el.className = 'speech-banner' + (cls ? ' speech-' + cls : '');
-    el.hidden = false;
-}
-
-// ========== 语音播报（Day04 骨架） ==========
-// 骨架阶段用浏览器本地合成打通「播放 → 回执 → 打断」链路；
-// 真实 Edge-TTS 由 Day05 接入，届时只替换 speakReply 内部实现，事件与打断逻辑不变。
-const TTS_LOCAL_ENABLED = true;
-
-/** 通过信令 WS 上报契约事件；companion 就地消费，不转发语音上游 */
-function sendVoiceEvent(eventType, payload) {
-    const ws = state.voice.signaling;
-    if (!ws || ws.readyState !== WebSocket.OPEN) return false;
-    try {
-        ws.send(JSON.stringify({
-            event_id: 'evt-' + crypto.randomUUID(),
-            event_type: eventType,
-            version: 1,
-            occurred_at: new Date().toISOString(),
-            trace_id: 'trace-' + crypto.randomUUID(),
-            payload,
-        }));
-        return true;
-    } catch (err) {
-        console.warn('[voice] 事件发送失败:', err.message);
-        return false;
-    }
-}
-
-/** 静默停止本地播报（不发回执，回执由 cancelSpeech 统一负责） */
-function stopSpeechLocal() {
-    const pb = state.voice.playback;
-    clearPendingTts();
-    avatar.stopSpeaking();
-    state.voice.playback = null;
-    state.voice.speaking = false;
-    if (pb?.utterance) {
-        pb.utterance.onend = null;
-        pb.utterance.onerror = null;
-    }
-    if (pb?.audio) {
-        pb.audio.onended = null;
-        pb.audio.onerror = null;
-        try { pb.audio.pause(); } catch { /* 已结束 */ }
-        pb.audio.src = '';
-    }
-    try { window.speechSynthesis?.cancel(); } catch { /* 无本地合成能力则忽略 */ }
-}
-
-/** 打断播报：先发 completed=false 回执，再发 speech.cancel.v1 让晚到转写失效 */
-function cancelSpeech(reason = 'interrupted') {
-    const pending = clearPendingTts();
-    const pb = state.voice.playback;
-    if (!pb) {
-        if (pending) {
-            avatar.stopSpeaking();
-            sendVoiceEvent('speech.cancel.v1', { turn_id: pending.turnId, reason });
-        }
-        return;
-    }
-    const playedMs = Math.max(0, Math.round(performance.now() - pb.startedAtMs));
-    stopSpeechLocal();
-    setAvatarStatus('陪伴中');
-    sendVoiceEvent('speech.playback.v1', {
-        turn_id: pb.turnId,
-        session_id: state.voice.sessionId || 'sess_pad',
-        audio_ref: 'tts-local-' + pb.turnId,
-        started_at: pb.startedAt.toISOString(),
-        played_ms: playedMs,
-        completed: false,
     });
-    sendVoiceEvent('speech.cancel.v1', { turn_id: pb.turnId, reason });
-}
-
-const TTS_SERVER_TIMEOUT_MS = 1800;
-
-function clearPendingTts() {
-    const pending = state.voice.ttsPending;
-    if (pending) {
-        clearTimeout(pending.timer);
-        state.voice.ttsPending = null;
+});
+// 关掉弹窗：已认出长者且有计划时，本机 10 分钟后再弹一次（不依赖后端推送）
+$('med-cancel').addEventListener('click', () => {
+    $('med-modal').hidden = true;
+    if (state.elderId && medContext?.plan) {
+        cancelMedSnooze();
+        const payload = medContext.payload, plan = medContext.plan;
+        medSnoozeTimer = setTimeout(() => {
+            medSnoozeTimer = null;
+            if (state.elderId) openMedication(payload, { plan });
+        }, 10 * 60_000);
     }
-    return pending;
+});
+
+// ---------- 健康采集 ----------
+// 弹窗开着时小伴自动开始听：长者直接用嘴回答，「一百四」这类说法会被换算成数字；
+// 每一项都能回到上一项改；全部答完先回看一遍再提交。re 是「说这句话就算选了这一项」。
+const HEALTH_STEPS = [
+    { key: 'bp_gate', q: '今天量过血压了吗？', type: 'chips', gate: true, options: [
+        { label: '量过了', re: /量过|量了|测过|测了/ },
+        { label: '今天没量', re: /没量|没测|不记得|不知道|没量过/ },
+    ] },
+    { key: 'systolic', label: '高压', q: '高压（大的那个数）是多少？', type: 'number', min: 60, max: 260, unit: 'mmHg' },
+    { key: 'diastolic', label: '低压', q: '低压（小的那个数）是多少？', type: 'number', min: 30, max: 180, unit: 'mmHg' },
+    { key: 'sleep_hours', label: '睡眠', q: '昨晚睡了几个小时呀？', type: 'number', min: 0, max: 24, unit: '小时' },
+    { key: 'mood', label: '心情', q: '今天心情怎么样？', type: 'chips', options: [
+        { label: '不太好', re: /不太好|不好|难受|烦|闷|伤心|着急/ },
+        { label: '一般', re: /一般|还行|凑合|马马虎虎|老样子/ },
+        { label: '挺好', re: /挺好|很好|不错|开心|高兴|好/ },
+    ] },
+    { key: 'chief_complaint', label: '不舒服', q: '身体有没有哪里不舒服？没有就说「没有」。', type: 'text' },
+];
+const NO_COMPLAINT_RE = /^(没有|没事|没什么|没有不舒服|都挺好|挺好|还好|很好|无)[。！!～~\s]*$/;
+let healthStep = 0;
+let healthData = {};
+let healthActive = false;
+let healthReviewing = false;
+let healthSubmitting = false;
+let healthMicStarting = false;
+
+// 弹窗开着时保持收听。换题很快时可能连续触发，用标志保证同一时刻只开一路麦克风。
+async function ensureHealthListening() {
+    if (!healthActive || healthMicStarting || !voice.connected || voice.mode === 'dialogue') return;
+    healthMicStarting = true;
+    try { await voice.startVoice(); } finally { healthMicStarting = false; }
 }
 
-/** 语音内部协议帧（非契约事件），companion 原样转发给 8765 */
-function sendVoiceRaw(obj) {
-    const ws = state.voice.signaling;
-    if (!ws || ws.readyState !== WebSocket.OPEN) return false;
-    try { ws.send(JSON.stringify(obj)); return true; }
-    catch (err) { console.warn('[voice] 帧发送失败:', err.message); return false; }
+function openHealth() {
+    healthStep = 0;
+    healthData = {};
+    healthReviewing = false;
+    healthActive = true;
+    $('health-submit').disabled = false;
+    $('health-modal').hidden = false;
+    leaveIdle();
+    renderHealthStep(); // 里面会自动开始听
 }
-
-/** 请求服务端合成；WS 不通时返回 false，由调用方直接本地合成 */
-function requestServerTts(text, turnId) {
-    if (!sendVoiceRaw({ type: 'tts', turn_id: turnId, text })) return false;
-    const pending = { turnId, text, timer: null };
-    const timer = setTimeout(() => {
-        if (state.voice.ttsPending === pending) {
-            console.warn('[tts] 服务端超时，回退本地合成');
-            clearPendingTts();
-            speakLocal(text, turnId);
+function closeHealth() {
+    $('health-modal').hidden = true;
+    if (!healthActive) return;
+    healthActive = false;
+    if (voice.mode === 'dialogue') voice.stopVoice(false); // 回到待机（仍听着唤醒词）
+}
+// 从一句话里找落在 [min, max] 的数：按出现顺序同时认阿拉伯数字和中文数字
+const CN_DIGIT = { 零: 0, 一: 1, 二: 2, 两: 2, 三: 3, 四: 4, 五: 5, 六: 6, 七: 7, 八: 8, 九: 9 };
+const CN_UNIT = { 十: 10, 百: 100, 千: 1000 };
+function cnToInt(s) {
+    let section = 0, num = 0, lastUnit = 0, zeroAfterUnit = false;
+    for (const ch of s) {
+        if (ch in CN_DIGIT) { num = CN_DIGIT[ch]; if (lastUnit) zeroAfterUnit = zeroAfterUnit || num === 0; }
+        else {
+            const u = CN_UNIT[ch];
+            if (u === 10 && !num) num = 1;            // 「十五」= 15
+            section += num * u;
+            num = 0; lastUnit = u; zeroAfterUnit = false;
         }
-    }, TTS_SERVER_TIMEOUT_MS);
-    pending.timer = timer;
-    state.voice.ttsPending = pending;
+    }
+    // 口语省略：「一百四」= 一百四十 = 140（「一百零五」有「零」，不适用）
+    if (num && lastUnit >= 100 && !zeroAfterUnit) num *= 10;
+    return section + num;
+}
+function extractNumbers(text) {
+    const out = [];
+    for (const m of text.matchAll(/\d+(?:\.\d+)?|[零一二两三四五六七八九十百千]+/g)) {
+        out.push(/\d/.test(m[0]) ? Number(m[0]) : cnToInt(m[0]));
+    }
+    return out;
+}
+function extractNumber(text, min, max) {
+    return extractNumbers(text).find(v => v >= min && v <= max) ?? NaN;
+}
+function applySpokenAnswer(text) {
+    const t = text.trim();
+    if (healthReviewing) {
+        if (/不对|改|重新|再说|不是/.test(t)) restartHealth();
+        else if (/对|好|没错|可以|记/.test(t)) finishHealth();
+        return;
+    }
+    const step = HEALTH_STEPS[healthStep];
+    if (step.type === 'chips') {
+        const hit = step.options.find(o => o.re.test(t));
+        if (!hit) { $('health-q').textContent = `我没听清，请再说一遍，或者直接点下面的选项。${step.q}`; return; }
+        healthData[step.key] = hit.label;
+        nextHealthStep();
+    } else if (step.type === 'number') {
+        const v = extractNumber(t, step.min, step.max);
+        if (!Number.isFinite(v)) {
+            $('health-q').textContent = `这个数我没听明白。${step.q}（${step.min}–${step.max}），或者按下面的加减按钮`;
+            return;
+        }
+        healthData[step.key] = v;
+        // 一口气说了「高压一百三，低压八十」：顺手把低压也记上
+        if (step.key === 'systolic' && healthData.diastolic == null) {
+            const nums = extractNumbers(t);
+            const d = nums.slice(nums.indexOf(v) + 1).find(x => x >= 30 && x <= Math.min(180, v - 1));
+            if (Number.isFinite(d)) healthData.diastolic = d;
+        }
+        nextHealthStep();
+    } else {
+        healthData[step.key] = NO_COMPLAINT_RE.test(t) ? null : t;
+        nextHealthStep();
+    }
+}
+function restartHealth() {
+    healthReviewing = false;
+    healthStep = 0;
+    renderHealthStep();
+}
+function renderHealthStep() {
+    const step = HEALTH_STEPS[healthStep];
+    healthReviewing = false;
+    $('health-bar').style.width = `${(healthStep / HEALTH_STEPS.length) * 100}%`;
+    const q = $('health-q');
+    q.classList.remove('review');
+    q.textContent = step.q;
+    const inp = $('health-input');
+    const opts = $('health-options');
+    opts.innerHTML = '';
+    $('health-stepper').hidden = true;
+    if (step.type === 'chips') {
+        inp.hidden = true;
+        for (const o of step.options) {
+            const chip = document.createElement('button');
+            chip.className = 'chip' + (healthData[step.key] === o.label ? ' active' : '');
+            chip.textContent = o.label;
+            chip.addEventListener('click', () => {
+                healthData[step.key] = o.label;
+                nextHealthStep();
+            });
+            opts.append(chip);
+        }
+    } else {
+        inp.hidden = false;
+        inp.type = step.type === 'number' ? 'number' : 'text';
+        inp.value = healthData[step.key] ?? '';
+        inp.placeholder = step.type === 'number' ? `直接说，或输入数字（${step.unit}）` : '直接说，或打字告诉我';
+        $('health-stepper').hidden = step.type !== 'number';
+    }
+    $('health-prev').disabled = healthStep === 0;
+    $('health-skip').hidden = false;
+    $('health-submit').textContent = healthStep === HEALTH_STEPS.length - 1 ? '都说完了' : '下一项';
+    // 每换一题续上收听：空闲超时回到待机后，下一题自动重新开始听
+    if (healthActive) {
+        voice.clearIdleTimer();
+        ensureHealthListening();
+    }
+}
+// 把当前输入框里的内容记进 healthData；数字不合法时给出提示并返回 false
+function commitStep() {
+    const step = HEALTH_STEPS[healthStep];
+    if (step.type === 'chips') return true;
+    const raw = $('health-input').value.trim();
+    if (!raw) return true;
+    if (step.type === 'number') {
+        const v = extractNumber(raw, step.min, step.max);
+        if (!Number.isFinite(v)) {
+            $('health-q').textContent = `这个数不太对哦。${step.q}（${step.min}–${step.max} 之间）`;
+            return false;
+        }
+        healthData[step.key] = v;
+    } else {
+        healthData[step.key] = NO_COMPLAINT_RE.test(raw) ? null : raw;
+    }
     return true;
 }
-
-/** 收到服务端音频：只播放与当前请求匹配的 turn，迟到音频直接丢弃 */
-function handleTtsAudio(msg) {
-    const pending = state.voice.ttsPending;
-    if (!pending || pending.turnId !== msg.turn_id) return;
-    clearPendingTts();
-    const audio = new Audio('data:audio/mpeg;base64,' + msg.audio_b64);
-    const pb = {
-        turnId: msg.turn_id, startedAt: new Date(), startedAtMs: performance.now(),
-        utterance: null, audio,
-    };
-    state.voice.playback = pb;
-    state.voice.speaking = true;
-    setAvatarStatus('正在说…');
-    audio.onended = () => {
-        if (state.voice.playback !== pb) return;
-        const playedMs = Math.max(0, Math.round(performance.now() - pb.startedAtMs));
-        stopSpeechLocal();
-        setAvatarStatus('陪伴中');
-        sendVoiceEvent('speech.playback.v1', {
-            turn_id: msg.turn_id,
-            session_id: state.voice.sessionId || 'sess_pad',
-            audio_ref: msg.audio_ref || ('tts-' + msg.turn_id),
-            started_at: pb.startedAt.toISOString(),
-            played_ms: playedMs,
-            completed: true,
-        });
-        startIdleTimer(); // 播报完 → 启动空闲计时
-    };
-    audio.onerror = () => { if (state.voice.playback === pb) cancelSpeech('stopped'); };
-    audio.play().then(() => {
-        if (state.voice.playback === pb) avatar.startSpeaking(audio);
-    }).catch((err) => {
-        console.warn('[tts] 播放失败，回退本地合成:', err.message);
-        if (state.voice.playback === pb) {
-            stopSpeechLocal();
-            speakLocal(pending.text, msg.turn_id);
-        }
+function nextHealthStep() {
+    const cur = HEALTH_STEPS[healthStep];
+    healthStep += 1;
+    if (cur.gate && healthData.bp_gate === '今天没量') healthStep += 2; // 没量血压：跳过高压、低压
+    if (healthStep >= HEALTH_STEPS.length) { renderReview(); return; }
+    renderHealthStep();
+}
+function prevHealthStep() {
+    if (healthReviewing) { healthStep = HEALTH_STEPS.length - 1; renderHealthStep(); return; }
+    if (healthStep === 0) return;
+    healthStep -= 1;
+    // 之前选了「今天没量」：往回退时直接回到「量过血压了吗」
+    if (HEALTH_STEPS[healthStep].key === 'diastolic' && healthData.bp_gate === '今天没量') healthStep = 0;
+    renderHealthStep();
+}
+function renderReview() {
+    healthReviewing = true;
+    $('health-bar').style.width = '100%';
+    const d = healthData;
+    const lines = [];
+    if (d.bp_gate === '今天没量') lines.push('血压：今天没量');
+    else if (d.systolic != null || d.diastolic != null) lines.push(`血压：${d.systolic ?? '—'} / ${d.diastolic ?? '—'}`);
+    if (d.sleep_hours != null) lines.push(`睡眠：${d.sleep_hours} 小时`);
+    if (d.mood) lines.push(`心情：${d.mood}`);
+    lines.push(`不舒服：${d.chief_complaint === null ? '没有' : (d.chief_complaint ?? '没说')}`);
+    const q = $('health-q');
+    q.classList.add('review');
+    q.textContent = `都记下了，您看对不对？\n${lines.join('\n')}`;
+    $('health-input').hidden = true;
+    $('health-stepper').hidden = true;
+    const opts = $('health-options');
+    opts.innerHTML = '';
+    for (const [label, fn] of [['对的，帮我记下来', finishHealth], ['有不对，改一改', restartHealth]]) {
+        const chip = document.createElement('button');
+        chip.className = 'chip';
+        chip.textContent = label;
+        chip.addEventListener('click', fn);
+        opts.append(chip);
+    }
+    $('health-prev').disabled = false;
+    $('health-skip').hidden = true;
+    $('health-submit').textContent = '没问题，记下来';
+    voice.clearIdleTimer();
+    ensureHealthListening(); // 回看时可以直接说「对」或「改一改」
+}
+$('health-submit').addEventListener('click', () => {
+    if (healthReviewing) { finishHealth(); return; }
+    if (commitStep()) nextHealthStep();
+});
+$('health-skip').addEventListener('click', () => nextHealthStep());
+$('health-prev').addEventListener('click', () => prevHealthStep());
+$('health-input').addEventListener('keydown', e => { if (e.key === 'Enter') $('health-submit').click(); });
+$('health-close').addEventListener('click', closeHealth);
+document.querySelectorAll('#health-stepper .step-btn').forEach(btn => {
+    btn.addEventListener('click', () => {
+        const step = HEALTH_STEPS[healthStep];
+        if (step?.type !== 'number' || healthReviewing) return;
+        const inp = $('health-input');
+        const cur = Number(inp.value);
+        const next = (Number.isFinite(cur) ? cur : 0) + Number(btn.dataset.step);
+        inp.value = String(Math.min(step.max, Math.max(step.min, next)));
     });
-}
+});
 
-/** 服务端合成失败：立刻回退本地合成，不让回复静音 */
-function handleTtsError(msg) {
-    const pending = state.voice.ttsPending;
-    if (!pending || pending.turnId !== msg.turn_id) return;
-    clearPendingTts();
-    console.warn('[tts] 服务端不可用，回退本地合成:', msg.reason || 'unknown');
-    speakLocal(pending.text, msg.turn_id);
-}
-
-/** 播报回复：优先服务端 TTS，失败或超时回退本地合成 */
-function speakReply(text, turnId) {
-    const clean = String(text || '').trim();
-    if (!clean) return;
-    cancelSpeech('interrupted'); // 新回复先打断旧播报
-    clearIdleTimer(); // 新一轮回复开始，清除空闲计时器
-    pulseAvatarOnSpeak(); // ★ 开口瞬间打亮一次光（B 方向记忆点）
-    if (requestServerTts(clean, turnId)) return;
-    speakLocal(clean, turnId);
-}
-
-/** 本地合成兜底；扬声器真正出声才计时，播完上报 completed=true */
-function speakLocal(text, turnId) {
-    const clean = String(text || '').trim();
-    if (!TTS_LOCAL_ENABLED || !clean || !('speechSynthesis' in window)) return;
-    const utterance = new SpeechSynthesisUtterance(clean);
-    utterance.lang = 'zh-CN';
-    utterance.rate = 0.95;
-    const pb = { turnId, startedAt: new Date(), startedAtMs: performance.now(), utterance };
-    state.voice.playback = pb;
-    state.voice.speaking = true;
-    setAvatarStatus('正在说…');
-    utterance.onend = () => {
-        if (state.voice.playback !== pb) return; // 已被打断或替换，不重复回执
-        const playedMs = Math.max(0, Math.round(performance.now() - pb.startedAtMs));
-        stopSpeechLocal();
-        setAvatarStatus('陪伴中');
-        sendVoiceEvent('speech.playback.v1', {
-            turn_id: turnId,
-            session_id: state.voice.sessionId || 'sess_pad',
-            audio_ref: 'tts-local-' + turnId,
-            started_at: pb.startedAt.toISOString(),
-            played_ms: playedMs,
-            completed: true,
-        });
-        startIdleTimer(); // 播报完 → 启动空闲计时
-    };
-    utterance.onerror = () => {
-        if (state.voice.playback === pb) cancelSpeech('stopped');
-    };
-    try { window.speechSynthesis.speak(utterance); }
-    catch (err) {
-        console.warn('[tts] 本地合成不可用:', err.message);
-        cancelSpeech('stopped');
-    }
-}
-
-/** 开麦：idleMode=true=待机模式（UI 提示"说小伴小伴唤醒"，后端只进 KWS）；false=对话模式 */
-async function startVoice({ idleMode = false } = {}) {
-    if (!state.voice.connected || state.voice.signaling?.readyState !== WebSocket.OPEN) {
-        connectSignaling();
-        setSpeechBanner('正在连接语音…', '');
-        return;
-    }
-    setSpeechBanner('正在准备麦克风…', '');
+async function finishHealth() {
+    if (healthSubmitting) return;
+    healthSubmitting = true;
+    $('health-q').classList.remove('review');
+    $('health-q').textContent = '正在帮您记下来…';
+    $('health-submit').disabled = true;
     try {
-        // 插话：用户开口即打断当前播报，并让该轮晚到转写失效
-        cancelSpeech('interrupted');
-        // getUserMedia 需要 HTTPS/localhost；拿不到就降级文字输入
-        const stream = await navigator.mediaDevices.getUserMedia({ audio: true });
-        const pc = new RTCPeerConnection({ iceServers: [] });
-        stream.getTracks().forEach(t => pc.addTrack(t, stream));
-        pc.onicecandidate = async (ev) => {
-            if (!ev.candidate || !state.voice.sessionId) return;
-            try { await rtcIce(state.voice.sessionId, ev.candidate.toJSON()); }
-            catch (err) { console.warn('[rtc ice] 失败:', err.message); }
-        };
-        const offer = await pc.createOffer();
-        await pc.setLocalDescription(offer);
-        const grant = await rtcOffer(offer.sdp, state.voice.sessionId);
-        state.voice.sessionId = grant.session_id;
-        state.voice.pc = pc;
-        await pc.setRemoteDescription({ type: 'answer', sdp: grant.sdp });
-        state.voice.listening = true;
-        state.voice.mode = idleMode ? 'idle' : 'dialogue';
-        $('btn-talk')?.classList.add('voice-on');
-        if (idleMode) {
-            setTalkLabel('待机中（点我彻底关麦）');
-            setSpeechBanner('🎤 麦克风已开启 · 说「小伴小伴」唤醒我', 'idle');
-            setAvatarStatus('正在听你说…（待机）');
+        const { bp_gate, ...record } = healthData; // 「量过没有」只用于引导，不提交
+        const res = await submitHealth(state.threadId, record);
+        closeHealth();
+        const missing = (res.missing_fields || []).length;
+        let msg;
+        if (res.grade === 'red') {
+            msg = '都记下啦。您说的情况我会请工作人员优先跟进；如果现在很难受，请马上按社区呼叫按钮。';
+        } else if (res.grade === 'yellow') {
+            msg = '都记下啦，我会请护工抽空来看看您，别担心。';
+        } else if (res.grade === 'undetermined' || missing) {
+            msg = `记下啦～有 ${missing} 项没说也没关系，我标了待补录，想起来随时告诉我。`;
         } else {
-            setTalkLabel('🔴 正在说话…');
-            setSpeechBanner('正在听，说完即可～', 'active');
-            setAvatarStatus('聆听中…');
+            msg = '都记下啦，听起来今天状态不错，继续保持哦～';
         }
+        addBubble(msg + '（以上内容为您自报，供社区参考）', 'avatar');
+        voice.speakReply(msg, 'turn-health-' + Date.now());
     } catch (err) {
-        console.warn('[voice] RTC 协商失败，降级文字:', err.message);
-        state.voice.mode = 'dialogue';
-        setSpeechBanner('语音不可用，已切换为文字输入', 'error');
-        setTimeout(() => { $('speech-banner').hidden = true; }, 3000);
-        const input = prompt('请对小伴说：');
-        if (input !== null) handleUserInput(input);
+        $('health-q').textContent = err.status === 403 || err.status === 401
+            ? '还没认出您，暂时不能记录健康信息。先跟我聊几句吧～'
+            : `没能记上（${err.message}），稍后再试试。`;
+        $('health-q').classList.toggle('review', healthReviewing);
+        $('health-submit').disabled = false;
+    } finally {
+        healthSubmitting = false;
     }
 }
 
-/** 关麦：forceClose=true=彻底关；否则默认从对话回待机（麦不关，继续 KWS 检测） */
-async function stopVoice(forceClose = false) {
-    // 结束说话前先提交已聚合的 final，避免最后一句丢失
-    flushVoiceFinal();
-    cancelSpeech('stopped');
-    clearIdleTimer(); // 手动关闭也清计时器
-    if (!forceClose && state.voice.mode === 'dialogue') {
-        // 对话结束 → 回待机：不关麦，只切 mode + UI
-        state.voice.mode = 'idle';
-        setSpeechBanner('🎤 麦克风继续听 · 说「小伴小伴」再叫我', 'idle');
-        setAvatarStatus('正在听你说…（待机）');
-        setTalkLabel('待机中（点我彻底关麦）');
-        return;
-    }
-    // forceClose=true 或本来就在 idle → 彻底关麦
-    if (state.voice.pc) {
-        state.voice.pc.getSenders().forEach(s => s.track?.stop());
-        state.voice.pc.close();
-        state.voice.pc = null;
-    }
-    state.voice.listening = false;
-    state.voice.mode = 'idle';
-    $('btn-talk')?.classList.remove('voice-on');
-    setTalkLabel('点我说话');
-    if (state.voice.sessionId) {
-        try { await rtcClose(state.voice.sessionId); }
-        catch (err) { console.warn('[rtc close] 失败:', err.message); }
-        state.voice.sessionId = null;
-    }
-    setSpeechBanner('已关闭麦克风', '');
-    setTimeout(() => { $('speech-banner').hidden = true; }, 1800);
-}
-
-function greet() {
-    const name = state.elder?.display_name || '奶奶';
-    const persona = state.persona?.display_name || '小伴';
-    addBubble(`${name}好呀～我是${persona}，今天想聊点什么？`);
-    setAvatarStatus('陪伴中');
-}
-
-// ========== 对话 ==========
-async function handleUserInput(text) {
-    if (!text?.trim()) return;
-    addBubble(text, 'elder');
-    setAvatarStatus('思考中...');
-
-    // ✅ 已接入：dialogues 接口
-    state.turnSeq++;
-    const reqId = uid();
-    const turnId = `turn-${state.turnSeq}`;
-
-    let reply;
-    let route;
-    let needClarify = false;
-    let mediaAction;
-
+// ---------- 呼叫帮助（真实工单，绝不虚假声称已送达） ----------
+let sosKey = null;
+let sosDone = false;
+$('btn-sos').addEventListener('click', () => {
+    sosKey = newKey('sos'); // 同一次求助重试复用幂等键，不重复建单
+    sosDone = false;
+    $('sos-status').hidden = true;
+    $('sos-confirm').disabled = false;
+    $('sos-confirm').textContent = '是的，请人过来';
+    $('sos-modal').hidden = false;
+});
+$('sos-cancel').addEventListener('click', () => { $('sos-modal').hidden = true; });
+$('sos-confirm').addEventListener('click', async () => {
+    const btn = $('sos-confirm');
+    const status = $('sos-status');
+    if (sosDone) { $('sos-modal').hidden = true; return; } // 已成功：仅关闭，不重复建单
+    btn.disabled = true;
+    status.hidden = false;
+    status.className = 'sos-status';
+    status.textContent = '正在通知工作人员…';
     try {
-        const out = await dialogue(text, state.threadId, turnId, reqId);
-        reply = out.reply_text;
-        route = out.route;
-        needClarify = out.needs_clarification === true;
-        mediaAction = out.client_action;
+        await createHelpOrder(
+            `长者在平板上按下呼叫帮助${state.elderName ? `（${state.elderName}）` : ''}`,
+            'sos-' + crypto.randomUUID(),
+            sosKey,
+        );
+        status.className = 'sos-status ok';
+        status.textContent = '✅ 已提交给工作人员跟进。如需立即帮助，请同时按社区床头呼叫按钮。';
+        sosDone = true;
+        btn.textContent = '好的';
+        btn.disabled = false;
+        addBubble('已经帮您通知工作人员了，他们会尽快过来。着急的话请同时按床头呼叫按钮哦。', 'avatar');
+        voice.speakReply('已经帮您通知工作人员了，他们会尽快过来。', 'turn-sos-' + Date.now());
     } catch (err) {
-        console.warn('[dialogue] fallback mock:', err.message);
-        const m = mockDialogue(text);
-        reply = m.reply_text; route = m.route; needClarify = m.needs_clarification === true; mediaAction = m.client_action;
+        status.className = 'sos-status fail';
+        status.textContent = '⚠️ 暂时没能提交，请使用社区床头呼叫按钮，或直接喊工作人员。';
+        btn.disabled = false;
+        btn.textContent = '再试一次';
     }
+});
 
-    await new Promise(r => setTimeout(r, 300));
-    addBubble(reply);
-    // 骨架阶段用本地合成播报；turn_id 与本次对话轮次一致
-    speakReply(reply, turnId);
-    // ✅ 已接入：S1 五路由 + needs_clarification 展示为小徽标
-    state.lastRoute = route;
-    state.needClarify = needClarify;
-    addRouteTag(route, needClarify);
-    setAvatarStatus(route === 'agent' ? '聊天中' : route === 'handoff' ? '呼叫护工中…' : '回应中');
-
-    // MediaAction → 跳转娱乐播放
-    if (mediaAction?.type === 'play') {
-        setTimeout(() => startEntertainment(mediaAction.media_id), 600);
-    }
-    // MediaAction → 关闭指令：播报完后自动回待机
-    if (mediaAction?.type === 'standby') {
-        // 清除当前 idleTimer，等播报 onend 后由 speakReply 的 onend 重新走 startIdleTimer
-        // 但我们想让它立即回待机，所以在播报完成后强制 stopVoice(false)
-        setTimeout(() => {
-            // 等播报完（speakReply 内部已触发），直接回待机
-            if (state.voice.mode === 'dialogue') {
-                stopVoice(false);
-            }
-        }, 1800); // 等"好的，我先休息啦～"播报完
-    }
-    // route === 'handoff'：敏感意图已由后端转护工告警；前端只做语音/文字提示，不直连 HIS（业务边界）
-    if (route === 'handoff') setSpeechBanner('已通知护工，请稍候', '');
-}
-
-// ========== 对话按钮 ==========
-// ✅ 已接入：点按走语音（WS + RTC），失败或语音未连接时降级文字输入
-// ⭐ 待机/对话双模式：待机中点按钮=彻底关麦；对话中点按钮=回待机（麦不关）
-$('btn-talk')?.addEventListener('click', () => {
-    if (state.voice.listening) {
-        // 待机模式点按钮 = 彻底关麦（forceClose=true）；对话模式点 = 回待机
-        stopVoice(state.voice.mode === 'idle');
+// ---------- 底栏 ----------
+$('btn-talk').addEventListener('click', async () => {
+    if (!voice.connected) { voice.connect(state.deviceId); return; }
+    if (voice.listening && voice.mode === 'dialogue') {
+        voice.stopVoice(false); // 回待机，保持唤醒词监听
     } else {
-        state.voice.mode = 'dialogue';
-        startVoice();
+        voice.startVoice();
     }
 });
-
-// ========== SOS ==========
-$('btn-sos')?.addEventListener('click', () => {
-    // 硬规则：红色按钮直连护士站，数字人不介入
-    alert('🆘 已通知护士站，请稍候！\n（SOS 硬规则：红色按钮独立直连，数字人不介入）');
+$('btn-keyboard').addEventListener('click', () => {
+    const row = $('text-row');
+    row.hidden = !row.hidden;
+    if (!row.hidden) $('text-input').focus();
 });
+function sendText() {
+    const inp = $('text-input');
+    const text = inp.value.trim();
+    if (!text) return;
+    inp.value = '';
+    handleUserInput(text, 'turn-text-' + crypto.randomUUID());
+}
+$('text-send').addEventListener('click', sendText);
+$('text-input').addEventListener('keydown', e => { if (e.key === 'Enter') sendText(); });
+$('btn-health').addEventListener('click', openHealth);
+$('btn-media').addEventListener('click', () => player.openBrowser());
 
-$('btn-identity')?.addEventListener('click', async () => {
-    const ok = await refreshIdentity();
-    if (!ok) {
-        addBubble('我这会儿没连上后台，等会儿再试一次哈～');
+// ---------- 设置 ----------
+$('btn-settings').addEventListener('click', () => {
+    updateSettingsIdentity();
+    updateSettingsConn();
+    renderPrefs();
+    renderPending();
+    $('device-switch').value = ['pad_demo_01', 'pad_demo_02', 'pad_demo_03'].includes(state.deviceId) ? state.deviceId : 'pad_demo_01';
+    $('settings-drawer').hidden = false;
+});
+$('settings-close').addEventListener('click', () => { $('settings-drawer').hidden = true; });
+function updateSettingsIdentity() {
+    $('set-device').textContent = state.deviceId || '—';
+    $('set-identity').textContent = state.identityMode === 'verified'
+        ? `已确认 · ${state.elderName || state.elderId}` : '通用模式';
+}
+function updateSettingsConn() {
+    $('set-conn').textContent = voice.connected ? '已连接' : '未连接';
+}
+$('btn-refresh-identity').addEventListener('click', async () => {
+    await refreshIdentity();
+    voice.startVoice();
+    banner('请正常说几句话，我来认一认您', 'active');
+    $('settings-drawer').hidden = true;
+});
+$('btn-font').addEventListener('click', toggleFont);
+$('btn-font-top').addEventListener('click', toggleFont);
+function toggleFont() {
+    const large = document.documentElement.classList.toggle('font-large');
+    localStorage.setItem('yx.pad.font', large ? 'large' : 'normal');
+    $('btn-font').textContent = large ? '🔠 恢复标准字' : '🔠 切换更大字';
+}
+if (localStorage.getItem('yx.pad.font') === 'large') {
+    document.documentElement.classList.add('font-large');
+    $('btn-font').textContent = '🔠 恢复标准字';
+}
+async function renderPrefs() {
+    const host = $('prefs-list');
+    if (!state.elderId) {
+        host.innerHTML = '<p class="set-muted">确认身份后显示您的偏好</p>';
         return;
     }
-    if (state.elder?.identity_mode === 'verified') {
-        addBubble(`认出您了：${state.elder.elder_id || state.elder.actor_id}`);
-    } else {
-        addBubble('还没听出是您，您再说一句话我听听～');
+    host.innerHTML = '<p class="set-muted">读取中…</p>';
+    try {
+        const page = await getPreferences(state.elderId);
+        const items = page.items || [];
+        if (!items.length) {
+            host.innerHTML = '<p class="set-muted">还没有记录偏好，跟我说说您喜欢什么吧</p>';
+            return;
+        }
+        host.innerHTML = '';
+        const KEY_NAME = { entertainment: '娱乐偏好', diet: '饮食', routine: '作息', other: '其他' };
+        for (const p of items) {
+            const div = document.createElement('div');
+            div.className = 'pref-item';
+            div.textContent = `${KEY_NAME[p.category] || p.category}：${typeof p.value === 'object' ? JSON.stringify(p.value) : p.value}`;
+            host.append(div);
+        }
+    } catch {
+        host.innerHTML = '<p class="set-muted">偏好暂时读不到，稍后再看</p>';
     }
+}
+function renderPending() {
+    const host = $('pending-list');
+    host.innerHTML = '';
+    for (const note of PENDING_NOTES) {
+        if (FEATURES[note.key]) continue;
+        const div = document.createElement('div');
+        div.className = 'pending-item';
+        const tag = document.createElement('span');
+        tag.className = 'pending-tag';
+        tag.textContent = '暂未实现';
+        const strong = document.createElement('strong');
+        strong.textContent = note.title;
+        const p = document.createElement('p');
+        p.textContent = note.desc;
+        div.append(tag, strong, p);
+        host.append(div);
+    }
+    if (!host.children.length) host.innerHTML = '<p class="set-muted">全部功能已开放 🎉</p>';
+}
+$('btn-switch-device').addEventListener('click', () => {
+    const id = $('device-switch').value;
+    clearDeviceToken();
+    location.href = location.pathname + '?device=' + encodeURIComponent(id) + (DEBUG ? '&debug=1' : '');
 });
 
-// ========== 用药提醒 ==========
-// ✅ 已接入：后端 care/reminders 调度器推送 reminder 事件
-// 🔧开发中：定时调度由后端 APScheduler 执行，pad 等待 WebSocket 推送
-function showMedication(reminder) {
-    const plan = reminder || MOCK_REMINDERS[0];
-    const mockPlans = {
-        'plan_001': { medication_label: '苯磺酸氨氯地平片 5mg' },
-        'plan_002': { medication_label: '二甲双胍 0.5g' },
-    };
-    const drug = mockPlans[plan.plan_id]?.medication_label || plan.plan_id;
-    $('med-drug').textContent = drug;
-    $('med-time').textContent = '请现在服用';
-    state.reminder = plan;
-    showView('medication');
+// ---------- 联调面板 ----------
+function debugLog(text) {
+    if (!DEBUG) return;
+    const log = $('debug-log');
+    if (!log) return;
+    log.textContent = `[${new Date().toLocaleTimeString()}] ${text}\n` + log.textContent;
+    if (log.textContent.length > 4000) log.textContent = log.textContent.slice(0, 4000);
 }
-
-document.querySelectorAll('.pill-btn').forEach(btn => {
-    btn.addEventListener('click', async () => {
-        const result = btn.dataset.result; // confirmed/not_taken/refused
-        const rem = state.reminder;
-        if (rem) {
-            try {
-                await confirmMedication(state.elder.elder_id, rem.plan_id, rem.reminder_id, result, state.threadId);
-            } catch (err) {
-                console.warn('[confirm] mock:', err.message);
-            }
-        }
-        addBubble(result === 'confirmed' ? '好的，记下啦～' : '好的，我会提醒护工来看看。');
-        showView('chat');
+function initDebug() {
+    $('debug-panel').hidden = false;
+    $('debug-toggle').addEventListener('click', () => {
+        const body = $('debug-body');
+        body.hidden = !body.hidden;
+        $('debug-toggle').textContent = body.hidden ? '＋' : '—';
     });
-});
-
-// ========== 健康采集 ==========
-// ✅ 已接入：POST /api/v1/health-records（device 提交）
-// 🔧开发中：晚间定时外呼由后端调度器触发
-function startHealth() {
-    state.healthIdx = 0;
-    state.healthData = {};
-    renderHealthQuestion();
-    showView('health');
-}
-
-function renderHealthQuestion() {
-    const q = HEALTH_QUESTIONS[state.healthIdx];
-    $('health-progress-bar').style.width = (state.healthIdx / HEALTH_QUESTIONS.length * 100) + '%';
-    $('health-q').textContent = q.text;
-    $('health-input').value = '';
-    $('health-input').type = q.type === 'number' ? 'number' : 'text';
-    const optsEl = $('health-options');
-    optsEl.innerHTML = '';
-    if (q.options) {
-        q.options.forEach(opt => {
-            const b = document.createElement('button');
-            b.className = 'health-option';
-            b.textContent = opt;
-            b.onclick = () => {
-                optsEl.querySelectorAll('.health-option').forEach(x => x.classList.remove('selected'));
-                b.classList.add('selected');
-                $('health-input').value = opt;
-            };
-            optsEl.appendChild(b);
-        });
-    }
-}
-
-$('health-submit')?.addEventListener('click', async () => {
-    const q = HEALTH_QUESTIONS[state.healthIdx];
-    let val = $('health-input').value.trim() || null;
-    if (q.type === 'number' && val !== null) val = Number(val);
-    state.healthData[q.key] = val;
-
-    state.healthIdx++;
-    if (state.healthIdx < HEALTH_QUESTIONS.length) {
-        renderHealthQuestion();
-        return;
-    }
-
-    // 全部收集完毕 → 提交
-    try {
-        await submitHealth(state.threadId, state.healthData);
-    } catch (err) {
-        console.warn('[health submit] mock:', err.message);
-    }
-    addBubble('谢谢奶奶，今天的情况我都记下啦～');
-    showView('chat');
-});
-
-// ========== 娱乐播放 ==========
-// ✅ 已接入：GET /api/v1/media/{id}/playback 拿临时 /stream URL + PUT progress 上报
-let _mediaCatalog = [];
-
-/** 从 media/search 缓存标题/流派，失败就用 media_id 兜底 */
-async function resolveMedia(mediaId) {
-    try {
-        if (!_mediaCatalog.length) {
-            const page = await searchMedia({ limit: 100 });
-            _mediaCatalog = page.items || (Array.isArray(page) ? page : []);
+    $('dbg-call-med').addEventListener('click', async () => {
+        let plan = null;
+        if (state.elderId) {
+            try { plan = (await listPlans(state.elderId)).items?.find(p => p.status === 'active') || null; }
+            catch { /* 无计划也可演示响铃 */ }
         }
-        return _mediaCatalog.find(m => m.media_id === mediaId) || null;
-    } catch (err) {
-        console.warn('[media search] 失败:', err.message);
-        return null;
-    }
+        handleIncomingCall({
+            call_id: 'call-dbg-' + crypto.randomUUID().slice(0, 8),
+            device_id: state.deviceId,
+            purpose: 'medication',
+            reference_id: 'rem-dbg-' + Date.now(),
+            expires_at: new Date(Date.now() + 5 * 60000).toISOString(),
+        }, { plan, local: true });
+    });
+    $('dbg-call-health').addEventListener('click', () => {
+        handleIncomingCall({
+            call_id: 'call-dbg-' + crypto.randomUUID().slice(0, 8),
+            device_id: state.deviceId,
+            purpose: 'health',
+            reference_id: 'health-dbg-' + Date.now(),
+            expires_at: new Date(Date.now() + 5 * 60000).toISOString(),
+        }, { local: true });
+    });
+    $('dbg-transcript').addEventListener('click', () => {
+        const text = window.prompt('模拟长者说的话（走真实对话接口）：', '我想听越剧');
+        if (text) handleUserInput(text, 'turn-dbg-' + crypto.randomUUID().slice(0, 8));
+    });
 }
 
-/** 每 5 秒上报一次播放进度（session_id + 递增 sequence） */
-function startProgressReport(mediaId, sessionId) {
-    stopProgressReport();
-    state.playback = { mediaId, sessionId, sequence: 0, position: 0, timer: null };
-    state.playback.timer = setInterval(() => {
-        const video = $('ent-video');
-        if (!video || video.paused || video.ended) return;
-        state.playback.position = Math.round(video.currentTime * 10) / 10;
-        state.playback.sequence += 1;
-        reportMediaProgress(mediaId, {
-            playback_session_id: sessionId,
-            position_seconds: state.playback.position,
-            sequence: state.playback.sequence,
-        }).catch(err => console.warn('[progress] 上报失败:', err.message));
-    }, 5000);
-}
-function stopProgressReport() {
-    if (state.playback.timer) clearInterval(state.playback.timer);
-    state.playback.timer = null;
-}
+// ---------- 夜间配色 / 待机时钟 / 屏幕常亮 ----------
+// 夜里（20:00–06:30）自动换成深色低亮度配色，设置里可以固定为日间或夜间。
+// 连续 3 分钟没人理、也没在说话听话、没开着弹窗时，进入待机时钟页；点一下屏幕就回来。
+const IDLE_AFTER_MS = 3 * 60_000;
+const THEME_KEY = 'yx.pad.theme';
+let lastActiveAt = Date.now();
+let wakeLock = null;
 
-async function startEntertainment(mediaId) {
-    showView('entertainment');
-    $('ent-title').textContent = '正在准备…';
-    $('ent-meta').textContent = '';
-    showEntStatus('正在为您找节目…');
-    stopProgressReport();
+function isNightNow() {
+    const d = new Date();
+    const m = d.getHours() * 60 + d.getMinutes();
+    return m >= 20 * 60 || m < 6 * 60 + 30;
+}
+function applyTheme() {
+    const mode = localStorage.getItem(THEME_KEY) || 'auto';
+    document.documentElement.dataset.theme = (mode === 'night' || (mode === 'auto' && isNightNow())) ? 'night' : 'day';
+}
+function applyThemeMode(mode) {
+    localStorage.setItem(THEME_KEY, mode);
+    applyTheme();
+}
+$('theme-mode').addEventListener('change', e => applyThemeMode(e.target.value));
+$('theme-mode').value = ['auto', 'day', 'night'].includes(localStorage.getItem(THEME_KEY)) ? localStorage.getItem(THEME_KEY) : 'auto';
+applyTheme();
+setInterval(applyTheme, 60_000);
 
-    // 标题与播放 URL 并行拉取；任一失败都能降级到占位提示
-    const [meta] = await Promise.all([resolveMedia(mediaId)]);
-    let grant = null;
+function anyOverlayOpen() {
+    return [...document.querySelectorAll('.overlay')].some(o => !o.hidden);
+}
+function renderIdleClock() {
+    const d = new Date();
+    const pad = n => String(n).padStart(2, '0');
+    $('idle-clock').textContent = `${pad(d.getHours())}:${pad(d.getMinutes())}`;
+    $('idle-date').textContent = `${d.getMonth() + 1} 月 ${d.getDate()} 日 · 星期${'日一二三四五六'[d.getDay()]}`;
+}
+function enterIdle() {
+    // 正在说话时不进入；听写中的麦克风回到待机（仍听唤醒词）
+    if (voice.state.speaking) return;
+    if (voice.mode === 'dialogue') voice.stopVoice(false);
+    renderIdleClock();
+    avatar.setPaused(true); // 待机页不渲染数字人
+    showView('view-idle');
+}
+function leaveIdle() {
+    if (!$('view-idle').classList.contains('active')) return;
+    avatar.setPaused(false);
+    showView('view-main');
+}
+function idleTick() {
+    if ($('view-idle').classList.contains('active')) { renderIdleClock(); return; }
+    const busy = voice.state.speaking || (voice.state.listening && voice.state.mode === 'dialogue')
+        || anyOverlayOpen() || !$('view-main').classList.contains('active');
+    if (!busy && Date.now() - lastActiveAt >= IDLE_AFTER_MS) enterIdle();
+}
+setInterval(idleTick, 10_000);
+for (const ev of ['pointerdown', 'keydown']) {
+    document.addEventListener(ev, () => { lastActiveAt = Date.now(); }, { capture: true, passive: true });
+}
+$('view-idle').addEventListener('pointerdown', () => leaveIdle());
+$('idle-sos').addEventListener('click', () => { leaveIdle(); $('btn-sos').click(); });
+
+// 屏幕常亮（浏览器支持时）；切到后台会自动释放，回到前台再申请
+async function requestWakeLock() {
     try {
-        grant = await getPlaybackUrl(mediaId, 'json');
-    } catch (err) {
-        console.warn('[playback] 失败:', err.message);
-    }
-
-    if (grant?.playback_url) {
-        const video = $('ent-video');
-        $('ent-placeholder').hidden = true;
-        video.hidden = false;
-        video.src = grant.playback_url;
-        video.currentTime = 0;
-        hideEntStatus();
-        video.play().catch(err => {
-            console.warn('[playback] 自动播放被拦截:', err.message);
-            showEntStatus('点一下播放键就能看啦～');
-        });
-        $('ent-title').textContent = meta?.title || mediaId;
-        $('ent-meta').textContent = [meta?.genre, meta?.era].filter(Boolean).join(' · ') || '戏曲影视';
-        startProgressReport(mediaId, grant.playback_session_id);
+        wakeLock = await navigator.wakeLock?.request?.('screen');
+        wakeLock?.addEventListener('release', () => { wakeLock = null; });
+    } catch { wakeLock = null; }
+}
+document.addEventListener('visibilitychange', () => {
+    if (document.visibilityState === 'visible') {
+        lastActiveAt = Date.now();
+        leaveIdle();
+        avatar.setPaused($('view-idle').classList.contains('active'));
+        requestWakeLock();
     } else {
-        $('ent-video').hidden = true;
-        $('ent-placeholder').hidden = false;
-        $('ent-title').textContent = meta?.title || '暂时播不了';
-        $('ent-meta').textContent = '媒体服务未就绪，请稍后再试';
-        showEntStatus('🔧 节目暂时无法播放，请稍后再试');
+        // 切到后台（合上保护盖、切应用）：数字人停渲染，省电也避免挂机发热
+        avatar.setPaused(true);
+        if (wakeLock) {
+            wakeLock.release().catch(() => {});
+            wakeLock = null;
+        }
     }
-}
-
-function closeEntertainment() {
-    stopProgressReport();
-    const video = $('ent-video');
-    if (video) { video.pause(); video.removeAttribute('src'); video.load(); }
-    hideEntStatus();
-    showView('chat');
-}
-
-$('ent-close')?.addEventListener('click', closeEntertainment);
-$('ent-next')?.addEventListener('click', () => {
-    addBubble('好的，换一个～');
-    closeEntertainment();
 });
 
-// ========== 启动 ==========
-boot();
+// ---------- 收尾 ----------
+window.addEventListener('beforeunload', () => {
+    if (voice.state.sessionId) rtcClose(voice.state.sessionId).catch(() => {});
+});
 
-// 开发辅助：全局暴露
-window.__PAD__ = { showMedication, startHealth, boot, startEntertainment, connectSignaling, startVoice, stopVoice };
+boot(resolveDeviceId());
