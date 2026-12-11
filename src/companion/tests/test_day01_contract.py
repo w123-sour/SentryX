@@ -63,8 +63,9 @@ class FakeDialogue:
 def test_registered_contract() -> None:
     app = create_app()
     schema = app.openapi()
-    # 0011 新增 POST/DELETE /api/v1/voiceprints 两条，48 → 50
-    assert sum(len(operations) for operations in schema["paths"].values()) == 50
+    # 0011 新增 POST/DELETE /api/v1/voiceprints 两条，48 → 50；
+    # Day06 新增 GET/POST /api/v1/elders/{elder_id}/preferences 两条，50 → 52（合同已签收）
+    assert sum(len(operations) for operations in schema["paths"].values()) == 52
     assert "/api/v1/auth/staff" not in schema["paths"]
     assert "/api/v1/auth/family" not in schema["paths"]
     assert schema["paths"]["/rtc/ice"]["post"]["security"]
