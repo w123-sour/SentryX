@@ -187,6 +187,29 @@ async def test_staff_cross_building_is_forbidden(client: AsyncClient) -> None:
     assert result.status_code == 403
 
 
+async def test_operator_enrolls_any_elder(client: AsyncClient) -> None:
+    """运营全局：可给任意楼栋的长者注册声纹（方案 B 口径）。"""
+    token = await login(client, "operator_demo_a", "teach-operator")
+    result = await enroll(client, token, elder_id=OTHER)
+    assert result.status_code == 200, result.text
+    assert result.json()["data"]["elder_id"] == OTHER
+
+
+async def test_operator_revokes_any_elder(client: AsyncClient) -> None:
+    """运营全局：可撤销任意长者的声纹。"""
+    operator = await login(client, "operator_demo_a", "teach-operator")
+    staff = await login(client, "staff_demo_a", "teach-staff-a")
+    assert (await enroll(client, staff, elder_id=ELDER)).status_code == 200
+    result = await client.request(
+        "DELETE",
+        f"/api/v1/voiceprints/{ELDER}",
+        headers=bearer(operator),
+        json={"consent": {"method": "staff_token", "note": "运营巡检撤销"}},
+    )
+    assert result.status_code == 200
+    assert result.json()["data"]["vector_deleted"] is True
+
+
 async def test_family_is_forbidden(client: AsyncClient) -> None:
     """家属连角色白名单都过不去（roles=("device","staff") 先拦）。"""
     token = await login(client, "family_demo_a", "teach-family")

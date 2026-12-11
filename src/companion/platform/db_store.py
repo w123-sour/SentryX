@@ -10,6 +10,7 @@
 from __future__ import annotations
 
 import hashlib
+import logging
 import secrets
 from collections.abc import AsyncIterator, Callable
 from contextlib import asynccontextmanager
@@ -44,6 +45,8 @@ _MODEL: dict[str, Any] = {
     "personas": Persona,
     "access_bindings": AccessBinding,
 }
+
+LOG = logging.getLogger(__name__)
 
 
 def _token_hash(token: str) -> str:
@@ -443,6 +446,34 @@ class SqlPlatformRepository:
                 return None
             return _persona_dict(row)
 
+    async def device_of_elder(self, elder_id: str) -> str | None:
+        """长者当前可派单的平板（care 提醒调度用）。
+
+        limit(2) 只为判歧义：真库没有 elder_id 唯一约束，换平板没解绑会留两条绑定，
+        这时返回 None 让调度走到期转单，不按 binding_version 猜。
+        """
+        async with self._tx() as session:
+            rows = (
+                (
+                    await session.execute(
+                        select(DeviceBinding.device_id)
+                        .join(Device, Device.device_id == DeviceBinding.device_id)
+                        .where(
+                            DeviceBinding.elder_id == elder_id,
+                            Device.status == "active",
+                        )
+                        .limit(2)
+                    )
+                )
+                .scalars()
+                .all()
+            )
+        if len(rows) > 1:
+            # ★ 只记数量不记 elder_id：日志不出现长者标识
+            LOG.warning("elder has multiple active devices; reminder dispatch skipped")
+            return None
+        return rows[0] if rows else None
+
     async def get_active_binding_for(self, actor_id: str) -> dict[str, Any] | None:
         """actor 当前有效的授权关系（登录注入 elder_id 用）。
 
@@ -508,6 +539,47 @@ class SqlPlatformRepository:
             AccessBinding.status == "active",
             scope_id.is_not(None),
         )
+
+    def active_elder_scope(self, actor: AuthContext) -> Select[str | None]:
+        """按 actor 收窄可见长者，供 care 的 plans/changes/health 读侧在 SQL 层过滤。
+
+        为什么不能复用 active_work_order_scope：那个对 staff 返回的是**楼栋**，
+        用药计划/健康记录都按 elder_id 过滤，拿楼栋去 in_ 永远是空集。
+
+        device 必须单列一支：设备没有 access_binding 行，套下面的 doctor 分支
+        会得到空集，而 `list_plans` 的 roles 里就有 device —— 平板查看自己的
+        用药计划会变成空列表。generic 设备因 elder_id 为空自然得空集，
+        与"未确认身份不读个人数据"一致。
+        """
+        if actor.role == "device":
+            return select(DeviceBinding.elder_id).where(
+                DeviceBinding.device_id == actor.device_id,
+                DeviceBinding.elder_id.is_not(None),
+            )
+        if actor.role == "staff":
+            return (
+                select(DeviceBinding.elder_id)
+                .join(Room, Room.room_id == DeviceBinding.room_id)
+                .join(AccessBinding, AccessBinding.building_id == Room.building_id)
+                .where(
+                    AccessBinding.actor_id == actor.actor_id,
+                    AccessBinding.role == "staff",
+                    AccessBinding.status == "active",
+                    DeviceBinding.elder_id.is_not(None),
+                )
+            )
+        return select(AccessBinding.elder_id).where(
+            AccessBinding.actor_id == actor.actor_id,
+            AccessBinding.role == actor.role,
+            AccessBinding.status == "active",
+            AccessBinding.elder_id.is_not(None),
+        )
+
+    async def building_of_room(self, room_id: str) -> str | None:
+        """房间所属楼栋；设备侧建工单要补 building_id，否则看板按楼栋过滤看不到单。"""
+        async with self._tx() as session:
+            room = await session.get(Room, room_id)
+            return room.building_id if room is not None else None
 
     async def owns_active_thread(self, thread_id: str, actor: AuthContext) -> bool:
         """Check a persisted session against the authenticated device and elder."""

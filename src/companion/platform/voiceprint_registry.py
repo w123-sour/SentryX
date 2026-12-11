@@ -39,7 +39,8 @@ from companion.security.auth import IdentityType
 
 CONSENT_ACTIONS = ("enroll", "revoke", "renew")
 CONSENT_METHODS = ("voice", "staff_token")
-_ALLOWED_ROLES = (IdentityType.DEVICE.value, IdentityType.STAFF.value)
+# operator 不在 IdentityType（那是发 token 的身份类型），此处按平台账号角色字面量放行
+_ALLOWED_ROLES = (IdentityType.DEVICE.value, IdentityType.STAFF.value, "operator")
 
 
 def consent_id() -> str:

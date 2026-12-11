@@ -457,6 +457,33 @@ export function renderStaffVoiceprints(container) {
         }
     });
 
+    // 上传音频文件：与现场录音共用同一条 16k PCM 管线（blobTo16kPcm），效果等同
+    const fileInp = input({ type: 'file', accept: 'audio/*', style: 'flex:1;min-width:220px' });
+    const fileInfo = el('span', { class: 'form-hint' }, '支持 wav / mp3 / m4a 等，与现场录音等效');
+    fileInp.addEventListener('change', async () => {
+        const file = fileInp.files?.[0];
+        recErr.textContent = '';
+        if (!file) return;
+        fileInfo.textContent = '正在解析音频…';
+        try {
+            const pcm = await blobTo16kPcm(file);
+            if (pcm.length < 24000) throw new Error('音频太短（需 ≥ 1.5 秒）');
+            // 后端 sample_ms ≤ 30s：超长截取前 30 秒（与录音 30s 上限对齐）
+            const trimmed = pcm.length > 480000 ? pcm.subarray(0, 480000) : pcm;
+            recorded = {
+                pcm_b64: int16ToB64(trimmed),
+                sample_ms: Math.round(trimmed.length / 16),
+                bytes: trimmed.length * 2,
+            };
+            fileInfo.textContent = `✅ 已载入「${file.name}」· ${(recorded.sample_ms / 1000).toFixed(1)}s · 16kHz PCM · ${(recorded.bytes / 1024).toFixed(0)} KB${pcm.length > 480000 ? '（超 30s 已截取）' : ''}`;
+            recInfo.textContent = '尚未录音（建议 15–20 秒）';
+        } catch (e) {
+            recErr.textContent = `文件解析失败：${e.message}`;
+            fileInfo.textContent = '支持 wav / mp3 / m4a 等，与现场录音等效';
+            recorded = null;
+        }
+    });
+
     const submitErr = formError();
     const resultBox = el('div');
     const enrollBtn = el('button', { class: 'btn btn-success' }, '注册声纹');
@@ -466,7 +493,7 @@ export function renderStaffVoiceprints(container) {
         const elderId = elderInp.value.trim();
         submitErr.textContent = ''; resultBox.innerHTML = '';
         if (!elderId) { submitErr.textContent = '请填写长者 ID'; return; }
-        if (!recorded) { submitErr.textContent = '请先完成录音'; return; }
+        if (!recorded) { submitErr.textContent = '请先录音或上传音频文件'; return; }
         if (recorded.sample_ms < 1000) { submitErr.textContent = '录音太短（至少 1 秒）'; return; }
         enrollBtn.disabled = true;
         try {
@@ -512,6 +539,7 @@ export function renderStaffVoiceprints(container) {
             field('同意方式（必填）', methodSel)),
         field('备注', noteInp),
         el('div', { style: 'display:flex;align-items:center;gap:14px;margin:14px 0' }, recBtn, recInfo),
+        el('div', { style: 'display:flex;align-items:center;gap:14px;margin:0 0 14px' }, fileInp, fileInfo),
         recErr,
         el('div', { style: 'display:flex;gap:10px;margin-top:8px' }, enrollBtn, revokeBtn),
         submitErr, resultBox);
@@ -570,7 +598,8 @@ async function blobTo16kPcm(blob) {
 }
 
 function int16ToB64(int16) {
-    const bytes = new Uint8Array(int16.buffer);
+    // 用 byteOffset/byteLength：subarray 截断后 buffer 仍是整块，直接 .buffer 会带出多余字节
+    const bytes = new Uint8Array(int16.buffer, int16.byteOffset, int16.byteLength);
     let bin = '';
     for (let i = 0; i < bytes.length; i += 0x800) {
         bin += String.fromCharCode.apply(null, bytes.subarray(i, i + 0x800));
