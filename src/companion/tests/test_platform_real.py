@@ -156,6 +156,31 @@ async def test_room_candidates_follow_room_occupants(repo: PlatformRepository) -
     assert await repo.room_candidates("pad_demo_03") == []
 
 
+async def test_device_of_elder_resolves_bound_pad(repo: PlatformRepository) -> None:
+    """E07 提醒调度取设备：绑定到本人的 active 平板才返回，没有绑定就是 None。"""
+    assert await repo.device_of_elder("elder_demo_a") == "pad_demo_01"
+    assert await repo.device_of_elder("elder_demo_c") is None
+
+
+async def test_device_of_elder_skips_disabled_device(repo: PlatformRepository) -> None:
+    """停用的平板不能派提醒：否则电话打到已经拆下来的机器上，长者永远收不到。"""
+    await repo.update_entity("devices", "pad_demo_01", {"status": "disabled"}, 1)
+    assert await repo.device_of_elder("elder_demo_a") is None
+
+
+async def test_device_of_elder_refuses_ambiguous_binding(repo: PlatformRepository) -> None:
+    """同一长者挂两台平板属数据异常：返回 None 走到期转单，不按版本号猜一台。"""
+    await repo.bind_device("pad_demo_02", "room_b", 1, "elder_demo_a", 1)
+    assert await repo.device_of_elder("elder_demo_a") is None
+
+
+async def test_building_of_room_resolves_and_misses(repo: PlatformRepository) -> None:
+    """设备侧建工单要补楼栋：房间存在则给出楼栋，不存在给 None 不臆造。"""
+    assert await repo.building_of_room("room_a") == "building_a"
+    assert await repo.building_of_room("room_b") == "building_b"
+    assert await repo.building_of_room("room_missing") is None
+
+
 async def test_e12_cross_person_denied(client: AsyncClient) -> None:
     """设备只能读自己房间绑定的长者，路径改 ID 也无效。"""
     result = await client.post(

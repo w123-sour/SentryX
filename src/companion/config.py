@@ -28,6 +28,9 @@ class Settings(BaseSettings):
     db_echo: bool = False
     # ★ 平台仓储形态：memory=进程内（默认，教学/本地调试），db=真库（生产）
     platform_store: Literal["memory", "db"] = "memory"
+    # care 提醒调度（用药提醒的心脏）：只有 db 形态才装配，见 main.py 的 _build_care_reminder_job
+    care_reminder_job_enabled: bool = True  # 本地真库调试嫌工单吵可设 false
+    care_reminder_poll_seconds: int = Field(default=30, ge=1)  # 一轮扫描间隔
 
     # Redis
     redis_url: str = "redis://localhost:6379/0"

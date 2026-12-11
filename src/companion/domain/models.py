@@ -211,6 +211,53 @@ class HealthRecord(Base):
     mood: Mapped[str | None] = mapped_column(String(32), nullable=True)
     chief_complaint: Mapped[str | None] = mapped_column(Text, nullable=True)
 
+    # ★ 0013 补 Care 契约列；写入侧同时维护上面三个旧列（bp='{systolic}/{diastolic}'、
+    #   sleep=sleep_hours），否则读旧列的报表/看板会看不到新数据
+    thread_id: Mapped[str | None] = mapped_column(String(128), nullable=True)
+    systolic: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    diastolic: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    sleep_hours: Mapped[float | None] = mapped_column(Float, nullable=True)
+    source: Mapped[str] = mapped_column(
+        String(16), nullable=False, server_default="self_report", default="self_report"
+    )
+    grade: Mapped[str] = mapped_column(
+        String(16), nullable=False, server_default="undetermined", default="undetermined"
+    )
+    review_state: Mapped[str] = mapped_column(
+        String(16), nullable=False, server_default="none", default="none"
+    )
+    missing_fields: Mapped[list[str]] = mapped_column(
+        JSONB, nullable=False, server_default=text("'[]'::jsonb"), default=list
+    )
+    matched_rules: Mapped[list[str]] = mapped_column(
+        JSONB, nullable=False, server_default=text("'[]'::jsonb"), default=list
+    )
+
+    __table_args__ = (
+        CheckConstraint("systolic > 0", name="ck_health_records_systolic"),
+        CheckConstraint("diastolic > 0", name="ck_health_records_diastolic"),
+        CheckConstraint("sleep_hours BETWEEN 0 AND 24", name="ck_health_records_sleep_hours"),
+        CheckConstraint("source IN ('self_report')", name="ck_health_records_source"),
+        CheckConstraint(
+            "grade IN ('green','yellow','red','undetermined')", name="ck_health_records_grade"
+        ),
+        CheckConstraint(
+            "review_state IN ('none','pending_staff','pending_doctor','resolved')",
+            name="ck_health_records_review_state",
+        ),
+        # ★ 时间线倒序读；DESC 与迁移同口径，否则 alembic check 会误判为"待重建"
+        Index("ix_health_records_elder_recorded", "elder_id", text("recorded_at DESC")),
+        # ★ 一个会话至多一条待处理事项，review_health 按 thread_id 定位不会歧义
+        Index(
+            "uq_health_records_pending_thread",
+            "thread_id",
+            unique=True,
+            postgresql_where=text(
+                "thread_id IS NOT NULL AND review_state IN ('pending_staff','pending_doctor')"
+            ),
+        ),
+    )
+
 
 class ConversationThread(Base):
     """会话索引，thread_id 按 (elder_id, session_seq) 生成。"""
@@ -514,7 +561,12 @@ class DailyReport(Base):
     report_version: Mapped[int | None] = mapped_column(Integer, nullable=True)
     # services 域 ReportService.synthesize 计算的 daily_facts 列表 SHA-256 指纹。
     # facts 变了但 summary 没变时，服务端据此判定"要不要 bump report_version"。
-    facts_fingerprint: Mapped[str | None] = mapped_column(String(64), nullable=True)
+    # ★ comment 与 0012 迁移里写的列注释必须逐字一致，否则 alembic check 报 modify_comment
+    facts_fingerprint: Mapped[str | None] = mapped_column(
+        String(64),
+        nullable=True,
+        comment="SHA-256 hex digest of daily_facts list (services domain)",
+    )
     created_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), server_default=func.now(), nullable=False
     )
