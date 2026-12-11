@@ -98,7 +98,10 @@ class ServicesPort:
         if self._reports is None:
             raise ContractError(503, "DEPENDENCY_UNAVAILABLE", "该功能的服务尚未接入。")
         report = await self._reports.get_report(
-            filters.elder_id, filters.business_date, actor.binding_version
+            filters.elder_id,
+            filters.business_date,
+            actor.binding_version,
+            actor_id=actor.actor_id,
         )
         if filters.format == "json":
             return report
