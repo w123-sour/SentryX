@@ -14,7 +14,7 @@ from companion.care.sql_work_orders import (
     SqlWorkOrderReads,
     WorkOrderScope,
 )
-from companion.care.work_orders import WorkOrderClaimPort
+from companion.care.work_orders import WorkOrderClaimPort, WorkOrderClosePort
 from companion.contracts.ports import AuthContext, DomainPort
 from companion.platform.http import unavailable
 
@@ -55,6 +55,11 @@ class PostgresCareWrites:
             self._ports["claim_work_order"] = WorkOrderClaimPort(
                 work_orders,
                 authorize_building,
+            )
+            self._ports["close_work_order"] = WorkOrderClosePort(
+                work_orders,
+                authorize_building,
+                clock,
             )
 
     async def execute(
