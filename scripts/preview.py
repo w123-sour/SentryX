@@ -26,6 +26,7 @@ import argparse
 import asyncio
 import contextlib
 import mimetypes
+import re
 import ssl
 from pathlib import Path
 from urllib.parse import unquote, urlparse
@@ -65,6 +66,27 @@ def http_response(status: int, body: bytes, ctype: str) -> bytes:
     return head + body
 
 
+def bust_assets(body: bytes, base: Path) -> bytes:
+    """给 index.html 的本地 src/href 挂 mtime 版本号。
+
+    部分浏览器/内嵌壳对同 URL 资源有忽略 no-store 的缓存层，改完 js/css 仍拿旧文件；
+    版本号随文件修改时间变化，保证重载即新。只处理本地相对引用，不动外链与锚点。
+    """
+    text = body.decode("utf-8")
+
+    def repl(m: re.Match[str]) -> str:
+        attr, ref = m.group(1), m.group(2)
+        path = ref.split("?")[0]
+        if path.startswith(("http:", "https:", "data:", "//", "#")):
+            return m.group(0)
+        target = (base / path).resolve()
+        if not target.is_file():
+            return m.group(0)
+        return f'{attr}="{path}?v={int(target.stat().st_mtime)}"'
+
+    return re.sub(r'(src|href)="([^"]+)"', repl, text).encode("utf-8")
+
+
 def serve_static(path: str) -> bytes:
     clean = unquote(urlparse(path).path)
     if clean in ("/pad", "/pad/"):
@@ -84,10 +106,13 @@ def serve_static(path: str) -> bytes:
             file = WEB / "index.html"  # SPA 兜底
     if not file.is_file():
         return http_response(404, b"not found", "text/plain")
+    body = file.read_bytes()
+    if file.name == "index.html":
+        body = bust_assets(body, file.parent)
     ctype = mimetypes.guess_type(str(file))[0] or "application/octet-stream"
     if ctype.startswith("text/") or ctype in ("text/javascript", "application/json"):
         ctype += "; charset=utf-8"
-    return http_response(200, file.read_bytes(), ctype)
+    return http_response(200, body, ctype)
 
 
 async def pipe(reader: asyncio.StreamReader, writer: asyncio.StreamWriter) -> None:

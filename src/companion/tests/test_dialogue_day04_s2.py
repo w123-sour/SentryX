@@ -95,6 +95,42 @@ async def test_provider_empty_content_returns_none() -> None:
     assert await make_provider(handler).respond("聊聊", VERIFIED) is None
 
 
+async def test_thinking_disabled_is_passed_through() -> None:
+    """配置 S2_THINKING=disabled 时透传 thinking.type（豆包等思考模型）。"""
+    seen: dict[str, object] = {}
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        seen["body"] = json.loads(request.content)
+        return httpx.Response(200, json={"choices": [{"message": {"content": "好"}}]})
+
+    provider = OpenAICompatibleS2(
+        api_key="test-key",
+        base_url="https://s2.example/v1",
+        model="test-model",
+        timeout_ms=500,
+        thinking="disabled",
+        transport=httpx.MockTransport(handler),
+    )
+    await provider.respond("聊聊", VERIFIED)
+    body = seen["body"]
+    assert isinstance(body, dict)
+    assert body["thinking"] == {"type": "disabled"}
+
+
+async def test_thinking_absent_by_default() -> None:
+    """未配置时不带 thinking 字段——DeepSeek/Qwen 等不认该参数，多了会报错。"""
+    seen: dict[str, object] = {}
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        seen["body"] = json.loads(request.content)
+        return httpx.Response(200, json={"choices": [{"message": {"content": "好"}}]})
+
+    await make_provider(handler).respond("聊聊", VERIFIED)
+    body = seen["body"]
+    assert isinstance(body, dict)
+    assert "thinking" not in body
+
+
 async def test_cancelled_turn_propagates_without_a_reply() -> None:
     def handler(request: httpx.Request) -> httpx.Response:
         raise asyncio.CancelledError

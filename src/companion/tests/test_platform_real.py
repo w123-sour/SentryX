@@ -145,6 +145,47 @@ async def test_device_login_double_room_generic(client: AsyncClient) -> None:
     assert me.json()["data"]["elder_id"] is None
 
 
+async def test_device_claim_locks_room_occupant(client: AsyncClient) -> None:
+    """手动认领：双人间 generic 会话认领本房间长者后提升 verified 并附带人设。"""
+    result = await client.post(
+        "/api/v1/auth/device",
+        json={"device_id": "pad_demo_02", "registration_token": "reg-pad-02"},
+    )
+    token = result.json()["data"]["access_token"]
+    options = await client.get("/api/v1/auth/claim-options", headers=bearer(token))
+    assert options.status_code == 200
+    ids = [item["elder_id"] for item in options.json()["data"]["items"]]
+    assert ids == ["elder_demo_b", "elder_demo_c"]
+
+    claimed = await client.post(
+        "/api/v1/auth/claim", json={"elder_id": "elder_demo_b"}, headers=bearer(token)
+    )
+    assert claimed.status_code == 200
+    data = claimed.json()["data"]
+    assert data["identity_mode"] == "verified"
+    assert data["elder_id"] == "elder_demo_b"
+    assert data["persona"]["persona_id"] == "persona_demo_02"
+
+    me = await client.get("/api/v1/auth/me", headers=bearer(token))
+    assert me.json()["data"]["elder_id"] == "elder_demo_b"
+    assert me.json()["data"]["persona"]["persona_id"] == "persona_demo_02"
+
+
+async def test_device_claim_rejects_outsider(client: AsyncClient) -> None:
+    """认领只接受本房间候选：跨房间长者 403，会话保持 generic。"""
+    result = await client.post(
+        "/api/v1/auth/device",
+        json={"device_id": "pad_demo_02", "registration_token": "reg-pad-02"},
+    )
+    token = result.json()["data"]["access_token"]
+    denied = await client.post(
+        "/api/v1/auth/claim", json={"elder_id": "elder_demo_a"}, headers=bearer(token)
+    )
+    assert denied.status_code == 403
+    me = await client.get("/api/v1/auth/me", headers=bearer(token))
+    assert me.json()["data"]["identity_mode"] == "generic"
+
+
 async def test_room_candidates_follow_room_occupants(repo: PlatformRepository) -> None:
     """声纹候选：双人间两名住客都要给到，单人间只有本人，无绑定设备为空。
 

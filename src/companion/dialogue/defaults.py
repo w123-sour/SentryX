@@ -33,6 +33,7 @@ def build_s2(settings: Settings | None = None) -> S2Responder:
             base_url=actual.s2_base_url,
             model=actual.s2_model,
             timeout_ms=actual.s2_timeout_ms,
+            thinking=actual.s2_thinking,
         )
     return UnavailableS2()
 

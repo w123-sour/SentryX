@@ -2,15 +2,17 @@
 
 from collections.abc import Iterable, Mapping
 from dataclasses import dataclass
-from typing import Protocol
+from datetime import UTC, date, datetime
+from typing import Literal, Protocol, cast
 from uuid import uuid4
 
 from sqlalchemy import select, update
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from companion.contracts.models import Page
+from companion.domain.models import DailyReport as DailyReportRow
 from companion.domain.models import Preference as PreferenceRow
-from companion.services.api import Media, MediaCreate, MediaList, MediaPatch
+from companion.services.api import DailyReport, Media, MediaCreate, MediaList, MediaPatch
 
 
 class MediaRepo:
@@ -304,3 +306,72 @@ class SqlPreferenceRepo:
                 )
                 for row in rows
             ]
+
+
+def _report_public(row: DailyReportRow) -> DailyReport:
+    """行 → 公开 DTO：空态出入库三无（updated_at 也不带），对齐 Day01 冻结口径。"""
+    return DailyReport(
+        elder_id=row.elder_id,
+        business_date=row.business_date,
+        status=cast(Literal["ready", "empty"], row.status),
+        summary=row.summary,
+        updated_at=None if row.status == "empty" else row.updated_at,
+        audio_url=row.audio_url,
+        report_version=row.report_version,
+    )
+
+
+class SqlDailyReportRepo:
+    """正式仓储（Day06 绿3）：daily_reports 表（0006 schema + 0012 facts_fingerprint 列）。
+
+    ORM 单一事实源（domain.models.DailyReport，不自建表不动别人的表）；
+    接口与内存版 DailyReportStore 同契约，同 (elder_id, business_date) upsert
+    收敛一条（uq_daily_reports_elder_date）。指纹与日报同键存取，不进公开 DTO。
+    """
+
+    def __init__(self, factory: async_sessionmaker[AsyncSession]) -> None:
+        self._factory = factory
+
+    async def get(self, elder_id: str, business_date: date) -> DailyReport | None:
+        async with self._factory() as session:
+            row = await session.scalar(
+                select(DailyReportRow).where(
+                    DailyReportRow.elder_id == elder_id,
+                    DailyReportRow.business_date == business_date,
+                )
+            )
+            return _report_public(row) if row is not None else None
+
+    async def fingerprint_of(self, elder_id: str, business_date: date) -> str | None:
+        async with self._factory() as session:
+            return await session.scalar(
+                select(DailyReportRow.facts_fingerprint).where(
+                    DailyReportRow.elder_id == elder_id,
+                    DailyReportRow.business_date == business_date,
+                )
+            )
+
+    async def save(self, report: DailyReport, *, fingerprint: str) -> DailyReport:
+        async with self._factory() as session:
+            async with session.begin():
+                row = await session.scalar(
+                    select(DailyReportRow).where(
+                        DailyReportRow.elder_id == report.elder_id,
+                        DailyReportRow.business_date == report.business_date,
+                    )
+                )
+                if row is None:
+                    row = DailyReportRow(
+                        report_id=f"report_{uuid4().hex}",
+                        elder_id=report.elder_id,
+                        business_date=report.business_date,
+                        status=report.status,
+                    )
+                    session.add(row)
+                row.status = report.status
+                row.summary = report.summary
+                row.audio_url = report.audio_url
+                row.report_version = report.report_version
+                row.facts_fingerprint = fingerprint
+                row.updated_at = report.updated_at or datetime.now(UTC)
+            return report

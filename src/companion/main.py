@@ -1104,10 +1104,29 @@ def _probe_line_sync() -> str:
     return "🎤 语音：FAILED（日志里见详情）"
 
 
+def _tls_files_ready(certfile: str, keyfile: str) -> bool:
+    """证书字段成对且文件真实存在时才启用 HTTPS。
+
+    只判"配置非空"不够：新人 clone 后 .env 可能已填路径、但还没跑过
+    scripts/make_dev_cert.py（deploy/dev-tls 被 .gitignore 忽略），此时若直接
+    把不存在的路径交给 uvicorn，会在加载证书阶段抛异常退出，比明文开发更难排查。
+    因此这里只放行"两字段都有值 + 两个文件都在盘上"，其余一律退回 HTTP。
+
+    路径按**启动时的当前目录**解析：与把相对路径交给 uvicorn 的语义一致，也和项目里
+    `var/`、`deploy/` 的相对路径约定保持统一。从非仓库根启动会解析不到，结果是静默
+    退回 HTTP 而不是崩——这是有意的降级，不要改成"找不到就抛异常"。
+    """
+    if not certfile or not keyfile:
+        return False
+    return Path(certfile).is_file() and Path(keyfile).is_file()
+
+
 def run() -> None:
     # ── 启动前打印正确访问地址，抵消 uvicorn 打印 "0.0.0.0:8000" 的误导 ──
     # host 必须监听 0.0.0.0（平板要通过局域网 IP 访问），但客户端浏览器不能连 0.0.0.0。
-    _proto = "https" if (_settings.tls_certfile and _settings.tls_keyfile) else "http"
+    # 横幅协议与实际启动方式必须同源判定，否则会出现"提示 https、实际 http"的误导
+    _tls_ready = _tls_files_ready(_settings.tls_certfile, _settings.tls_keyfile)
+    _proto = "https" if _tls_ready else "http"
     _ips = ["127.0.0.1", *_local_ipv4()]
 
     # ★ 语音同步探测（方案 A 增强）：在 print banner 里同步跑 probe，
@@ -1125,8 +1144,9 @@ def run() -> None:
     print("  ⚠ 不要复制上面 uvicorn 那行 0.0.0.0:8000 到浏览器！")
     print(f"{'=' * 56}\n")
 
-    # HTTPS 需 certfile/keyfile 成对提供；缺任一则退回 HTTP，避免半配置静默起不来
-    if _settings.tls_certfile and _settings.tls_keyfile:
+    # HTTPS 需 certfile/keyfile 成对提供且文件存在；缺任一或文件缺失则退回 HTTP，
+    # 避免半配置静默起不来，也避免证书被删后启动直接崩
+    if _tls_ready:
         uvicorn.run(
             "companion.main:app",
             host="0.0.0.0",

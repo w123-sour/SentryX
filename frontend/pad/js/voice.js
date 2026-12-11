@@ -16,7 +16,8 @@
 import { openSignaling, rtcOffer, rtcIce, rtcClose } from './api.js';
 
 const FINAL_MERGE_MS = 700;      // 慢说被 VAD 切开时的合并窗口
-const TTS_SERVER_TIMEOUT_MS = 1800;
+// 云端 TTS（edge-tts）整段合成实测约 2.5s+，1.8s 会永远超时回退本地合成（本地无口型）
+const TTS_SERVER_TIMEOUT_MS = 7000;
 const RECONNECT_MAX_MS = 300000; // 重连间隔上限：5 分钟一次，一直重试，不放弃
 const RECONNECT_NOTICE_AFTER = 4; // 连续失败这么多次后改用「后台重试中」的提示
 
@@ -124,9 +125,14 @@ export function createVoice({ avatar, callbacks, idleTimeoutSec = 10 }) {
 
     // ---------- 转写 ----------
     function handleTranscript(p) {
-        if (st.mode === 'idle') return; // 待机时后端不进 ASR，前端再防御一层
         const kind = p.kind;
         const text = String(p.text || '').trim();
+        if (st.mode === 'idle') {
+            // 待机时后端只应发 wake 帧；防御一层：final 里出现唤醒词也当唤醒，
+            // 避免后端 awake 状态漂移时「小伴小伴」被当普通发言丢掉
+            if (kind === 'final' && text.includes('小伴小伴')) handleWake({ keyword: '小伴小伴' });
+            return;
+        }
         const turnId = p.turn_id || null;
         if (kind === 'partial') {
             if (st.pendingFinal && turnId && turnId !== st.turnId) flushFinal();
@@ -163,6 +169,7 @@ export function createVoice({ avatar, callbacks, idleTimeoutSec = 10 }) {
     // ---------- 唤醒 ----------
     function handleWake(msg) {
         clearIdleTimer();
+        avatar?.unlock?.(); // 纯语音交互没有指针手势，唤醒时争取解锁口型音频上下文
         if (st.speaking) cancelSpeech('interrupted');
         st.mode = 'dialogue';
         cb.onWake?.(msg?.keyword || '小伴小伴');
@@ -345,8 +352,10 @@ export function createVoice({ avatar, callbacks, idleTimeoutSec = 10 }) {
         st.speaking = true;
         utterance.onend = () => { if (st.playback === pb) finishPlayback(pb, true); };
         utterance.onerror = () => { if (st.playback === pb) cancelSpeech('stopped'); };
-        try { window.speechSynthesis.speak(utterance); }
-        catch { cancelSpeech('stopped'); }
+        try {
+            window.speechSynthesis.speak(utterance);
+            avatar?.startPseudo?.(); // 本地合成进不了分析器，用节奏口型兜底
+        } catch { cancelSpeech('stopped'); }
     }
 
     function finishPlayback(pb, completed) {

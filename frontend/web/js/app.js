@@ -92,7 +92,12 @@ async function ensureAuth() {
         state.identityMode = me.identity_mode;
         state.displayName = localStorage.getItem('yx.name') || me.actor_id;
         return true;
-    } catch {
+    } catch (err) {
+        // 网络失败（status 0）不是凭证过期：保留会话，提示可重试，别把长者/护工踢去登录页
+        if (err?.status === 0) {
+            toast('连接不上服务器，请确认后端已启动后重试', 'error');
+            return false;
+        }
         // 校验失败说明凭证已失效：记住想去的页面，登录后回来
         if (location.hash && !location.hash.startsWith('#/login')) {
             sessionStorage.setItem('yx.returnTo', location.hash);

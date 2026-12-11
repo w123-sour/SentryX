@@ -61,6 +61,7 @@ class OpenAICompatibleS2:
         base_url: str,
         model: str,
         timeout_ms: int = 1500,
+        thinking: str = "",
         transport: httpx.AsyncBaseTransport | None = None,
     ) -> None:
         if not api_key or not base_url.strip() or not model.strip():
@@ -71,10 +72,11 @@ class OpenAICompatibleS2:
         self._url = f"{base_url.rstrip('/')}/chat/completions"
         self._model = model
         self._timeout_seconds = timeout_ms / 1000
+        self._thinking = thinking
         self._transport = transport
 
     def _payload(self, text: str, *, stream: bool) -> dict[str, object]:
-        return {
+        payload: dict[str, object] = {
             "model": self._model,
             "messages": [
                 {"role": "system", "content": SYSTEM_PROMPT},
@@ -84,6 +86,10 @@ class OpenAICompatibleS2:
             "max_tokens": 512,
             "stream": stream,
         }
+        # 思考模式仅在显式配置时透传（豆包等；空值不带字段，避免其他供应商报未知参数）
+        if self._thinking:
+            payload["thinking"] = {"type": self._thinking}
+        return payload
 
     async def respond(self, text: str, auth_context: AuthContext) -> str | None:
         try:

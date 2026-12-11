@@ -67,8 +67,9 @@ def test_registered_contract() -> None:
     app = create_app()
     schema = app.openapi()
     # 0011 +2 voiceprints (48→50)，Day06 +2 preferences (50→52)，
-    # 2026-12 语音探测 +1 /health/voice → 53，SSE 流式对话 +1 → 54
-    assert sum(len(operations) for operations in schema["paths"].values()) == 54
+    # 2026-12 语音探测 +1 /health/voice → 53，SSE 流式对话 +1 → 54；
+    # 手动认领 +2 claim-options/claim → 56
+    assert sum(len(operations) for operations in schema["paths"].values()) == 56
     assert "/api/v1/auth/staff" not in schema["paths"]
     assert "/api/v1/auth/family" not in schema["paths"]
     assert schema["paths"]["/rtc/ice"]["post"]["security"]
