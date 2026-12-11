@@ -10099,6 +10099,26 @@
         ]
       }
     },
+    "/health/voice": {
+      "get": {
+        "operationId": "health_voice_health_voice_get",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "additionalProperties": true,
+                  "title": "Response Health Voice Health Voice Get",
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Successful Response"
+          }
+        },
+        "summary": "Health Voice"
+      }
+    },
     "/healthz": {
       "get": {
         "operationId": "healthz_healthz_get",
