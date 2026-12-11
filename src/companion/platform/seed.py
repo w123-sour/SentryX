@@ -244,6 +244,10 @@ async def seed_sql(factory: async_sessionmaker[AsyncSession]) -> None:
     async with factory() as session, session.begin():
         for room in ROOMS:
             await session.merge(Room(**room))
+        # ★ personas 必须先于 elders：merge 每次都会为了取现有行触发 autoflush，
+        #   elders.persona_id 有外键，先插长者会在空库上直接 FK 失败（旧库有残留行才侥幸通过）
+        for persona in PERSONAS:
+            await session.merge(Persona(**persona, name=None))
         for elder in ELDERS:
             await session.merge(Elder(**elder, name=None))
         for device in DEVICES:
@@ -260,8 +264,6 @@ async def seed_sql(factory: async_sessionmaker[AsyncSession]) -> None:
             )
             if binding is not None:
                 await session.merge(DeviceBinding(**binding))
-        for persona in PERSONAS:
-            await session.merge(Persona(**persona, name=None))
         for account in ACCOUNTS.values():
             await session.merge(
                 PlatformAccount(

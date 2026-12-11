@@ -12,12 +12,12 @@
 | 威胁 | 入口 | 现有防线 |
 | --- | --- | --- |
 | 跨长者越权读记忆/健康 | 伪造 `thread_id`、伪造路径 `elder_id`、篡改工具参数 | 会话 thread_id 绑定、工具从 `runtime_context.elder_id` 取身份、authorizer elder 级判定 |
-| 设备凭证冒用 | 盗用 `device_session` cookie 或 JS 注入 | 设备登录只认 `device_id` + `registration_token`，签发 `Secure`/`HttpOnly`/`SameSite=Strict`、限定 `/ws` 的 cookie（`platform/api.py`）；Day05 起支持 HTTPS 启动（`TLS_CERTFILE`/`TLS_KEYFILE` 成对配置，配齐才以 TLS 启动，未配则明文，见 `main.py:806-816`），实测 `wss://` 带 secure cookie 握手 101、恶意 Origin 403 |
+| 设备凭证冒用 | 盗用 `device_session` cookie 或 JS 注入 | 设备登录只认 `device_id` + `registration_token`，签发 `Secure`/`HttpOnly`/`SameSite=Strict`、限定 `/ws` 的 cookie（`platform/api.py`）；Day05 起支持 HTTPS 启动（`TLS_CERTFILE`/`TLS_KEYFILE` 成对配置、且两个证书文件真实存在才以 TLS 启动，未配或文件缺失均退回明文，见 `main.py:1100` 的 `_tls_files_ready`），实测 `wss://` 带 secure cookie 握手 101、恶意 Origin 403 |
 | 跨设备占用 RTC 会话 | 拿 A 的设备凭证去连/关 B 的 `device_id` 或会话 | WS 路径 `/ws/signaling/{device_id}` 双重校验（路径 device_id 必须等于 `actor.device_id`，再经 `authorize(...,"signaling",...)`）；HTTP `/rtc/*` 无 device_id 参数、以 `actor.device_id` 为资源锚点，`SpeechRuntime._owners` 做会话归属校验。Day05 T2 实测 9/9 拒绝（跨设备 close 403/ice 404、WS 跨设备 cookie 1008、过期/无凭证均拒），证据见 `docs/development/day05-t2-auth-semantics.md` |
 | 短寿命令牌越权 | 截获媒体/日报音频 URL | JWT 带 `iss`/`aud`/`exp`，端点每次重查绑定，解绑即失效；媒体 token aud=`stream`，日报 token aud=`report-audio`，两者验签不混用 |
 | 未定稿语音误触发写操作 | ASR partial、声纹低置信、多人重叠语音 | 硬规则：`partial` 结果不得触发记忆/健康/用药/工单/推送任何写操作，只接受已定稿文本 + 已确定 `elder_id` |
 | 语音侧越权授权 | 语音服务返回可授权凭证或日志泄露个人信息 | 硬规则：`elder_id` 只由 companion 四层锚点确定，语音服务只返回候选与分数，日志不得出现 `elder_id`/姓名/房间号 |
-| 撤销/换绑后旧会话存活 | 绑定撤销但语音 channel 未关 | `on_binding_revoked` 钩子已接 `close_device`（`main.py:595/736`），走 `DELETE /rtc/session/{id}`；Day05 补失败重试队列（指数退避、上限 3 次、落 ERROR 日志），同步摘表先失效再后台关连接 |
+| 撤销/换绑后旧会话存活 | 绑定撤销但语音 channel 未关 | `on_binding_revoked` 钩子已接 `close_device`（`main.py:644`/`:1045` 注入、`:925` 定义）；撤销时 companion 向 8765 发 WS `hangup` 帧（`voice/runtime.py:488` → `:415` 同步摘表 → `:447` 后台重试），8765 收到后关 PeerConnection（`scripts/voice_signaling_service.py:524`）。**不存在** HTTP `DELETE /rtc/session/{id}` 这个端点，核对时别去找。Day05 补失败重试队列（指数退避、上限 3 次、落 ERROR 日志），同步摘表先失效再后台关连接 |
 
 **明确不做的**（业务边界，非安全承诺）：不做医疗诊断、不替代 SOS 紧急呼叫、不接支付/门禁、不做完整 diarization、不存完整病历和原始录音。
 
@@ -47,23 +47,34 @@
 - **8766 部署口径确认（不进 docker-compose）**：`config.py:62` 注释、`dev.ps1:294` 段②.5、`docker-compose.yml` 实际内容三方一致——8766 为宿主 Python 进程，由 `dev.ps1` 统一拉起，不纳入 Compose；模型 28MB 不进镜像。若将来容器化，8765 与 8766 必须一起做，不能只容器化其一。
 - 以上各项均基于 dev `331687b`；改动本文属高风险对象，本地留档、未提交。
 
+## 四之二、Day06 新增已闭合项（提醒调度与来电回执）
+
+- **用药提醒调度与来电回执生产闭环（成员 1）**：补齐三处断点——
+  ①`main.py` 装配 `_build_care_reminder_job`（仅 `PLATFORM_STORE=db` 且 `CARE_REMINDER_JOB_ENABLED`，可关；判断放模块级，避免打回注入 job 的真库用例）；
+  ②新增 `care/signaling_publisher.py`，把 `call.requested.v1` 推到在线平板，推不出去抛 `DeviceOffline`，让 `care_call_outbox` 的 pending 行走下一轮重发（静默成功会让 `mark_published` 落不下去）；
+  ③`SpeechRuntime` 注入 `on_call_response`，`call.response.v1`（accepted/declined）经 `_delivery_from_response` 转 `call.delivery.v1` 交 `consume_call_delivery` 落 `reminder_call_attempts`；钩子自带 try/except + `LOG.exception`（runtime 侧 `suppress(Exception)` 会吞掉异常）。
+  平台侧新增 `device_of_elder`：只认 `status=active` 设备；多台绑定属数据异常（`device_bindings` 无 `elder_id` 唯一约束），返回 None 走到期转单，不按版本号猜。
+  证据：`test_platform_real.py`（memory/sql 双夹具）、`test_care_signaling_publisher.py`、`test_care_reminder_job_wiring.py`、`test_care_u5_receipt_closed_loop.py`、`docs/development/member-01-day06-reminder-wiring.md`；真库启动验证 db 形态起 `care-reminders`、退出即停。
+  **保持未闭合**：真机平板响铃/接听全链路未实测（需成员 4 设备窗口）；`call.response` 的 `trace_id` 由平板本地生成，与调度侧 trace 不关联。
+
 ## 五、未闭合项（如实登记，不藏）
 
 以下均为**当前真实缺口**，不是计划完成项。写进本文是为了答辩时能说清"知道边界在哪"。
 
-1. **`close_device` 跨进程/重启不保证**（对应 E13 语音半边；进程内失败重试已补）
-   - 已闭合（进程内）：Day05 起 `voice/runtime.py:405` 的 `close_device` 先同步 `_detach_channel` 摘表（立即失效、不抛），网络关闭交给后台任务按指数退避重试（0.2s×2、上限 3 次、耗尽落 ERROR 日志，不静默吞、不冒泡到 `bind_device`）；`platform/port.py` 撤销回调另加 try/except 兜底。落点见 `test_day05_https_e13.py`。
-   - 仍缺：只关本进程 `_channels` 里的 channel；跨进程/重启后旧会话失效仍无保证，需与成员 4 联调（T3②，本次未做）。
+1. **`close_device` 跨进程不保证（单进程部署已闭合，多进程需额外机制）**（对应 E13 语音半边）
+   - 已闭合（进程内）：Day05 起 `voice/runtime.py:488` 的 `close_device` 先同步 `_detach_channel`（`:415`）摘表（立即失效、不抛），网络关闭交给后台任务 `_close_channel_with_retry`（`:447`）按指数退避重试（0.2s×2、上限 3 次、耗尽落 ERROR 日志，不静默吞、不冒泡到 `bind_device`）；`platform/port.py` 撤销回调另加 try/except 兜底。落点见 `test_day05_https_e13.py`。
+   - 已闭合（单进程单实例，2026-12-11 复核）：① `authenticate()` 每请求比对 `binding_version`（`authorizer.py:211-218`），撤销后旧设备即使仍握着 cookie，任何 HTTP 请求都 401 并删会话，**业务写不会因旧会话存活而越权**；② `SpeechRuntime` 是进程内单例（`main.py:971`），撤销请求与长连接读的是同一份 `_channels`，不存在"找不到握有连接的进程"；③ 进程重启时到 8765 的上游 WS 必然断开，8765 侧 `finally: session.close()` 自行释放会话（`scripts/voice_signaling_service.py:524-534`）。当前启动方式是 `uvicorn.run(...)` 单进程、未传 `workers`（`main.py:1139`/`:1148`），故语音半边不构成越权残留，最坏只留一条待重试的上游连接（耗尽后落 ERROR 日志）。
+   - 仍缺（多进程/多实例部署）：加 `--workers N` 或多副本后，撤销请求落在进程 A、长连接挂在进程 B，A 在自己 `_channels` 里查不到该设备即直接返回，B 无从得知。届时应补进程外机制，二选一：在 WS 上行循环里复核 `current_binding_version`、不一致即断（1008）；或撤销时写 Redis/DB 待关队列，由各实例消费。二者当前均未实现，也未做跨进程联调。
 
 2. ~~**`0004` 的 `downgrade()` 无 NULL 计数守卫**~~ **【已闭合 2026-12-11】**
    - 现状（已修复）：`migrations/versions/0004_platform_legacy_relax.py` 的 `downgrade()` 在执行四个 `alter_column(... nullable=False)` 之前，先调 `assert_no_nulls(op.get_bind())` 逐列 `SELECT count(*) ... IS NULL`，发现 NULL 即带表名和数量抛 `RuntimeError`，拒绝回退且不改库。离线 `--sql` 模式无活动连接，守卫跳过、由 `scripts/check_downgrade_guards.py` 只读取证。
    - 证据：`src/companion/tests/test_downgrade_guard_0004.py`（假 conn 覆盖四列有 NULL 拒绝、无 NULL 放行、多列报首个）；`alembic check` 无漂移。
 
-3. **真机平板 HTTPS 未实测**（本地 HTTPS 已闭合，设备侧待验）
-   - 已闭合（本地）：Day05 起 companion 支持 HTTPS 启动，`config.py` 的 `signaling_origins` 含 https 回环源，`dev.sh`/`dev.ps1` 改走 `companion` 入口使 TLS 配置生效。实测：`https://127.0.0.1:8000/docs` 200、`wss://` 带 secure cookie 握手 101、白名单外恶意 Origin 403。`secure=True` 的语义保持不变，不再靠去掉 secure 绕过。
-   - 仍缺：目标平板（Android/iPad）在局域网 HTTPS 下访问未实测；平板安装根 CA、麦克风权限与真机 wss 握手待 G2 检查点取证。成员 4 文档 `member-04-voice.md:634` 记该缺口为 L2。
-   - 状态同步（2026-12-10，成员 1 审核后）：代码默认值仍是空串（`config.py:75-76`，未配证书即退回 HTTP 的兼容行为不变），但本地 `.env:78-79` 已填证书路径，**本地实际以 HTTPS 启动**。`scripts/make_dev_cert.py` 已由 #83（`22f664e`）升级为**本地 CA 签发**：生成 `ca.pem`（根 CA，平板装一次）、`cert.pem`（服务器证书，`issuer=CA ≠ subject`，真实证书链）、`key.pem`；自动枚举本机 IPv4 进 SAN，`--ip <地址>` 可多次追加（替代早期 `DEV_CERT_EXTRA_HOSTS`）。
-   - 仍缺（保持未闭合）：**目标平板安装 `ca.pem` + 真机 wss 握手/麦克风权限未实测**。Android `adb reverse` 走 `127.0.0.1` 已在默认 SAN，仍需设备装 CA；iPad 走局域网 IP 需 `make_dev_cert.py --ip <平板IP>` 重签、并把该地址加进 `SIGNALING_ORIGINS`，否则证书主机名不匹配且 WS 403。装 CA 一次后该 CA 签发的所有证书均被信任，无需逐张安装。这两步只能在真机上做，代码侧无法代替。
+3. **跨设备 HTTPS 未实测（本机 HTTPS 已闭合且自动回填）**
+   - 已闭合（本机，2026-12-11 补齐）：companion 支持 HTTPS 启动，且**证书文件真实存在才启用**——`_tls_files_ready`（`main.py:1100`）要求 `TLS_CERTFILE`/`TLS_KEYFILE` 成对且有值、两个文件都在盘上，否则退回 HTTP；横幅打印的协议与启动方式同源判定（`main.py:1117`），不再出现"提示 https、实际起 http"。`scripts/dev.ps1` 段0.7（`:194`）缺证书时自动签发，段0.7b（`:210`）把 `.env` 里**空着的** TLS 两行回填为 `deploy/dev-tls/` 下路径（已有自定义值不动、证书不齐全时一行不写）——新成员 clone 后一次 `dev.ps1` 启动即为 HTTPS，无需手工填配置。本地实测：`https://127.0.0.1:8000/docs` 200、`wss://` 带 secure cookie 握手 101、白名单外恶意 Origin 403；`secure=True` 语义保持不变，不靠去掉 secure 绕过。
+   - 证书链：`scripts/make_dev_cert.py`（#83，`22f664e` 起）为**本地 CA 签发**——生成 `ca.pem`（根 CA）、`cert.pem`（服务器证书，`issuer=CA ≠ subject`，真实证书链）、`key.pem`；自动枚举本机 IPv4 进 SAN，`--ip <地址>` 可多次追加（替代早期 `DEV_CERT_EXTRA_HOSTS`）。
+   - 范围说明（2026-12-11 更新）：当前演示形态是**各成员本机 kiosk web**（`https://127.0.0.1:8000/pad/`），不涉及真机平板或局域网跨设备访问，原"平板装 `ca.pem`"的步骤在本形态下不适用。代码默认值仍为空串（`config.py:78-79`），未配证书即退回 HTTP 的兼容行为不变；`SIGNALING_ORIGINS` 默认只含回环源（`config.py:64`），任何人要从其他设备用局域网 IP 访问，必须先把该地址加入白名单，否则 WS 握手 403（`voice/api.py:127` 精确匹配）。
+   - 仍缺（未验证，不作承诺）：跨设备场景（真机平板 / 局域网 IP / 投屏机）访问未实测；`ca.pem` 在 Android/iPad 上的安装、麦克风权限授予、Secure cookie 持久化均无设备侧证据。需要恢复该场景时按此顺序执行：装 `ca.pem` → `make_dev_cert.py --ip <设备可达 IP>` 重签（重签会换 CA，所有设备需重装一次）→ 把该地址加入 `SIGNALING_ORIGINS` → 取证 `wss://` 握手 101 与麦克风授权。这几步只能在设备上做，代码侧无法代替。
 
 4. ~~**原始音频 72 小时自动删除未落地**~~ **【已闭合 2026-12-11】**
    - 落点：`scripts/cleanup_audio.py` 扫描原始音频目录（默认 `var/audio/raw`、可配），按文件 mtime 删除超过 72h 的音频（`.wav/.mp3/.m4a/.ogg/.flac/.pcm/.aac`），只保留结构化摘要与脱敏文本；删除前先向 `var/evidence/audio_cleanup.jsonl` 写审计（相对路径/年龄/字节/动作，不含 elder_id 或音频内容），支持 `--dry-run` / `--once` / 常驻 `--interval-hours`。声纹向量属长期落盘、不在此脚本范围。

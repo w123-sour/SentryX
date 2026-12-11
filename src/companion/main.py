@@ -7,19 +7,26 @@ import logging
 import socket
 from collections.abc import AsyncIterator, Callable, Mapping
 from contextlib import AsyncExitStack, asynccontextmanager
-from datetime import UTC, date, datetime
+from datetime import UTC, date, datetime, timedelta
 from pathlib import Path
+from typing import Any
 
 import uvicorn
 from fastapi import FastAPI, HTTPException, Request, Response
 from fastapi.responses import HTMLResponse
 from fastapi.staticfiles import StaticFiles
+from pydantic import ValidationError
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from companion.care.api import router as care_router
+from companion.care.call_delivery import consume_call_delivery
 from companion.care.reminder_job import ReminderJob
+from companion.care.reminders import CALL_INTERVAL
+from companion.care.signaling_publisher import OfflineCallPublisher, SignalingCallPublisher
 from companion.care.sql_port import PostgresCareWrites
+from companion.care.sql_reminders import PostgresReminderRepository
 from companion.config import get_settings
+from companion.contracts.events import CallDelivery, CallDeliveryPayload, CallResponse
 from companion.contracts.ports import AuthContext, Authorizer, DomainPort
 from companion.dialogue.api import router as dialogue_router
 from companion.dialogue.defaults import build_dialogue_port
@@ -631,6 +638,8 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
             authorize_elder=authorize_elder,
             authorize_building=authorize_building,
             work_order_scope=repo.active_work_order_scope,
+            elder_scope=repo.active_elder_scope,
+            building_of_room=repo.building_of_room,
         )
         app.state.domain_ports["platform"] = PlatformPort(
             repo,
@@ -924,6 +933,45 @@ async def _on_binding_revoked(device_id: str) -> None:
         await _speech.close_device(device_id)
 
 
+def _delivery_from_response(response: CallResponse) -> CallDelivery:
+    """call.response（平板接听/拒接）→ call.delivery（care 域落库口径）。
+
+    三个标识沿用回执原值：care 侧靠 call_id 找尝试行，event_id 用来判重放，
+    occurred_at 用来拒收晚到的旧状态。
+    """
+    return CallDelivery(
+        event_id=response.event_id,
+        occurred_at=response.occurred_at,
+        trace_id=response.trace_id,
+        payload=CallDeliveryPayload(
+            call_id=response.payload.call_id,
+            status=response.payload.status,
+        ),
+    )
+
+
+async def _on_call_response(payload: dict[str, Any]) -> None:
+    """U5 回执消费：平板接听/拒接后，把 call.response 转成 delivery 语义落 care 域。
+
+    runtime 侧已做过一次校验（voice/runtime.py 的 call.response.v1 分支），
+    这里再 validate 一次是为了拿到类型化对象，不靠 dict 索引硬取字段。
+    """
+    try:
+        response = CallResponse.model_validate(payload)
+    except ValidationError:
+        LOG.debug("ignore malformed call.response payload")
+        return
+    repo = PostgresReminderRepository(app.state.session_factory)
+    try:
+        outcome = await consume_call_delivery(_delivery_from_response(response), repository=repo)
+    except Exception:
+        # runtime 侧对钩子是 suppress(Exception)：这里不记就彻底查不到回执为什么没落库
+        LOG.exception("call receipt persist failed event_id=%s", response.event_id)
+        return
+    # 只记结论不记长者/设备信息；unknown_call 属设备重放，正常不抛
+    LOG.info("call receipt outcome=%s", outcome)
+
+
 # 语音能力开关：空 SPEECH_INTERNAL_TOKEN = 显式关闭（_speech=None，voice 端口不挂载，
 # signaling_port=None → /rtc/* 503、/ws/signaling 1013）。
 # 构造零副作用：不建连、不起任务、不读模型；连接只在首次 offer()/serve() 的 _ensure_channel 建立。
@@ -933,10 +981,36 @@ _speech = (
         on_transcript=_evidence.write,
         on_playback=_evidence.write,
         on_speaker=_on_speaker_frame,
+        # 回执钩子只在真库形态挂：内存形态没有 care 表可落，挂了也只会 unknown_call
+        on_call_response=_on_call_response if _settings.platform_store == "db" else None,
     )
     if _settings.speech_internal_token
     else None
 )
+
+
+def _build_care_reminder_job(sessions: async_sessionmaker[AsyncSession]) -> ReminderJob:
+    """生产形态的提醒调度：仓储与 outbox 共用真库实现，设备/楼栋从平台表反查。
+
+    语音未配（_speech is None）时用必抛的离线桩：提醒发不出去这件事必须留痕，
+    走到 escalation_deadline 照常转护工工单，不能静默消失。
+    """
+    repo = PostgresReminderRepository(sessions)
+    platform = SqlPlatformRepository(sessions)
+    return ReminderJob(
+        repository=repo,
+        outbox=repo,
+        publisher=(
+            SignalingCallPublisher(_speech.push_event)
+            if _speech is not None
+            else OfflineCallPublisher()
+        ),
+        resolve_device=platform.device_of_elder,
+        resolve_building=platform.building_of_elder,
+        clock=_now_utc,
+        poll_interval=timedelta(seconds=_settings.care_reminder_poll_seconds),
+        call_validity=CALL_INTERVAL,
+    )
 
 
 def _local_ipv4() -> list[str]:
@@ -993,6 +1067,12 @@ app = create_app(
     domain_ports=_domain_ports,
     signaling_port=_speech,
     signaling_origins=_signaling_origins,
+    # 提醒调度只在真库形态装配：内存形态没有 care 表；开关给本地真库调试留静音档
+    care_reminder_job=(
+        _build_care_reminder_job
+        if _settings.platform_store == "db" and _settings.care_reminder_job_enabled
+        else None
+    ),
     web_dist=web_build if web_build.is_dir() else None,
     pad_dist=pad_build if pad_build.is_dir() else None,
     stream_jwt_secret=_settings.stream_jwt_secret,
@@ -1019,10 +1099,29 @@ def _probe_line_sync() -> str:
     return "🎤 语音：FAILED（日志里见详情）"
 
 
+def _tls_files_ready(certfile: str, keyfile: str) -> bool:
+    """证书字段成对且文件真实存在时才启用 HTTPS。
+
+    只判"配置非空"不够：新人 clone 后 .env 可能已填路径、但还没跑过
+    scripts/make_dev_cert.py（deploy/dev-tls 被 .gitignore 忽略），此时若直接
+    把不存在的路径交给 uvicorn，会在加载证书阶段抛异常退出，比明文开发更难排查。
+    因此这里只放行"两字段都有值 + 两个文件都在盘上"，其余一律退回 HTTP。
+
+    路径按**启动时的当前目录**解析：与把相对路径交给 uvicorn 的语义一致，也和项目里
+    `var/`、`deploy/` 的相对路径约定保持统一。从非仓库根启动会解析不到，结果是静默
+    退回 HTTP 而不是崩——这是有意的降级，不要改成"找不到就抛异常"。
+    """
+    if not certfile or not keyfile:
+        return False
+    return Path(certfile).is_file() and Path(keyfile).is_file()
+
+
 def run() -> None:
     # ── 启动前打印正确访问地址，抵消 uvicorn 打印 "0.0.0.0:8000" 的误导 ──
     # host 必须监听 0.0.0.0（平板要通过局域网 IP 访问），但客户端浏览器不能连 0.0.0.0。
-    _proto = "https" if (_settings.tls_certfile and _settings.tls_keyfile) else "http"
+    # 横幅协议与实际启动方式必须同源判定，否则会出现"提示 https、实际 http"的误导
+    _tls_ready = _tls_files_ready(_settings.tls_certfile, _settings.tls_keyfile)
+    _proto = "https" if _tls_ready else "http"
     _ips = ["127.0.0.1", *_local_ipv4()]
 
     # ★ 语音同步探测（方案 A 增强）：在 print banner 里同步跑 probe，
@@ -1040,8 +1139,9 @@ def run() -> None:
     print("  ⚠ 不要复制上面 uvicorn 那行 0.0.0.0:8000 到浏览器！")
     print(f"{'=' * 56}\n")
 
-    # HTTPS 需 certfile/keyfile 成对提供；缺任一则退回 HTTP，避免半配置静默起不来
-    if _settings.tls_certfile and _settings.tls_keyfile:
+    # HTTPS 需 certfile/keyfile 成对提供且文件存在；缺任一或文件缺失则退回 HTTP，
+    # 避免半配置静默起不来，也避免证书被删后启动直接崩
+    if _tls_ready:
         uvicorn.run(
             "companion.main:app",
             host="0.0.0.0",

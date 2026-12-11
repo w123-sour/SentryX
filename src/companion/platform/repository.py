@@ -124,6 +124,18 @@ class PlatformRepository(Protocol):
         """长者绑定的生效人设 DTO；未绑定、人设不存在或停用时返回 None。"""
         ...
 
+    async def device_of_elder(self, elder_id: str) -> str | None:
+        """长者当前可派单的平板（care 提醒调度用）。
+
+        只认 status=active 的设备；多台绑定属数据异常，返回 None 交给调度转人工，
+        不按版本号猜一台——猜错会把提醒推到已收起来的旧平板上。
+        """
+        ...
+
+    async def building_of_room(self, room_id: str) -> str | None:
+        """房间所属楼栋；设备侧建工单要补 building_id，否则看板按楼栋过滤看不到单。"""
+        ...
+
     async def has_access(self, actor_id: str, elder_id: str) -> bool:
         """医生/家属的当前长者绑定；撤销后立即 False。"""
         ...

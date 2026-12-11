@@ -60,7 +60,8 @@ function Append-Utf8NoBom([string]$path, [string]$text) {
 # 读 .env 里的单值（声纹段用它取 token / 伪名密钥；缺键返回空串）
 function Get-EnvValue([string]$key) {
     # 只用行内空白：\s 会吞掉换行，把空值键下一行的注释当成值（如 VOICEPRINT_MODEL_PATH=）
-    $match = [regex]::Match($envText, "(?m)^[ \t]*$key[ \t]*=[ \t]*([^\r\n]*)$")
+    # \r?$ 兼容 CRLF 行尾：(?m)$ 只认 \n，不带 \r? 时 CRLF 行全部读空（bug 教训：声纹段被误跳过）
+    $match = [regex]::Match($envText, "(?m)^[ \t]*$key[ \t]*=[ \t]*([^\r\n]*)\r?$")
     if ($match.Success) { return $match.Groups[1].Value.Trim() }
     return ""
 }
@@ -204,6 +205,43 @@ if ((-not (Test-Path -LiteralPath $caFile)) -or (-not (Test-Path -LiteralPath $c
         Write-Host "错误：证书生成失败，HTTPS/wss 将不可用。可手动重试：uv run python scripts/make_dev_cert.py" -ForegroundColor Red
     } else {
         Write-Host "已生成 $caFile / $certFile（平板需安装 $caFile 才会信任 HTTPS）。" -ForegroundColor Green
+    }
+}
+
+# ── 段0.7b TLS 路径回填：证书齐备但 .env 两行为空时补上 ──
+# 新同学 clone 后 deploy/dev-tls 是空目录（.gitignore 忽略），段0.7 会生成证书，
+# 但 .env 从 .env.example 复制时 TLS 两行是空的 → main.py 的 _tls_files_ready 判定
+# 退回 HTTP，而本脚本后面打印的却是 https 地址，两边矛盾且极难自查。
+# 这里把路径补进 .env 让两者一致。只补空值：已有自定义路径原样保留；
+# 证书不全时一行都不写，仍由 main.py 退回 HTTP（不让 uvicorn 崩在不存在的证书上）。
+if ((Test-Path -LiteralPath $caFile) -and (Test-Path -LiteralPath $certFile) -and (Test-Path -LiteralPath $keyFile)) {
+    $tlsPaths = [ordered]@{ 'TLS_CERTFILE' = 'deploy/dev-tls/cert.pem'; 'TLS_KEYFILE' = 'deploy/dev-tls/key.pem' }
+    $envRaw = [System.IO.File]::ReadAllText($envPath)
+    $envLines = @([System.IO.File]::ReadAllLines($envPath))
+    $filled = @()
+    foreach ($k in $tlsPaths.Keys) {
+        # 行级匹配：先 Trim 去掉 CRLF 残留，避免 (?m) 正则被 \r 卡住而误判"未配置"
+        $hasValue = $false
+        foreach ($ln in $envLines) {
+            if ($ln.Trim() -match "^$k\s*=\s*(\S.*)$") { $hasValue = $true; break }
+        }
+        if ($hasValue) { continue }
+        $done = $false
+        for ($i = 0; $i -lt $envLines.Count; $i++) {
+            if ($envLines[$i].Trim() -match "^$k\s*=\s*$") {
+                $envLines[$i] = "$k=$($tlsPaths[$k])"
+                $done = $true
+                break
+            }
+        }
+        if (-not $done) { $envLines += "$k=$($tlsPaths[$k])" }
+        $filled += $k
+    }
+    if ($filled.Count -gt 0) {
+        $nl = if ($envRaw.Contains("`r`n")) { "`r`n" } else { "`n" }
+        $tail = if ($envRaw.EndsWith("`n")) { $nl } else { '' }
+        Write-Utf8NoBom $envPath ((($envLines -join $nl) + $tail))
+        Write-Host "已回填 TLS 证书路径到 .env（$($filled -join ', ')），本机将以 HTTPS 启动。" -ForegroundColor Green
     }
 }
 

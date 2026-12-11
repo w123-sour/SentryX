@@ -44,14 +44,15 @@ export function createVoice({ avatar, callbacks, idleTimeoutSec = 10 }) {
     }
 
     // ---------- 事件信封 ----------
-    function sendEvent(eventType, payload) {
+    function sendEvent(eventType, payload, traceId) {
         if (st.ws?.readyState !== WebSocket.OPEN) return false;
         try {
+            const tid = traceId || ('trace-' + crypto.randomUUID().replace(/-/g, '').slice(0, 32));
             st.ws.send(JSON.stringify({
                 event_id: 'evt-' + crypto.randomUUID().replace(/-/g, '').slice(0, 32),
                 event_type: eventType, version: 1,
                 occurred_at: new Date().toISOString(),
-                trace_id: 'trace-' + crypto.randomUUID().replace(/-/g, '').slice(0, 32),
+                trace_id: tid,
                 payload,
             }));
             return true;
@@ -84,7 +85,7 @@ export function createVoice({ avatar, callbacks, idleTimeoutSec = 10 }) {
                 let msg;
                 try { msg = JSON.parse(ev.data); } catch { return; }
                 if (msg.event_type === 'speech.transcript.v1') handleTranscript(msg.payload || {});
-                else if (msg.event_type === 'call.requested.v1') cb.onCall?.(msg.payload || {});
+                else if (msg.event_type === 'call.requested.v1') cb.onCall?.({ ...(msg.payload || {}), __traceId: msg.trace_id });
                 else if (msg.event_type === 'call.delivery.v1') { /* 投递回执：调度侧消费 */ }
                 else if (msg.type === 'wake') handleWake(msg);
                 else if (msg.type === 'tts_audio') handleTtsAudio(msg);
