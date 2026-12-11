@@ -618,3 +618,30 @@ async def test_report_audio_direct_call_contract() -> None:
         )
         is None
     )
+
+
+async def test_report_audio_seam_matches_endpoint_consumption() -> None:
+    """双侧守卫（成员1 PR#94 回签消费面）：/report-audio 端点按 `audio_bytes(elder_id, date)`
+    位置参数直调，与 `execute("get_report_audio")` 面同输入同输出——签名漂移/换仓储任一侧坏即红。"""
+    from companion.services.report import DailyReportRepo, ReportService
+    from companion.services.repos import MediaRepo
+
+    tts = RecordingTts()
+    service = ReportService(repo=DailyReportRepo(), care=FakeCareGateway(DAILY_FACTS), tts=tts)
+    await service.get_report(ELDER_ID, DATE_WITH_FACTS)
+    # ① 端点消费面：PR#94 的调用模式（位置参数 + date 实参）
+    direct = service.audio_bytes(ELDER_ID, DATE_WITH_FACTS)
+    # ② canonical 面：DomainPort 分发
+    port = ServicesPort(repo=MediaRepo(), reports=service, authorizer=FakeAuthorizer("bound"))
+    via_port = await port.execute(
+        "get_report_audio",
+        FAMILY,
+        {"elder_id": ELDER_ID, "business_date": DATE_WITH_FACTS},
+    )
+    assert direct == via_port == b"<tts-audio>"
+    # 无音频语义两面一致（端点映射 404 的判据不因入口而异）
+    empty_service = ReportService(
+        repo=DailyReportRepo(), care=FakeCareGateway(DAILY_FACTS), tts=RaisingTts()
+    )
+    await empty_service.get_report(ELDER_ID, DATE_WITH_FACTS)
+    assert empty_service.audio_bytes(ELDER_ID, DATE_WITH_FACTS) is None
