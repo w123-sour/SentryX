@@ -86,12 +86,7 @@ class ReportService:
         self._audio: dict[tuple[str, date], bytes] = {}
 
     async def get_report(
-        self,
-        elder_id: str,
-        business_date: date,
-        binding_version: int | None = None,
-        *,
-        actor_id: str = "report-audio-anon",
+        self, elder_id: str, business_date: date, binding_version: int | None = None
     ) -> DailyReport:
         facts = await self._care.daily_facts(elder_id, business_date)
         fingerprint = fact_fingerprint(facts)
@@ -110,9 +105,7 @@ class ReportService:
             return self._repo.save(report, fingerprint=fingerprint)
         prior_version = stored.report_version if stored is not None and stored.report_version else 0
         summary = build_summary(facts)
-        audio_url = await self._synthesize(
-            elder_id, business_date, binding_version, summary, actor_id
-        )
+        audio_url = await self._synthesize(elder_id, business_date, binding_version, summary)
         report = DailyReport(
             elder_id=elder_id,
             business_date=business_date,
@@ -133,7 +126,6 @@ class ReportService:
         business_date: date,
         binding_version: int | None,
         summary: str,
-        actor_id: str,
     ) -> str | None:
         """合成日报语音；送入 TTS 的只能是脱敏摘要，云端失败降级纯文字（不虚假完成）。"""
         if self._tts is None:
@@ -150,9 +142,8 @@ class ReportService:
             stream_jwt_secret=self._settings.stream_jwt_secret,
             stream_jwt_ttl_seconds=self._settings.stream_jwt_ttl_seconds,
             jwt_algorithm=self._settings.jwt_algorithm,
-            actor_id=actor_id,
         )
-        # 口径变更（F6）：audio_url 指向 platform 公开验签端点 /report-audio（同 /stream 模式），
-        # 旧形态 /api/v1/family/reports/daily?...&format=audio&token= 作废（expose 层要 Bearer，
-        # <audio src> 直连无法携带，家属点必 404）
+        # 口径（F6，2026-12-11 裁决 A）：audio_url 指向 platform 公开验签端点 /report-audio
+        # （同 /stream 模式）；旧形态 /api/v1/...&format=audio&token= 作废——expose 层要 Bearer，
+        # <audio src> 直连无法携带，家属点必失败
         return f"/report-audio/{elder_id}?business_date={business_date.isoformat()}&token={token}"

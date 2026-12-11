@@ -431,7 +431,7 @@ async def test_tts_receives_only_desensitized_summary() -> None:
     assert tts.texts == [report.summary]
     for leak in ("氨氯地平", "5mg", "165/95", "med_plan_demo_01", "2026-12-07T"):
         assert leak not in tts.texts[0], f"送入 TTS 的文本泄露敏感字段：{leak}"
-    # 口径1 形态冻结：本端点 + format=audio + 短寿命 token
+    # 口径1 形态冻结（F6 裁决 A）：公开验签端点 + business_date + 短寿命 token
     assert report.audio_url.startswith(f"/report-audio/{ELDER_ID}")
     assert f"business_date={DATE_WITH_FACTS.isoformat()}" in report.audio_url
     assert "token=" in report.audio_url
@@ -556,7 +556,7 @@ def test_ready_with_audio_sample_has_frozen_url_shape() -> None:
     assert sample["error"] is None
     ready = DailyReport.model_validate(sample["data"])
     assert ready.status == "ready" and ready.audio_url is not None
-    # 冻结形态可观测三段（F6 口径变更后）：公开验签端点 + business_date + 短寿命 token
+    # 冻结形态可观测三段（F6 裁决 A）：公开验签端点 + business_date + 短寿命 token
     assert ready.audio_url.startswith(f"/report-audio/{ELDER_ID}")
     assert f"business_date={DATE_WITH_FACTS.isoformat()}" in ready.audio_url
     assert "token=" in ready.audio_url
@@ -565,3 +565,56 @@ def test_ready_with_audio_sample_has_frozen_url_shape() -> None:
     # ready 降级演示样本保持不动："ready 音频允许为空"口径继续有效
     degraded = DailyReport.model_validate(samples["family_report_ready"]["response"]["data"])
     assert degraded.audio_url is None
+
+
+# ---------------------------------------------------------------------------
+# F6 成员5部分（2026-12-11 裁决 A）：/report-audio 验签端点的直调合同
+# 端点侧（成员1）验签 + 每请求重查绑定；services 侧只按 (elder_id, business_date) 出字节
+# ---------------------------------------------------------------------------
+
+
+async def test_report_audio_direct_call_contract() -> None:
+    """直调合同 get_report_audio → bytes | None：None=暂无摘要音频（端点映射 404）。
+    token 只证身份不授内容权——解绑/过期由端点侧拒绝，本直调不做鉴权（check_playable 先例）。"""
+    # 合成成功 → 真字节，供 platform 验签端点取用
+    tts = RecordingTts()
+    port = make_report_port(DAILY_FACTS, tts=tts, authorizer=FakeAuthorizer("bound"))
+    await port.execute(
+        "get_daily_report",
+        FAMILY,
+        {"filters": ReportFilters(elder_id=ELDER_ID, business_date=DATE_WITH_FACTS)},
+    )
+    audio = await port.execute(
+        "get_report_audio",
+        FAMILY,
+        {"elder_id": ELDER_ID, "business_date": DATE_WITH_FACTS},
+    )
+    assert audio == b"<tts-audio>"
+    # 合成失败降级 → None（文字日报仍在，音频不可取）
+    failed = make_report_port(DAILY_FACTS, tts=RaisingTts(), authorizer=FakeAuthorizer("bound"))
+    await failed.execute(
+        "get_daily_report",
+        FAMILY,
+        {"filters": ReportFilters(elder_id=ELDER_ID, business_date=DATE_WITH_FACTS)},
+    )
+    assert (
+        await failed.execute(
+            "get_report_audio",
+            FAMILY,
+            {"elder_id": ELDER_ID, "business_date": DATE_WITH_FACTS},
+        )
+        is None
+    )
+    # 空日 → None
+    empty = make_report_port(DAILY_FACTS, tts=RecordingTts(), authorizer=FakeAuthorizer("bound"))
+    await empty.execute(
+        "get_daily_report",
+        FAMILY,
+        {"filters": ReportFilters(elder_id=ELDER_ID, business_date=DATE_EMPTY)},
+    )
+    assert (
+        await empty.execute(
+            "get_report_audio", FAMILY, {"elder_id": ELDER_ID, "business_date": DATE_EMPTY}
+        )
+        is None
+    )

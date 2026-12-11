@@ -1,6 +1,6 @@
 """Day02 G1 ServicesPort 分发骨架：HTTP 层鉴权后经此进入本域业务。"""
 
-from datetime import UTC, datetime, timedelta
+from datetime import UTC, date, datetime, timedelta
 from uuid import uuid4
 
 from fastapi import Response
@@ -62,6 +62,16 @@ class ServicesPort:
                 return self._repo.check_playable(media_id)
             case "get_daily_report":
                 return await self._get_daily_report(actor, arguments)
+            case "get_report_audio":
+                # F6 直调合同（同 check_playable 先例）：只按键出字节，不做鉴权语义——
+                # token 验签与绑定重查由 platform /report-audio 端点侧执行
+                elder_id = arguments["elder_id"]
+                business_date = arguments["business_date"]
+                assert isinstance(elder_id, str)
+                assert isinstance(business_date, date)
+                if self._reports is None:
+                    raise ContractError(503, "DEPENDENCY_UNAVAILABLE", "该功能的服务尚未接入。")
+                return self._reports.audio_bytes(elder_id, business_date)
             case "get_preferences":
                 return await self._get_preferences(actor, arguments)
             case "remember_preference":
@@ -82,10 +92,7 @@ class ServicesPort:
         if self._reports is None:
             raise ContractError(503, "DEPENDENCY_UNAVAILABLE", "该功能的服务尚未接入。")
         report = await self._reports.get_report(
-            filters.elder_id,
-            filters.business_date,
-            actor.binding_version,
-            actor_id=actor.actor_id,
+            filters.elder_id, filters.business_date, actor.binding_version
         )
         if filters.format == "json":
             return report
@@ -163,7 +170,6 @@ class ServicesPort:
             stream_jwt_secret=self._settings.stream_jwt_secret,
             stream_jwt_ttl_seconds=self._settings.stream_jwt_ttl_seconds,
             jwt_algorithm=self._settings.jwt_algorithm,
-            binding_version=actor.binding_version,
         )
         return PlaybackGrant(
             media_id=item.media_id,
