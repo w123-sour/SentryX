@@ -966,10 +966,15 @@ async def _on_call_response(payload: dict[str, Any]) -> None:
         outcome = await consume_call_delivery(_delivery_from_response(response), repository=repo)
     except Exception:
         # runtime 侧对钩子是 suppress(Exception)：这里不记就彻底查不到回执为什么没落库
-        LOG.exception("call receipt persist failed event_id=%s", response.event_id)
+        LOG.exception(
+            "call receipt persist failed event_id=%s trace_id=%s",
+            response.event_id,
+            response.trace_id,
+        )
         return
-    # 只记结论不记长者/设备信息；unknown_call 属设备重放，正常不抛
-    LOG.info("call receipt outcome=%s", outcome)
+    # ★ trace_id 必须打：平板回填后与调度侧同一条，grep 一次就能串起"调度→推送→回执"
+    # 只记结论与链路标识，不记长者/设备信息；unknown_call 属设备重放，正常不抛
+    LOG.info("call receipt outcome=%s trace_id=%s", outcome, response.trace_id)
 
 
 # 语音能力开关：空 SPEECH_INTERNAL_TOKEN = 显式关闭（_speech=None，voice 端口不挂载，
