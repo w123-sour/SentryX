@@ -11,6 +11,6 @@
 
 ## 历史
 
-- 本目录原为 Day04 共享前端（服务端渲染后台 + mock 兜底）。2026-12-11 经独立预览验证后，新版正式覆盖旧版（commit `856782c`），目录名与后端挂载路径保持不变。
-- `frontend-next/` 是覆盖前的独立预览副本，现仅作历史参考与预览/冒烟工具载体（`preview.py`、`smoke-test.mjs`）；**日常开发直接改 `frontend/`**。
+- 本目录原为 Day04 共享前端（服务端渲染后台 + mock 兜底）。2026-12-11 经独立预览验证后，新版正式覆盖旧版（commit `856782c`），目录名与后端挂载路径保持不变；预览副本 `frontend-next/` 验证完成后已删除。
+- 联调工具在 `scripts/`：`preview.py`（plain HTTP 预览/代理，后端开 TLS 时用）、`smoke-test.mjs`（接口冒烟，`node scripts/smoke-test.mjs [port]`）。
 - 旧版完整代码保留在 git 历史（覆盖前最后一笔：`b963281`），需要时可整体回退。

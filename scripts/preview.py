@@ -1,15 +1,18 @@
 #!/usr/bin/env python3
-"""新版前端独立预览服务器（仅标准库，不改后端、不动原 frontend/）。
+"""前端独立预览/代理服务器（仅标准库，不改后端代码）。
+
+后端开 TLS 时，用它在本地提供 plain HTTP 入口（接口/WS 自动转发到 HTTPS 后端），
+方便浏览器预览与冒烟脚本直连。
 
 用法（在仓库根目录）：
-    python frontend-next/preview.py                 # http://127.0.0.1:8010
-    python frontend-next/preview.py --port 8020
-    python frontend-next/preview.py --backend 127.0.0.1:8000 --tls   # 后端开了 TLS 时
-    python frontend-next/preview.py --host 0.0.0.0  # 局域网平板访问
+    python scripts/preview.py                 # http://127.0.0.1:8010
+    python scripts/preview.py --port 8020
+    python scripts/preview.py --backend 127.0.0.1:8000 --tls   # 后端开了 TLS 时
+    python scripts/preview.py --host 0.0.0.0  # 局域网平板访问
 
 路由：
-    /pad、/pad/*            → frontend-next/pad/（长者平板端）
-    其余静态路径             → frontend-next/web/（四端后台，SPA 兜底 index.html）
+    /pad、/pad/*            → frontend/pad/（长者平板端源码，零构建）
+    其余静态路径             → frontend/web/（四端后台，SPA 兜底 index.html）
     /api/ /rtc/ /ws/ /stream/ /healthz /metrics /health/ /docs /openapi.json /redoc
                             → 原样转发到后端（含 WebSocket；Origin 改写为后端源以过白名单）
 
@@ -25,7 +28,7 @@ import ssl
 from pathlib import Path
 from urllib.parse import unquote, urlparse
 
-ROOT = Path(__file__).resolve().parent
+ROOT = Path(__file__).resolve().parents[1] / "frontend"
 WEB = ROOT / "web"
 PAD = ROOT / "pad"
 
@@ -156,7 +159,7 @@ async def handle(client_reader: asyncio.StreamReader, client_writer: asyncio.Str
 
 
 async def main() -> None:
-    ap = argparse.ArgumentParser(description="frontend-next 独立预览")
+    ap = argparse.ArgumentParser(description="frontend 独立预览/代理")
     ap.add_argument("--host", default="127.0.0.1")
     ap.add_argument("--port", type=int, default=8010)
     ap.add_argument("--backend", default="127.0.0.1:8000", help="后端 host:port")

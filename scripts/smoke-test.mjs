@@ -1,5 +1,5 @@
 /**
- * 新版前端冒烟测试（node frontend-next/smoke-test.mjs [port]）
+ * 前端接口冒烟测试（node scripts/smoke-test.mjs [port]）
  * 走预览服务器验证：设备登录 → me → 对话 → 片库/播放 → WS 升级（cookie 鉴权 + Origin 改写）
  * 需要后端与 preview.py 均已启动。
  */
