@@ -849,6 +849,19 @@ app = create_app(
 
 
 def run() -> None:
+    # ── 启动前打印正确访问地址，抵消 uvicorn 打印 "0.0.0.0:8000" 的误导 ──
+    # host 必须监听 0.0.0.0（平板要通过局域网 IP 访问），但客户端浏览器不能连 0.0.0.0。
+    _proto = "https" if (_settings.tls_certfile and _settings.tls_keyfile) else "http"
+    _ips = ["127.0.0.1", *_local_ipv4()]
+    print(f"\n{'='*56}")
+    print(f"  companion 启动中（{_proto}://0.0.0.0:8000）")
+    print(f"  👉 浏览器请访问：")
+    for _ip in _ips:
+        print(f"     {_proto}://{_ip}:8000/        登录页")
+        print(f"     {_proto}://{_ip}:8000/docs    Swagger")
+    print(f"  ⚠ 不要复制上面 uvicorn 那行 0.0.0.0:8000 到浏览器！")
+    print(f"{'='*56}\n")
+
     # HTTPS 需 certfile/keyfile 成对提供；缺任一则退回 HTTP，避免半配置静默起不来
     if _settings.tls_certfile and _settings.tls_keyfile:
         uvicorn.run(
