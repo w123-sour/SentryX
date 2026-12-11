@@ -1552,7 +1552,8 @@
               "pause",
               "resume",
               "next",
-              "set_volume"
+              "set_volume",
+              "standby"
             ],
             "title": "Type",
             "type": "string"

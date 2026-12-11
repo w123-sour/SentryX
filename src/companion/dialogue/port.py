@@ -252,6 +252,7 @@ class DialoguePort:
             Intent.OPERA,
             Intent.MOVIE,
             Intent.MEDICATION,
+            Intent.STANDBY,
         }
 
     async def _s2_outcome(

@@ -457,3 +457,45 @@ def test_default_factory_builds_a_fail_closed_port() -> None:
     port = build_dialogue_port(settings=Settings(s2_provider=""))
     assert isinstance(port, DialoguePort)
     assert isinstance(port._s2, UnavailableS2)
+
+
+# ---------- STANDBY / 关闭指令 ----------
+
+
+@pytest.mark.parametrize(
+    "utterance",
+    [
+        "关闭",
+        "退出",
+        "别说话了",
+        "休息吧",
+        "安静点",
+        "停止",
+        "先不说了",
+    ],
+)
+async def test_standby_keywords_return_direct_with_standby_action(utterance: str) -> None:
+    """关闭/待机类关键词由 RuleEngine 规则层拦截，不走 S1/S2。"""
+    app, traces, _ = make_app()
+    response = await post_dialogue(
+        app, "verified", text=utterance, request_id="req_standby", thread_id="thread_sb"
+    )
+    assert response.status_code == 200
+    data = response.json()["data"]
+    assert data["route"] == "direct"
+    assert data["client_action"] == {"type": "standby", "media_id": None, "volume": None}
+    assert "休息" in data["reply_text"] or "待机" in data["reply_text"]
+    trace = traces.records[-1]
+    assert trace.rule_id == "session.standby"
+    assert trace.s2_called is False
+    assert trace.tool_calls == []
+
+
+async def test_standby_mock_classifier_intent_and_threshold() -> None:
+    """MockClassifier 也能识别 STANDBY 意图，置信度应高于阈值。"""
+    cls = MockClassifier(confidence_threshold=0.85)
+    decision = cls.classify("别说了")
+    assert decision.intent is Intent.STANDBY
+    assert decision.confidence >= 0.85
+    assert decision.needs_escalation is False
+    assert decision.is_sensitive is False
