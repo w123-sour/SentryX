@@ -7,14 +7,20 @@ from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from companion.care.confirmation import ReminderConfirmationPort
 from companion.care.plan_changes import PlanChangeRequestPort
+from companion.care.sql_health import SqlHealth
 from companion.care.sql_plan_changes import PostgresPlanChangeRepository, PostgresPlanReviewPort
+from companion.care.sql_plans import ElderScope, SqlPlans
 from companion.care.sql_reminders import PostgresReminderRepository
 from companion.care.sql_work_orders import (
     PostgresWorkOrderRepository,
     SqlWorkOrderReads,
     WorkOrderScope,
 )
-from companion.care.work_orders import WorkOrderClaimPort, WorkOrderClosePort
+from companion.care.work_orders import (
+    WorkOrderClaimPort,
+    WorkOrderClosePort,
+    WorkOrderCreatePort,
+)
 from companion.contracts.ports import AuthContext, DomainPort
 from companion.platform.http import unavailable
 
@@ -30,6 +36,8 @@ class PostgresCareWrites:
         authorize_elder: Callable[[AuthContext, str], Awaitable[bool]],
         authorize_building: Callable[[AuthContext, str], Awaitable[bool]] | None = None,
         work_order_scope: WorkOrderScope | None = None,
+        elder_scope: ElderScope | None = None,
+        building_of_room: Callable[[str], Awaitable[str | None]] | None = None,
     ) -> None:
         self.reminders = PostgresReminderRepository(sessions)
         self._ports: dict[str, DomainPort] = {
@@ -60,6 +68,32 @@ class PostgresCareWrites:
                 work_orders,
                 authorize_building,
                 clock,
+            )
+        if building_of_room is not None:
+            self._ports["create_work_order"] = WorkOrderCreatePort(
+                work_orders,
+                building_of_room,
+                clock,
+            )
+
+        if elder_scope is not None:
+            plans = SqlPlans(sessions, elder_scope)
+            self._ports.update(
+                list_plans=plans,
+                create_plan=plans,
+                update_plan=plans,
+                list_plan_changes=plans,
+            )
+            self._ports["record_health"] = SqlHealth(
+                sessions,
+                elder_scope,
+                authorize_thread,
+                clock,
+            )
+            health = self._ports["record_health"]
+            self._ports.update(
+                list_health_records=health,
+                review_health=health,
             )
 
     async def execute(
