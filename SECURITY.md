@@ -47,6 +47,16 @@
 - **8766 部署口径确认（不进 docker-compose）**：`config.py:62` 注释、`dev.ps1:294` 段②.5、`docker-compose.yml` 实际内容三方一致——8766 为宿主 Python 进程，由 `dev.ps1` 统一拉起，不纳入 Compose；模型 28MB 不进镜像。若将来容器化，8765 与 8766 必须一起做，不能只容器化其一。
 - 以上各项均基于 dev `331687b`；改动本文属高风险对象，本地留档、未提交。
 
+## 四之二、Day06 新增已闭合项（提醒调度与来电回执）
+
+- **用药提醒调度与来电回执生产闭环（成员 1）**：补齐三处断点——
+  ①`main.py` 装配 `_build_care_reminder_job`（仅 `PLATFORM_STORE=db` 且 `CARE_REMINDER_JOB_ENABLED`，可关；判断放模块级，避免打回注入 job 的真库用例）；
+  ②新增 `care/signaling_publisher.py`，把 `call.requested.v1` 推到在线平板，推不出去抛 `DeviceOffline`，让 `care_call_outbox` 的 pending 行走下一轮重发（静默成功会让 `mark_published` 落不下去）；
+  ③`SpeechRuntime` 注入 `on_call_response`，`call.response.v1`（accepted/declined）经 `_delivery_from_response` 转 `call.delivery.v1` 交 `consume_call_delivery` 落 `reminder_call_attempts`；钩子自带 try/except + `LOG.exception`（runtime 侧 `suppress(Exception)` 会吞掉异常）。
+  平台侧新增 `device_of_elder`：只认 `status=active` 设备；多台绑定属数据异常（`device_bindings` 无 `elder_id` 唯一约束），返回 None 走到期转单，不按版本号猜。
+  证据：`test_platform_real.py`（memory/sql 双夹具）、`test_care_signaling_publisher.py`、`test_care_reminder_job_wiring.py`、`test_care_u5_receipt_closed_loop.py`、`docs/development/member-01-day06-reminder-wiring.md`；真库启动验证 db 形态起 `care-reminders`、退出即停。
+  **保持未闭合**：真机平板响铃/接听全链路未实测（需成员 4 设备窗口）；`call.response` 的 `trace_id` 由平板本地生成，与调度侧 trace 不关联。
+
 ## 五、未闭合项（如实登记，不藏）
 
 以下均为**当前真实缺口**，不是计划完成项。写进本文是为了答辩时能说清"知道边界在哪"。

@@ -47,8 +47,8 @@ def script() -> ScriptDirectory:
 
 
 def test_revision_chain_is_single_head(script: ScriptDirectory) -> None:
-    """版本链必须是 0001 → … → 0011 → 0012 单 head。"""
-    assert script.get_heads() == ["0012_daily_reports_facts_fingerprint"]
+    """版本链必须是 0001 → … → 0012 → 0013 单 head。"""
+    assert script.get_heads() == ["0013_health_records_care_columns"]
     assert script.get_revision("0002_add_room_no").down_revision == "0001_initial"
     assert script.get_revision("0003_platform_contract").down_revision == "0002_add_room_no"
     rev4 = script.get_revision("0004_platform_legacy_relax")
@@ -69,6 +69,8 @@ def test_revision_chain_is_single_head(script: ScriptDirectory) -> None:
     assert rev11.down_revision == "0010_voiceprint_consent"
     rev12 = script.get_revision("0012_daily_reports_facts_fingerprint")
     assert rev12.down_revision == "0011_platform_idem"
+    rev13 = script.get_revision("0013_health_records_care_columns")
+    assert rev13.down_revision == "0012_daily_reports_facts_fingerprint"
     # ★ alembic 版本列已扩到 64；任何 revision ID 不得超过它，否则真库盖章失败
     assert max(len(rev.revision) for rev in script.walk_revisions()) <= 64
 

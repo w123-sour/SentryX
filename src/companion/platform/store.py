@@ -8,6 +8,7 @@
 
 from __future__ import annotations
 
+import logging
 from datetime import UTC, datetime, timedelta
 from secrets import token_urlsafe
 from typing import Any
@@ -16,6 +17,8 @@ from companion.contracts.ports import AuthContext
 from companion.platform import seed
 from companion.platform.http import ContractError
 from companion.platform.repository import ID_FIELD, Session
+
+LOG = logging.getLogger(__name__)
 
 # occupancy 只在仓储内部用于声纹候选；对外 DTO 由 contracts/platform 的 Room 定义，不含该字段
 _ROOM_INTERNAL_KEYS = frozenset({"occupant_ids"})
@@ -282,6 +285,25 @@ class PlatformStore:
         if persona is None or persona.get("status") != "active":
             return None
         return dict(persona)
+
+    async def device_of_elder(self, elder_id: str) -> str | None:
+        """长者当前可派单的平板；与真库同口径：只认 active，多台返回 None。"""
+        matched = [
+            device["device_id"]
+            for device in self.devices.values()
+            if device["status"] == "active"
+            and device.get("binding") is not None
+            and device["binding"]["elder_id"] == elder_id
+        ]
+        if len(matched) > 1:
+            LOG.warning("elder has multiple active devices; reminder dispatch skipped")
+            return None
+        return matched[0] if matched else None
+
+    async def building_of_room(self, room_id: str) -> str | None:
+        """房间所属楼栋；与真库实现同口径，房间不存在返回 None。"""
+        room = self.rooms.get(room_id)
+        return room["building_id"] if room is not None else None
 
     async def has_access(self, actor_id: str, elder_id: str) -> bool:
         """医生/家属的当前长者绑定；撤销后立即返回 False。"""
