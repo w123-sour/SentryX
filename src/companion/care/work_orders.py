@@ -6,7 +6,7 @@ from dataclasses import dataclass
 from datetime import datetime
 from typing import Protocol
 
-from companion.care.api import Claim, Close, Order
+from companion.care.api import Claim, Close, Order, OrderIn
 from companion.contracts.ports import AuthContext
 from companion.platform.http import ContractError, unavailable
 
@@ -162,3 +162,48 @@ class WorkOrderClosePort:
                 CloseReceipt(body.expected_version, body.resolution, closed),
             )
             return closed
+
+
+class CreateOrderRepository(Protocol):
+    async def create_order(
+        self,
+        elder_id: str,
+        building_id: str,
+        body: OrderIn,
+        created_at: datetime,
+    ) -> Order:
+        """Create the order once per source event and return the surviving row."""
+        ...
+
+
+@dataclass(frozen=True)
+class WorkOrderCreatePort:
+    """v1 只开放设备侧建单：工单必须有长者与楼栋，才能进看板。
+
+    楼栋来自会话绑定的房间，不是客户端入参，因此不再叠加护工的楼栋授权。
+    """
+
+    repository: CreateOrderRepository
+    building_of_room: Callable[[str], Awaitable[str | None]]
+    clock: Callable[[], datetime]
+
+    async def execute(
+        self, operation: str, actor: AuthContext, arguments: dict[str, object]
+    ) -> object:
+        if operation != "create_work_order":
+            raise unavailable()
+        body = arguments["body"]
+        assert isinstance(body, OrderIn)
+        return await self.create(actor, body)
+
+    async def create(self, actor: AuthContext, body: OrderIn) -> Order:
+        if actor.role != "device":
+            raise ContractError(403, "FORBIDDEN", "v1 仅支持设备侧建单。")
+        if actor.identity_mode != "verified" or actor.elder_id is None:
+            raise ContractError(403, "FORBIDDEN", "请先确认长者身份后再建单。")
+        if actor.room_id is None:
+            raise ContractError(409, "STATE_CONFLICT", "当前设备未绑定房间，无法确定工单楼栋。")
+        building_id = await self.building_of_room(actor.room_id)
+        if building_id is None:
+            raise ContractError(409, "STATE_CONFLICT", "房间未绑定楼栋，无法建单。")
+        return await self.repository.create_order(actor.elder_id, building_id, body, self.clock())

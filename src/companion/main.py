@@ -638,6 +638,8 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
             authorize_elder=authorize_elder,
             authorize_building=authorize_building,
             work_order_scope=repo.active_work_order_scope,
+            elder_scope=repo.active_elder_scope,
+            building_of_room=repo.building_of_room,
         )
         app.state.domain_ports["platform"] = PlatformPort(
             repo,

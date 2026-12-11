@@ -5,13 +5,15 @@ from contextlib import asynccontextmanager
 from dataclasses import dataclass
 from datetime import date, datetime, time, timedelta
 from typing import get_args
+from uuid import uuid4
 
 from pydantic import ValidationError
 from sqlalchemy import Select, func, select, true
+from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 from sqlalchemy.orm import aliased
 
-from companion.care.api import Claim, Close, Kind, Order, OrderList, WorkState
+from companion.care.api import Claim, Close, Kind, Order, OrderIn, OrderList, WorkState
 from companion.care.reminders import BUSINESS_TIMEZONE
 from companion.care.sql_receipts import ReceiptScope
 from companion.care.work_orders import ClaimReceipt, CloseReceipt
@@ -113,6 +115,44 @@ class PostgresWorkOrderRepository:
         async with self.sessions.begin() as session:
             row = await session.get(WorkOrder, order_id, with_for_update=True)
             yield WorkOrderCloseTransaction(session, order_id, row)
+
+    async def create_order(
+        self,
+        elder_id: str,
+        building_id: str,
+        body: OrderIn,
+        created_at: datetime,
+    ) -> Order:
+        try:
+            async with self.sessions.begin() as session:
+                existing = await session.scalar(
+                    select(WorkOrder).where(WorkOrder.source_event_id == body.source_event_id)
+                )
+                if existing is not None:
+                    return order_from_row(existing)
+                row = WorkOrder(
+                    order_id=f"wo_{uuid4().hex}",
+                    elder_id=elder_id,
+                    building_id=building_id,
+                    source_event_id=body.source_event_id,
+                    type=body.kind,
+                    status="open",
+                    detail=body.detail,
+                    created_at=created_at,
+                    version=1,
+                )
+                session.add(row)
+                await session.flush()
+                return order_from_row(row)
+        except IntegrityError:
+            # uq_work_orders_source：并发重试落到既有工单，重试不等于报错。
+            async with self.sessions() as session:
+                existing = await session.scalar(
+                    select(WorkOrder).where(WorkOrder.source_event_id == body.source_event_id)
+                )
+                if existing is None:
+                    raise
+                return order_from_row(existing)
 
 
 @dataclass
