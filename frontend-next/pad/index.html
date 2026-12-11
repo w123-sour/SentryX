@@ -1,0 +1,261 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0, user-scalable=no">
+<meta name="color-scheme" content="light dark">
+<title>颐养小伴</title>
+<link rel="stylesheet" href="css/style.css">
+<script>window.__PAD_CONFIG__ = {idleTimeoutSec: 10};</script>
+</head>
+<body>
+
+<!-- ========== 启动页 ========== -->
+<section id="view-boot" class="view active">
+    <div class="boot-center">
+        <div class="boot-logo">🌿</div>
+        <h1 class="boot-title">颐养小伴</h1>
+        <p class="boot-status" id="boot-status">正在醒来…</p>
+        <div class="boot-ring" id="boot-ring"></div>
+        <div class="boot-error" id="boot-error" hidden>
+            <p id="boot-error-text"></p>
+            <div class="boot-device-row">
+                <label for="boot-device">设备：</label>
+                <select id="boot-device">
+                    <option value="pad_demo_01">pad_demo_01（1号楼101 · 单人间）</option>
+                    <option value="pad_demo_02">pad_demo_02（2号楼201 · 双人间）</option>
+                    <option value="pad_demo_03">pad_demo_03（备用平板）</option>
+                </select>
+            </div>
+            <button class="big-btn primary" id="boot-retry">重新连接</button>
+        </div>
+    </div>
+</section>
+
+<!-- ========== 主界面 ========== -->
+<section id="view-main" class="view">
+    <header class="pad-header">
+        <div class="brand">🌿 颐养小伴</div>
+        <div class="header-right">
+            <span class="identity-chip" id="identity-chip" data-mode="generic">通用模式</span>
+            <span class="persona-tag" id="persona-tag">小伴</span>
+            <span class="conn-dot" id="conn-dot" title="语音连接状态"></span>
+            <button class="icon-btn font-btn" id="btn-font-top" aria-label="切换更大字">Aa</button>
+            <button class="icon-btn" id="btn-settings" aria-label="设置">⚙️</button>
+        </div>
+    </header>
+
+    <div class="voice-banner" id="voice-banner" hidden></div>
+
+    <div class="pad-stage">
+        <div class="avatar-col">
+            <div class="avatar-stage" id="avatar-stage">
+                <div id="avatar-3d" hidden></div>
+                <div id="avatar-fallback" class="avatar-fallback">
+                    <div class="avatar-face">👧</div>
+                    <div class="avatar-halo"></div>
+                </div>
+            </div>
+            <div class="avatar-status" id="avatar-status">静静陪伴中</div>
+        </div>
+        <div class="chat-col">
+            <div class="bubble-area" id="bubble-area" aria-live="polite"></div>
+        </div>
+    </div>
+
+    <div class="text-row" id="text-row" hidden>
+        <input id="text-input" type="text" placeholder="在这里打字，也可以直接说话" autocomplete="off">
+        <button class="big-btn primary" id="text-send">发送</button>
+    </div>
+
+    <footer class="pad-footer">
+        <button class="talk-btn" id="btn-talk">
+            <span class="talk-ico">🎤</span>
+            <span class="talk-label" id="talk-label">点我说话</span>
+        </button>
+        <div class="side-btns">
+            <button class="big-btn" id="btn-keyboard">⌨️ 打字</button>
+            <button class="big-btn" id="btn-health">❤️ 聊聊今天</button>
+            <button class="big-btn" id="btn-media">🎭 听戏看剧</button>
+            <button class="sos-btn" id="btn-sos">🆘 呼叫帮助</button>
+        </div>
+    </footer>
+</section>
+
+<!-- ========== 待机时钟（长时间没操作时显示；点一下屏幕回到主界面，呼叫帮助始终可用） ========== -->
+<section id="view-idle" class="view">
+    <div class="idle-center">
+        <div class="idle-clock" id="idle-clock">--:--</div>
+        <div class="idle-date" id="idle-date"></div>
+        <p class="idle-hint">轻触屏幕，小伴就回来</p>
+    </div>
+    <button class="sos-btn idle-sos" id="idle-sos">🆘 呼叫帮助</button>
+</section>
+
+<!-- ========== 来电响铃（用药提醒 / 健康采集推送；链路暂未实现，接通后开放） ========== -->
+<div class="overlay" id="call-overlay" hidden>
+    <div class="overlay-card call-card">
+        <div class="call-ring">📞</div>
+        <h2 id="call-purpose">社区来电</h2>
+        <p class="overlay-sub" id="call-ref"></p>
+        <div class="overlay-actions">
+            <button class="big-btn primary" id="btn-call-accept">接听</button>
+            <button class="big-btn" id="btn-call-decline">稍后再说</button>
+        </div>
+    </div>
+</div>
+
+<!-- ========== 用药确认 ========== -->
+<div class="overlay" id="med-modal" hidden>
+    <div class="overlay-card">
+        <div class="overlay-ico">💊</div>
+        <h2>该吃药啦</h2>
+        <div class="med-drug" id="med-drug">—</div>
+        <div class="med-time" id="med-time">—</div>
+        <p class="overlay-sub" id="med-note">吃了的话告诉我一声，我帮您记下来。</p>
+        <button class="big-btn primary med-identify" id="med-identify" hidden>🗣️ 跟我说句话</button>
+        <div class="med-actions">
+            <button class="pill-btn ok" data-result="confirmed">✅ 我已经吃过了</button>
+            <button class="pill-btn wait" data-result="not_taken">⏰ 等一会儿再吃</button>
+            <button class="pill-btn no" data-result="refused">🤝 请护工来帮我</button>
+        </div>
+        <button class="big-btn ghost" id="med-cancel">先关掉，过 10 分钟再提醒我</button>
+    </div>
+</div>
+
+<!-- ========== 健康采集 ========== -->
+<div class="overlay" id="health-modal" hidden>
+    <div class="overlay-card">
+        <div class="overlay-ico">❤️</div>
+        <h2>和小伴说说今天</h2>
+        <div class="health-progress"><div class="health-bar" id="health-bar"></div></div>
+        <p class="health-q" id="health-q">—</p>
+        <div class="health-options" id="health-options"></div>
+        <input class="health-input" id="health-input" type="text" placeholder="直接说，或者打字告诉我">
+        <div class="health-stepper" id="health-stepper" hidden>
+            <button class="step-btn" data-step="-10" aria-label="减 10">−10</button>
+            <button class="step-btn" data-step="-1" aria-label="减 1">−1</button>
+            <button class="step-btn" data-step="1" aria-label="加 1">＋1</button>
+            <button class="step-btn" data-step="10" aria-label="加 10">＋10</button>
+        </div>
+        <div class="overlay-actions">
+            <button class="big-btn" id="health-prev">上一项</button>
+            <button class="big-btn" id="health-skip">这项跳过</button>
+            <button class="big-btn primary" id="health-submit">下一项</button>
+        </div>
+        <p class="overlay-sub">您说的内容会标记为「自报」，不知道就跳过，没关系。</p>
+        <button class="big-btn ghost" id="health-close">先不聊了</button>
+    </div>
+</div>
+
+<!-- ========== 播放器 ========== -->
+<div class="overlay" id="player-modal" hidden>
+    <div class="overlay-card player-card">
+        <div class="player-head">
+            <div>
+                <div class="player-title" id="player-title">—</div>
+                <div class="player-meta" id="player-meta"></div>
+            </div>
+            <button class="icon-btn" id="player-close" aria-label="关闭">✕</button>
+        </div>
+        <div class="player-screen">
+            <video id="player-video" playsinline></video>
+            <div class="player-status" id="player-status" hidden></div>
+        </div>
+        <div class="player-controls">
+            <button class="big-btn primary" id="player-toggle">▶ 播放</button>
+            <button class="big-btn" id="player-next">⏭ 换一个</button>
+            <div class="volume-row">
+                <span>🔊</span>
+                <input type="range" id="player-volume" min="0" max="100" value="80" aria-label="音量">
+            </div>
+        </div>
+    </div>
+</div>
+
+<!-- ========== 片库浏览 ========== -->
+<div class="overlay" id="browser-modal" hidden>
+    <div class="overlay-card browser-card">
+        <div class="player-head">
+            <h2>听戏看剧</h2>
+            <button class="icon-btn" id="browser-close" aria-label="关闭">✕</button>
+        </div>
+        <div class="browser-tools">
+            <button class="chip active" data-browser-type="">全部</button>
+            <button class="chip" data-browser-type="opera">🎭 戏曲</button>
+            <button class="chip" data-browser-type="movie">🎬 电影</button>
+            <input id="browser-q" type="text" placeholder="想找什么？如 越剧">
+            <button class="big-btn primary" id="browser-search-btn">找一找</button>
+        </div>
+        <div class="browser-list" id="browser-list"></div>
+    </div>
+</div>
+
+<!-- ========== 呼叫帮助确认 ========== -->
+<div class="overlay" id="sos-modal" hidden>
+    <div class="overlay-card">
+        <div class="overlay-ico">🆘</div>
+        <h2>需要工作人员帮忙吗？</h2>
+        <p class="overlay-sub">确认后我会通知护工尽快过来。<br><strong>如果情况紧急，请同时按社区床头的呼叫按钮。</strong></p>
+        <div class="sos-status" id="sos-status" hidden></div>
+        <div class="overlay-actions">
+            <button class="big-btn danger" id="sos-confirm">是的，请人过来</button>
+            <button class="big-btn" id="sos-cancel">不用了</button>
+        </div>
+    </div>
+</div>
+
+<!-- ========== 设置抽屉 ========== -->
+<div class="overlay side" id="settings-drawer" hidden>
+    <div class="settings-card">
+        <div class="player-head">
+            <h2>设置</h2>
+            <button class="icon-btn" id="settings-close" aria-label="关闭">✕</button>
+        </div>
+        <div class="settings-body">
+            <div class="set-row"><span>设备</span><strong id="set-device">—</strong></div>
+            <div class="set-row"><span>身份</span><strong id="set-identity">—</strong></div>
+            <div class="set-row"><span>语音连接</span><strong id="set-conn">—</strong></div>
+            <div class="set-actions">
+                <button class="big-btn" id="btn-refresh-identity">🔄 重新认人</button>
+                <button class="big-btn" id="btn-font">🔠 切换更大字</button>
+            </div>
+            <div class="set-row">
+                <span>屏幕配色</span>
+                <select id="theme-mode" class="set-select theme-select">
+                    <option value="auto">按时段自动</option>
+                    <option value="day">始终日间</option>
+                    <option value="night">始终夜间</option>
+                </select>
+            </div>
+            <h3 class="set-title">我的偏好</h3>
+            <div id="prefs-list" class="prefs-list"><p class="set-muted">确认身份后显示</p></div>
+            <h3 class="set-title">建设中的功能</h3>
+            <div id="pending-list"></div>
+            <h3 class="set-title">切换设备（演示）</h3>
+            <div class="set-actions">
+                <select id="device-switch" class="set-select">
+                    <option value="pad_demo_01">pad_demo_01 · 单人间</option>
+                    <option value="pad_demo_02">pad_demo_02 · 双人间</option>
+                    <option value="pad_demo_03">pad_demo_03 · 备用</option>
+                </select>
+                <button class="big-btn" id="btn-switch-device">切换</button>
+            </div>
+        </div>
+    </div>
+</div>
+
+<!-- ========== 联调面板（仅 ?debug=1 显示；本地模拟，非后端数据） ========== -->
+<div class="debug-panel" id="debug-panel" hidden>
+    <div class="debug-head">🔧 联调工具（本地模拟）<button id="debug-toggle">＋</button></div>
+    <div class="debug-body" id="debug-body" hidden>
+        <button id="dbg-call-med">模拟用药来电</button>
+        <button id="dbg-call-health">模拟健康来电</button>
+        <button id="dbg-transcript">模拟一句语音输入</button>
+        <div class="debug-log" id="debug-log"></div>
+    </div>
+</div>
+
+<script type="module" src="js/main.js"></script>
+</body>
+</html>
