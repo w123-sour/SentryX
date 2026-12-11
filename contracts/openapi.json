@@ -216,6 +216,16 @@
             "title": "Identity Mode",
             "type": "string"
           },
+          "persona": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/PersonaRef"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
           "role": {
             "enum": [
               "device",
@@ -2586,6 +2596,55 @@
           "expected_version"
         ],
         "title": "PersonaPatch",
+        "type": "object"
+      },
+      "PersonaRef": {
+        "additionalProperties": false,
+        "description": "陪伴人设只读快照：/auth/me 在已识别身份时附带，前端据此切换数字人形象。",
+        "properties": {
+          "display_name": {
+            "maxLength": 128,
+            "minLength": 1,
+            "title": "Display Name",
+            "type": "string"
+          },
+          "persona_id": {
+            "pattern": "^[A-Za-z0-9_-]{1,64}$",
+            "title": "Persona Id",
+            "type": "string"
+          },
+          "voice_ref": {
+            "anyOf": [
+              {
+                "maxLength": 128,
+                "minLength": 1,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Voice Ref"
+          },
+          "vrm_ref": {
+            "anyOf": [
+              {
+                "maxLength": 128,
+                "minLength": 1,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Vrm Ref"
+          }
+        },
+        "required": [
+          "persona_id",
+          "display_name"
+        ],
+        "title": "PersonaRef",
         "type": "object"
       },
       "Plan": {

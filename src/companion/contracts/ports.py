@@ -4,7 +4,16 @@ from typing import Literal, Protocol
 
 from pydantic import Field, model_validator
 
-from companion.contracts.models import Contract, Id, IdentityMode, Instant, Role, Version
+from companion.contracts.models import Contract, Id, IdentityMode, Instant, Label, Role, Version
+
+
+class PersonaRef(Contract):
+    """陪伴人设只读快照：/auth/me 在已识别身份时附带，前端据此切换数字人形象。"""
+
+    persona_id: Id
+    display_name: Label
+    vrm_ref: Label | None = None
+    voice_ref: Label | None = None
 
 
 class AuthContext(Contract):
@@ -15,6 +24,7 @@ class AuthContext(Contract):
     elder_id: Id | None = None
     binding_version: Version | None = None
     identity_mode: IdentityMode
+    persona: PersonaRef | None = None
 
     @model_validator(mode="after")
     def check_identity(self) -> "AuthContext":

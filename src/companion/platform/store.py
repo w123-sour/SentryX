@@ -19,11 +19,26 @@ from companion.platform.repository import ID_FIELD, Session
 
 # occupancy 只在仓储内部用于声纹候选；对外 DTO 由 contracts/platform 的 Room 定义，不含该字段
 _ROOM_INTERNAL_KEYS = frozenset({"occupant_ids"})
+# persona_id 只在仓储内部用于人设绑定；对外只经 /auth/me 的 persona 快照暴露
+_ELDER_INTERNAL_KEYS = frozenset({"persona_id"})
 
 
 def _public_room(room: dict[str, Any]) -> dict[str, Any]:
     """剥掉房间的内部字段，保持与真库 _room_dict 同形。"""
     return {key: value for key, value in room.items() if key not in _ROOM_INTERNAL_KEYS}
+
+
+def _public_elder(elder: dict[str, Any]) -> dict[str, Any]:
+    """剥掉长者的内部绑定字段，保持与真库 _elder_dict 同形。"""
+    return {key: value for key, value in elder.items() if key not in _ELDER_INTERNAL_KEYS}
+
+
+def _public_entity(kind: str, entity: dict[str, Any]) -> dict[str, Any]:
+    if kind == "rooms":
+        return _public_room(entity)
+    if kind == "elders":
+        return _public_elder(entity)
+    return dict(entity)
 
 
 class PlatformStore:
@@ -101,13 +116,13 @@ class PlatformStore:
 
     async def list_entities(self, kind: str) -> list[dict[str, Any]]:
         items = [dict(item) for item in self._collection(kind).values()]
-        return [_public_room(item) for item in items] if kind == "rooms" else items
+        return [_public_entity(kind, item) for item in items]
 
     async def get_entity(self, kind: str, entity_id: str) -> dict[str, Any] | None:
         entity = self._collection(kind).get(entity_id)
         if entity is None:
             return None
-        return _public_room(entity) if kind == "rooms" else dict(entity)
+        return _public_entity(kind, entity)
 
     async def create_entity(self, kind: str, prefix: str, entity: dict[str, Any]) -> dict[str, Any]:
         new_id = self._next_id(prefix)
@@ -115,7 +130,7 @@ class PlatformStore:
         stored[ID_FIELD[kind]] = new_id
         stored["version"] = 1
         self._collection(kind)[new_id] = stored
-        return _public_room(stored) if kind == "rooms" else dict(stored)
+        return _public_entity(kind, stored)
 
     async def update_entity(
         self, kind: str, entity_id: str, changes: dict[str, Any], expected_version: int
@@ -136,7 +151,7 @@ class PlatformStore:
                     raise ContractError(409, "STATE_CONFLICT", "减小容量会影响现有床位占用。")
         entity.update(changes)
         entity["version"] += 1
-        return _public_room(entity) if kind == "rooms" else dict(entity)
+        return _public_entity(kind, entity)
 
     async def bind_device(
         self,
@@ -254,6 +269,19 @@ class PlatformStore:
                 if room is not None:
                     return room["building_id"]
         return None
+
+    async def persona_of_elder(self, elder_id: str) -> dict[str, Any] | None:
+        """长者绑定的生效人设；与真库同合同：未绑定/停用一律 None。"""
+        elder = self.elders.get(elder_id)
+        if elder is None:
+            return None
+        persona_id = elder.get("persona_id")
+        if not persona_id:
+            return None
+        persona = self.personas.get(persona_id)
+        if persona is None or persona.get("status") != "active":
+            return None
+        return dict(persona)
 
     async def has_access(self, actor_id: str, elder_id: str) -> bool:
         """医生/家属的当前长者绑定；撤销后立即返回 False。"""

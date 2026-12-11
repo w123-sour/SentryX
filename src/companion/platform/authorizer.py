@@ -16,6 +16,7 @@ from companion.contracts.ports import (
     DeviceLoginIn,
     LoginIn,
     LoginOut,
+    PersonaRef,
 )
 from companion.platform.repository import PlatformRepository
 from companion.platform.speaker_state import CandidateBook, PendingPromotionStore
@@ -206,6 +207,23 @@ class PlatformAuthorizer:
             return actor
         refreshed = await self._repo.get_session(token)
         return refreshed.context if refreshed is not None else actor
+
+    async def persona_for(self, actor: AuthContext) -> PersonaRef | None:
+        """已识别身份的陪伴人设快照；未绑定/停用人设返回 None，绝不阻断主链路。
+
+        在 /auth/me 读取时实时附带（而非冻结进会话），运营改绑人设后即刻生效。
+        """
+        if actor.elder_id is None:
+            return None
+        persona = await self._repo.persona_of_elder(actor.elder_id)
+        if persona is None:
+            return None
+        return PersonaRef(
+            persona_id=persona["persona_id"],
+            display_name=persona["display_name"],
+            vrm_ref=persona.get("vrm_ref"),
+            voice_ref=persona.get("voice_ref"),
+        )
 
     async def authorize(
         self, actor: AuthContext, operation: str, arguments: dict[str, object]

@@ -115,6 +115,7 @@ async def test_login_and_me(client: AsyncClient) -> None:
         "elder_id": None,
         "binding_version": None,
         "identity_mode": "generic",
+        "persona": None,
     }
     assert me.headers["X-Trace-Id"] == me.json()["trace_id"]
 

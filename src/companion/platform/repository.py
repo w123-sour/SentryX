@@ -120,6 +120,10 @@ class PlatformRepository(Protocol):
         """长者所属楼栋：从设备绑定反查，不在 Elder DTO 冗余存。"""
         ...
 
+    async def persona_of_elder(self, elder_id: str) -> dict[str, Any] | None:
+        """长者绑定的生效人设 DTO；未绑定、人设不存在或停用时返回 None。"""
+        ...
+
     async def has_access(self, actor_id: str, elder_id: str) -> bool:
         """医生/家属的当前长者绑定；撤销后立即 False。"""
         ...
