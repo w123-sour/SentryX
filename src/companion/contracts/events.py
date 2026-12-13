@@ -4,7 +4,7 @@ from typing import Generic, Literal, TypeVar
 
 from pydantic import Field
 
-from companion.contracts.models import Contract, Id, Instant, Score
+from companion.contracts.models import Contract, Id, Instant, Label, Score
 
 T = TypeVar("T")
 CallStatus = Literal["delivered", "accepted", "declined", "offline", "expired", "failed"]
@@ -24,6 +24,11 @@ class CallRequestedPayload(Contract):
     purpose: Literal["medication", "health"]
     reference_id: Id
     expires_at: Instant
+    # Day06 G1 增量：提醒计划快照（可选，旧事件缺省为 None）。
+    # 平板接听后直接展示药品与服用时间，无需反查端点。
+    plan_id: Id | None = None
+    medication_label: Label | None = None
+    schedule_times: list[str] | None = None  # 约定 "HH:MM"，与 PlanSnapshot 一致
 
 
 class CallRequested(Event[CallRequestedPayload]):

@@ -9,6 +9,9 @@
     "device_id": "pad_demo_01",
     "purpose": "medication",
     "reference_id": "reminder_demo_01",
-    "expires_at": "2026-12-07T08:01:00+08:00"
+    "expires_at": "2026-12-07T08:01:00+08:00",
+    "plan_id": "plan_demo_01",
+    "medication_label": "模拟用药 A",
+    "schedule_times": ["08:00", "20:00"]
   }
 }
