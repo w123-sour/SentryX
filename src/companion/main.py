@@ -20,6 +20,7 @@ from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from companion.care.api import router as care_router
 from companion.care.call_delivery import consume_call_delivery
+from companion.care.daily_facts import SqlDailyFactsGateway
 from companion.care.reminder_job import ReminderJob
 from companion.care.reminders import CALL_INTERVAL
 from companion.care.signaling_publisher import OfflineCallPublisher, SignalingCallPublisher
@@ -658,6 +659,7 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
             settings,
             authorizer=app.state.authorizer,
             session_factory=app.state.session_factory,
+            care=SqlDailyFactsGateway(app.state.session_factory),
         )
     try:
         async with AsyncExitStack() as stack:
