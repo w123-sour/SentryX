@@ -61,7 +61,7 @@ async def _run_until_closed(port: int) -> _FakeClient:
     )
     channel = await runtime._ensure_channel("pad_01", 1)
     client = _FakeClient()
-    channel.client = client
+    channel.client = client  # type: ignore[assignment]  # 测试用 fake 替代真实 WebSocket
     # 客户端就位后再让服务端关闭，保证 close 分支能观察到 client
     await channel.ws.send(json.dumps({"type": "go"}))
     assert channel.reader is not None
