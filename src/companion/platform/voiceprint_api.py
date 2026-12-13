@@ -235,13 +235,17 @@ class VoiceprintService:
             method=method,
             note=note,
         )
+        created_at = record["created_at"]
+        created_at_value = (
+            created_at.isoformat() if isinstance(created_at, datetime) else created_at
+        )
         result = {
             "elder_id": target,
             "voiceprint_ref": ref,
             "revoked_previous": bool(record["revoked_previous"]),
             "model_version": str(enrolled.get("model_version") or "unknown"),
             "consent_id": str(record["consent_id"]),
-            "created_at": record["created_at"],
+            "created_at": created_at_value,
         }
         await self._idem.remember(_ENROLL_OP, actor.actor_id, idempotency_key, digest, result)
         return result
