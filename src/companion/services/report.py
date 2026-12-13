@@ -1,5 +1,6 @@
 """Day04/05 家属日报：DailyFact 脱敏摘要与语音生成，按 (elder_id, business_date) 存一条。"""
 
+from collections import Counter
 from collections.abc import Mapping, Sequence
 from datetime import UTC, date, datetime
 from hashlib import sha256
@@ -24,8 +25,17 @@ class DailyFactsGateway(Protocol):
 
 def build_summary(facts: Sequence[Mapping[str, object]]) -> str:
     """脱敏摘要：只取条数与 summary_fragment，绝不读 source_id/occurred_at/其他原始字段。"""
-    fragments = "".join(str(fact["summary_fragment"]) for fact in facts)
-    return f"今日有 {len(facts)} 条生活记录。{fragments}"
+    prefix = f"今日有 {len(facts)} 条生活记录。"
+    fragments = [str(fact["summary_fragment"]) for fact in facts]
+    summary = prefix + "".join(fragments)
+    if len(summary) <= 1000:  # DailyReport.summary 的 Text 上限
+        return summary
+    # 真实记录较多时按同类话术计数，避免截掉后面的跟进事项。
+    grouped = "".join(
+        fragment if count == 1 else f"{fragment.rstrip('。')}（{count}条）。"
+        for fragment, count in Counter(fragments).items()
+    )
+    return prefix + grouped if len(prefix + grouped) <= 1000 else prefix
 
 
 def fact_fingerprint(facts: Sequence[Mapping[str, object]]) -> str:
