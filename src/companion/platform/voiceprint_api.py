@@ -237,9 +237,7 @@ class VoiceprintService:
         )
         created_at = record["created_at"]
         created_at_value = (
-            created_at.isoformat()
-            if isinstance(created_at, datetime)
-            else created_at
+            created_at.isoformat() if isinstance(created_at, datetime) else created_at
         )
         result = {
             "elder_id": target,
