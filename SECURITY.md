@@ -12,12 +12,12 @@
 | 威胁 | 入口 | 现有防线 |
 | --- | --- | --- |
 | 跨长者越权读记忆/健康 | 伪造 `thread_id`、伪造路径 `elder_id`、篡改工具参数 | 会话 thread_id 绑定、工具从 `runtime_context.elder_id` 取身份、authorizer elder 级判定 |
-| 设备凭证冒用 | 盗用 `device_session` cookie 或 JS 注入 | 设备登录只认 `device_id` + `registration_token`，签发 `Secure`/`HttpOnly`/`SameSite=Strict`、限定 `/ws` 的 cookie（`platform/api.py`）；Day05 起支持 HTTPS 启动（`TLS_CERTFILE`/`TLS_KEYFILE` 成对配置、且两个证书文件真实存在才以 TLS 启动，未配或文件缺失均退回明文，见 `main.py:1107` 的 `_tls_files_ready`），实测 `wss://` 带 secure cookie 握手 101、恶意 Origin 403 |
+| 设备凭证冒用 | 盗用 `device_session` cookie 或 JS 注入 | 设备登录只认 `device_id` + `registration_token`，签发 `Secure`/`HttpOnly`/`SameSite=Strict`、限定 `/ws` 的 cookie（`platform/api.py`）；Day05 起支持 HTTPS 启动（`TLS_CERTFILE`/`TLS_KEYFILE` 成对配置、且两个证书文件真实存在才以 TLS 启动，未配或文件缺失均退回明文，见 `main.py` 的 `_tls_files_ready`），实测 `wss://` 带 secure cookie 握手 101、恶意 Origin 403 |
 | 跨设备占用 RTC 会话 | 拿 A 的设备凭证去连/关 B 的 `device_id` 或会话 | WS 路径 `/ws/signaling/{device_id}` 双重校验（路径 device_id 必须等于 `actor.device_id`，再经 `authorize(...,"signaling",...)`）；HTTP `/rtc/*` 无 device_id 参数、以 `actor.device_id` 为资源锚点，`SpeechRuntime._owners` 做会话归属校验。Day05 T2 实测 9/9 拒绝（跨设备 close 403/ice 404、WS 跨设备 cookie 1008、过期/无凭证均拒），证据见 `docs/development/day05-t2-auth-semantics.md` |
 | 短寿命令牌越权 | 截获媒体/日报音频 URL | JWT 带 `iss`/`aud`/`exp`，端点每次重查绑定，解绑即失效；媒体 token aud=`stream`，日报 token aud=`report-audio`，两者验签不混用 |
 | 未定稿语音误触发写操作 | ASR partial、声纹低置信、多人重叠语音 | 硬规则：`partial` 结果不得触发记忆/健康/用药/工单/推送任何写操作，只接受已定稿文本 + 已确定 `elder_id` |
 | 语音侧越权授权 | 语音服务返回可授权凭证或日志泄露个人信息 | 硬规则：`elder_id` 只由 companion 四层锚点确定，语音服务只返回候选与分数，日志不得出现 `elder_id`/姓名/房间号 |
-| 撤销/换绑后旧会话存活 | 绑定撤销但语音 channel 未关 | `on_binding_revoked` 钩子已接 `close_device`（`main.py:646`/`:1057` 注入、`:927` 定义）；**撤销绑定的内部路径不走 HTTP**：companion 先同步摘表再向 8765 发 WS `hangup` 帧（`voice/runtime.py:500` → `:427` → `:459` 后台重试），8765 收到后关 PeerConnection（`scripts/voice_signaling_service.py:596`）。**另有独立端点** `DELETE /rtc/session/{session_id}`（`operationId=rtc_close`，`voice/api.py:85`，Bearer 鉴权、`roles=DEVICES`）供已鉴权设备主动关自己的会话——与撤销内部路径是两条不同的路，不要混为一谈，也不要因为撤销没调它而判定端点不存在。Day05 补失败重试队列（指数退避、上限 3 次、落 ERROR 日志），同步摘表先失效再后台关连接 |
+| 撤销/换绑后旧会话存活 | 绑定撤销但语音 channel 未关 | `on_binding_revoked` 钩子已接 `close_device`（`main.py` 的 `_on_binding_revoked`，两处注入、一处定义）；**撤销绑定的内部路径不走 HTTP**：companion 先同步摘表再向 8765 发 WS `hangup` 帧（`voice/runtime.py` 的 `close_device` → `_detach_channel` 摘表 → `_close_channel_with_retry` 后台重试），8765 收到后关 PeerConnection（其 `hangup` 分支，`scripts/voice_signaling_service.py`）。**另有独立端点** `DELETE /rtc/session/{session_id}`（`operationId=rtc_close`，路由在 `voice/api.py`，Bearer 鉴权、`roles=DEVICES`）供已鉴权设备主动关自己的会话——与撤销内部路径是两条不同的路，不要混为一谈，也不要因为撤销没调它而判定端点不存在。Day05 补失败重试队列（指数退避、上限 3 次、落 ERROR 日志），同步摘表先失效再后台关连接 |
 
 **明确不做的**（业务边界，非安全承诺）：不做医疗诊断、不替代 SOS 紧急呼叫、不接支付/门禁、不做完整 diarization、不存完整病历和原始录音。
 
@@ -25,9 +25,9 @@
 
 | 闸门 | 规则 | 测试落点（`src/companion/tests/test_guards.py`） |
 | --- | --- | --- |
-| 会话隔离 | `thread_id` 按 `(elder_id, session_seq)` 生成，伪造他人 `thread_id` 返回 403 | `:35` `test_thread_guard_rejects_forged_thread`（守卫拒绝）、`:62` `test_forged_thread_id_returns_403`（HTTP 层 403） |
-| 记忆隔离 | pgvector 查询强制带 `WHERE elder_id = :runtime.elder_id`，不接受模型/客户端传入的 elder_id | `:41` `test_memory_query_always_scoped_by_elder_id` 断言编译后 SQL 含 `memory_chunks.elder_id = 'elder-1'`；`:47` 拒绝 family 上下文 |
-| 工具授权 | Tool 函数从 `runtime_context.elder_id` 读身份，不信任客户端或模型生成的 elder_id 参数 | `:53` `test_tool_ignores_model_provided_elder_id` 断言传入 `elder-2` 仍返回 `elder-1` |
+| 会话隔离 | `thread_id` 按 `(elder_id, session_seq)` 生成，伪造他人 `thread_id` 返回 403 | `test_thread_guard_rejects_forged_thread`（守卫拒绝）、`test_forged_thread_id_returns_403`（HTTP 层 403） |
+| 记忆隔离 | pgvector 查询强制带 `WHERE elder_id = :runtime.elder_id`，不接受模型/客户端传入的 elder_id | `test_memory_query_always_scoped_by_elder_id` 断言编译后 SQL 含 `memory_chunks.elder_id = 'elder-1'`；`test_memory_query_rejects_family_context` 拒绝 family 上下文 |
+| 工具授权 | Tool 函数从 `runtime_context.elder_id` 读身份，不信任客户端或模型生成的 elder_id 参数 | `test_tool_ignores_model_provided_elder_id` 断言传入 `elder-2` 仍返回 `elder-1` |
 
 三道闸门均有独立命名测试，非"计划补测试"。
 
@@ -43,8 +43,8 @@
 
 - **T2 权限语义一致性 + 跨设备/过期会话拒绝**：WS 与 HTTP `/rtc/*` 两条授权路径已核对，均以服务端 `actor.device_id` 为唯一资源锚点；`scripts/verify_t2_auth_semantics.py` 用真实 `create_app` + 真实 `VoiceDomainPort`/`SpeechRuntime` 实测 9/9 拒绝用例通过（跨设备 close 403、ice 404、无凭证 401、过期会话 401、非 device 角色 403、WS 恶意 Origin/跨设备 cookie/无凭证/过期会话均 1008）。结论与证据见 `docs/development/day05-t2-auth-semantics.md`。
 - **T4 冻结评测集复核**：成员 1 已复核成员 2 的 200 条集（140/20/40、ID 唯一、敏感 40 条 handoff 且不触个人数据），校验器 + 单测通过，签字结论见 `docs/development/day05-t4-eval-signoff.md`。范围限集合契约，M-01/M-05–M-07 实测仍属 Day06。
-- **U3 出网文本收敛（成员 4 实现，成员 1 已复核，2026-12-13）**：TTS 出网前的脱敏在**本仓库** `scripts/voice_signaling_service.py:202` 的 `sanitize_for_tts()`，已由早期的"数字/单位一律→若干"改为**选择性三层脱敏**：① 保护——血压 / 体温 / 温度 / 血糖 / 心率 / 脉搏 / 血氧 / 胆固醇 / 甘油三酯 / 身高 / 体重 之后紧跟的数字段**原样保留**（长者要听清）；② 脱敏——数字+剂量单位（`5mg` / `10片`）、中文数字+剂量（`两片` / `半片`）、11 位手机号、`19xx/20xx 年` → 统一替换为「若干」，规则见 `:152` 的 `_SANITIZERS`（先长后短执行）；③ 保留——时间（8 点）、序号与普通数字不动。调用点在 `_synthesize`，音频以 `tts_audio` WS 帧回推。复核方式：读实现 + 跑 `test_voice_tts_sanitize.py`（14 条：4 条健康数值保留 / 3 条剂量脱敏 / 手机号 / 年份 / 时间与序号保留 / 同句混合 / 纯文本不变 / 未变更标志）14 passed。**边界**：本文件只负责 8765 的出网文本脱敏，不决定"播报哪段文本"（由调用方决定），也不覆盖 companion 侧日志脱敏。
-- **8766 部署口径确认（不进 docker-compose）**：`config.py:65` 注释、`dev.ps1:375` 段②.5、`docker-compose.yml` 实际内容三方一致——8766 为宿主 Python 进程，由 `dev.ps1` 统一拉起，不纳入 Compose；模型 28MB 不进镜像。若将来容器化，8765 与 8766 必须一起做，不能只容器化其一。
+- **U3 出网文本收敛（成员 4 实现，成员 1 已复核，2026-12-13）**：TTS 出网前的脱敏在**本仓库** `scripts/voice_signaling_service.py` 的 `sanitize_for_tts()`，已由早期的"数字/单位一律→若干"改为**选择性三层脱敏**：① 保护——血压 / 体温 / 温度 / 血糖 / 心率 / 脉搏 / 血氧 / 胆固醇 / 甘油三酯 / 身高 / 体重 之后紧跟的数字段**原样保留**（长者要听清）；② 脱敏——数字+剂量单位（`5mg` / `10片`）、中文数字+剂量（`两片` / `半片`）、11 位手机号、`19xx/20xx 年` → 统一替换为「若干」，规则见同文件的 `_SANITIZERS`（先长后短执行）；③ 保留——时间（8 点）、序号与普通数字不动。调用点在 `_synthesize`，音频以 `tts_audio` WS 帧回推。复核方式：读实现 + 跑 `test_voice_tts_sanitize.py`（14 条：4 条健康数值保留 / 3 条剂量脱敏 / 手机号 / 年份 / 时间与序号保留 / 同句混合 / 纯文本不变 / 未变更标志）14 passed。**边界**：本文件只负责 8765 的出网文本脱敏，不决定"播报哪段文本"（由调用方决定），也不覆盖 companion 侧日志脱敏。
+- **8766 部署口径确认（不进 docker-compose）**：`config.py` 的 `voiceprint_base_url` 注释、`dev.ps1` 段②.5、`docker-compose.yml` 实际内容三方一致——8766 为宿主 Python 进程，由 `dev.ps1` 统一拉起，不纳入 Compose；模型 28MB 不进镜像。若将来容器化，8765 与 8766 必须一起做，不能只容器化其一。
 - 以上各项基线：Day05 时为 dev `331687b`；后续条目已随对应 PR 入库（本机 HTTPS 与 `.env` 回填随 #120、同设备重登顶号随 #124、本文件相关口径同步随 #125），不再以"本地留档、未提交"计。
 
 ## 四之二、Day06 新增已闭合项（提醒调度与来电回执）
@@ -62,10 +62,10 @@
 以下均为**当前真实缺口**，不是计划完成项。写进本文是为了答辩时能说清"知道边界在哪"。
 
 1. **`close_device` 跨进程不保证（单进程部署已闭合，多进程需额外机制）；同设备重登顶号已闭合（#124）**（对应 E13 语音半边）
-   - 已闭合（进程内）：Day05 起 `voice/runtime.py:500` 的 `close_device` 先同步 `_detach_channel`（`:427`）摘表（立即失效、不抛），网络关闭交给后台任务 `_close_channel_with_retry`（`:459`）按指数退避重试（0.2s×2、上限 3 次、耗尽落 ERROR 日志，不静默吞、不冒泡到 `bind_device`）；`platform/port.py` 撤销回调另加 try/except 兜底。落点见 `test_day05_https_e13.py`。
-   - 已闭合（单进程单实例，2026-12-11 复核）：① `authenticate()` 每请求比对 `binding_version`（`authorizer.py:211-218`），撤销后旧设备即使仍握着 cookie，任何 HTTP 请求都 401 并删会话，**业务写不会因旧会话存活而越权**；② `SpeechRuntime` 是进程内单例（`main.py:983`），撤销请求与长连接读的是同一份 `_channels`，不存在"找不到握有连接的进程"；③ 进程重启时到 8765 的上游 WS 必然断开，8765 侧 `finally: session.close()` 自行释放会话（`scripts/voice_signaling_service.py:596-612`）。当前启动方式是 `uvicorn.run(...)` 单进程、未传 `workers`（`main.py:1150`/`:1159`），故语音半边不构成越权残留，最坏只留一条待重试的上游连接（耗尽后落 ERROR 日志）。
-   - 已闭合（同设备重登，2026-12-13，#124）：原缺口是 8765 侧"同 `device_code` 重登不顶旧连接"，companion 异常退出后存在约 40 秒双连接并存窗口。现由 8765 在 login 时按 `device_code` 登记连接（`_register` 全程持 `asyncio.Lock` 串行化，`scripts/voice_signaling_service.py:495`/`:505`/`:513`）：同 code 重登先给旧连接发 `error(replaced)` 帧并 `close(4001, "replaced")`（`:519`/`:523`），等旧 handler 清理完（上限 3s）再放行新登录。顶替发生在新连接完成握手 + 鉴权 + login 之后，新连接失败不触碰旧连接。companion 侧 `_read` 识别上游 4001 并以同码关平板（`voice/runtime.py:259-271`；其余情况仍 1011，故不会把 1005/1006 等保留码主动发出去）；平板 `voice.js:109` 收到 4001 停止自动重连、长者手动点「说话」仍可重连，切断两个 companion 误用同 code 时的互顶乒乓。
-   - 40 秒窗口的定性（2026-12-13 复核为**无串台**）：窗口内旧轨道可能仍在收，但**绝不会发**——8765 的 PeerConnection 是纯接收端：本仓库 `scripts/voice_signaling_service.py` 全文件无 `addTrack`/`addTransceiver`，而该文件正是 `dev.ps1` 段②（`:326`）与 compose `voice-signaling`（`docker-compose.yml:115`）实际启动的那一份，TTS 下行走 WS 帧（`tts_audio`，`:640`）不走 RTP，旧会话的转写只流向已死的那条信令连接、进不了新会话，**物理上不存在"两边出声"**。"约 40 秒"为成员 4 侧观测值，本仓库无对应超时常量（只有 5s/3s/0.6s 三处），故只登记其观测、不据此推算。媒体停止的三个触发点：平板重连瞬间释放旧轨、ICE consent 失效（约 30s）触发主动回收、顶号后旧 session ≤3s 清。故此项按"仅资源占用"登记，不按越权或串台登记。
+   - 已闭合（进程内）：Day05 起 `voice/runtime.py` 的 `close_device` 先同步 `_detach_channel` 摘表（立即失效、不抛），网络关闭交给后台任务 `_close_channel_with_retry` 按指数退避重试（0.2s×2、上限 3 次、耗尽落 ERROR 日志，不静默吞、不冒泡到 `bind_device`）；`platform/port.py` 撤销回调另加 try/except 兜底。落点见 `test_day05_https_e13.py`。
+   - 已闭合（单进程单实例，2026-12-11 复核）：① `authenticate()` 每请求比对 `binding_version`（`authorizer.py`），撤销后旧设备即使仍握着 cookie，任何 HTTP 请求都 401 并删会话，**业务写不会因旧会话存活而越权**；② `SpeechRuntime` 是进程内单例（`main.py` 的 `_speech` 模块级实例），撤销请求与长连接读的是同一份 `_channels`，不存在"找不到握有连接的进程"；③ 进程重启时到 8765 的上游 WS 必然断开，8765 侧 `finally: session.close()` 自行释放会话（`scripts/voice_signaling_service.py` 的 `hangup` 分支）。当前启动方式是 `uvicorn.run(...)` 单进程、未传 `workers`（`main.py` 的 `run()`），故语音半边不构成越权残留，最坏只留一条待重试的上游连接（耗尽后落 ERROR 日志）。
+   - 已闭合（同设备重登，2026-12-13，#124）：原缺口是 8765 侧"同 `device_code` 重登不顶旧连接"，companion 异常退出后存在约 40 秒双连接并存窗口。现由 8765 在 login 时按 `device_code` 登记连接（`_register` 全程持 `asyncio.Lock` 串行化）：同 code 重登先给旧连接发 `error(replaced)` 帧并 `close(4001, "replaced")`（同在 `_register` 内），等旧 handler 清理完（上限 3s）再放行新登录。顶替发生在新连接完成握手 + 鉴权 + login 之后，新连接失败不触碰旧连接。companion 侧 `_read` 识别上游 4001 并以同码关平板（`voice/runtime.py` 的 `_read()`；其余情况仍 1011，故不会把 1005/1006 等保留码主动发出去）；平板 `voice.js` 的 `onclose` 分支收到 4001 停止自动重连、长者手动点「说话」仍可重连，切断两个 companion 误用同 code 时的互顶乒乓。
+   - 40 秒窗口的定性（2026-12-13 复核为**无串台**）：窗口内旧轨道可能仍在收，但**绝不会发**——8765 的 PeerConnection 是纯接收端：本仓库 `scripts/voice_signaling_service.py` 全文件无 `addTrack`/`addTransceiver`，而该文件正是 `dev.ps1` 段②与 compose 的 `voice-signaling` 服务实际启动的那一份，TTS 下行走 WS 帧（`tts_audio`，由 `_synthesize()` 生成）不走 RTP，旧会话的转写只流向已死的那条信令连接、进不了新会话，**物理上不存在"两边出声"**。"约 40 秒"为成员 4 侧观测值，本仓库无对应超时常量（只有 5s/3s/0.6s 三处），故只登记其观测、不据此推算。媒体停止的三个触发点：平板重连瞬间释放旧轨、ICE consent 失效（约 30s）触发主动回收、顶号后旧 session ≤3s 清。故此项按"仅资源占用"登记，不按越权或串台登记。
    - 证据：`test_voice_signaling_login_replace.py`（重登顶替 / 等待清理 / 异 code 并存 / 重复 login / hangup 收会话 / 断连兜底 / close 幂等 + 并发串行化）、`test_voice_replaced_close.py`（4001 透传、网络断开仍 1011 两条对照，跑真实 server）；平板 4001 语义 Node 桩 8 项、真实进程双客户端 5 项。
    - 仍缺（多进程/多实例部署）：加 `--workers N` 或多副本后，撤销请求落在进程 A、长连接挂在进程 B，A 在自己 `_channels` 里查不到该设备即直接返回，B 无从得知。届时应补进程外机制，二选一：在 WS 上行循环里复核 `current_binding_version`、不一致即断（1008）；或撤销时写 Redis/DB 待关队列，由各实例消费。二者当前均未实现，也未做跨进程联调。**注**：上面的「同设备重登顶号」按 `device_code` 在 8765 侧生效，与 companion 跑几个进程无关，多进程下依然有效；多进程真正缺的只是「撤销但不重登」时 `close_device` 找不到 channel 这条路径。
 
@@ -74,9 +74,9 @@
    - 证据：`src/companion/tests/test_downgrade_guard_0004.py`（假 conn 覆盖四列有 NULL 拒绝、无 NULL 放行、多列报首个）；`alembic check` 无漂移。
 
 3. **跨设备 HTTPS 未实测（本机 HTTPS 已闭合且自动回填）**
-   - 已闭合（本机，2026-12-11 补齐）：companion 支持 HTTPS 启动，且**证书文件真实存在才启用**——`_tls_files_ready`（`main.py:1107`）要求 `TLS_CERTFILE`/`TLS_KEYFILE` 成对且有值、两个文件都在盘上，否则退回 HTTP；横幅打印的协议与启动方式同源判定（`main.py:1129`），不再出现"提示 https、实际起 http"。`scripts/dev.ps1` 段0.7（`:195`）缺证书时自动签发，段0.7b（`:211`）把 `.env` 里**空着的** TLS 两行回填为 `deploy/dev-tls/` 下路径（已有自定义值不动、证书不齐全时一行不写）——新成员 clone 后一次 `dev.ps1` 启动即为 HTTPS，无需手工填配置。本地实测：`https://127.0.0.1:8000/docs` 200、`wss://` 带 secure cookie 握手 101、白名单外恶意 Origin 403；`secure=True` 语义保持不变，不靠去掉 secure 绕过。
+   - 已闭合（本机，2026-12-11 补齐）：companion 支持 HTTPS 启动，且**证书文件真实存在才启用**——`_tls_files_ready`（`main.py`）要求 `TLS_CERTFILE`/`TLS_KEYFILE` 成对且有值、两个文件都在盘上，否则退回 HTTP；横幅打印的协议与启动方式同源判定（由同一 `_tls_ready` 判定，见 `main.py` 的 `run()`），不再出现"提示 https、实际起 http"。`scripts/dev.ps1` 段0.7 缺证书时自动签发，段0.7b 把 `.env` 里**空着的** TLS 两行回填为 `deploy/dev-tls/` 下路径（已有自定义值不动、证书不齐全时一行不写）——新成员 clone 后一次 `dev.ps1` 启动即为 HTTPS，无需手工填配置。本地实测：`https://127.0.0.1:8000/docs` 200、`wss://` 带 secure cookie 握手 101、白名单外恶意 Origin 403；`secure=True` 语义保持不变，不靠去掉 secure 绕过。
    - 证书链：`scripts/make_dev_cert.py`（#83，`22f664e` 起）为**本地 CA 签发**——生成 `ca.pem`（根 CA）、`cert.pem`（服务器证书，`issuer=CA ≠ subject`，真实证书链）、`key.pem`；自动枚举本机 IPv4 进 SAN，`--ip <地址>` 可多次追加（替代早期 `DEV_CERT_EXTRA_HOSTS`）。
-   - 范围说明（2026-12-11 更新）：当前演示形态是**各成员本机 kiosk web**（`https://127.0.0.1:8000/pad/`），不涉及真机平板或局域网跨设备访问，原"平板装 `ca.pem`"的步骤在本形态下不适用。代码默认值仍为空串（`config.py:78-79`），未配证书即退回 HTTP 的兼容行为不变；`SIGNALING_ORIGINS` 默认只含回环源（`config.py:64`），任何人要从其他设备用局域网 IP 访问，必须先把该地址加入白名单，否则 WS 握手 403（`voice/api.py:127` 精确匹配）。
+   - 范围说明（2026-12-11 更新）：当前演示形态是**各成员本机 kiosk web**（`https://127.0.0.1:8000/pad/`），不涉及真机平板或局域网跨设备访问，原"平板装 `ca.pem`"的步骤在本形态下不适用。代码默认值仍为空串（`config.py` 的 `tls_certfile`/`tls_keyfile`），未配证书即退回 HTTP 的兼容行为不变；`SIGNALING_ORIGINS` 默认只含回环源（`config.py` 的 `signaling_origins`），任何人要从其他设备用局域网 IP 访问，必须先把该地址加入白名单，否则 WS 握手 403（`voice/api.py` 的 Origin 校验，精确匹配）。
    - 仍缺（未验证，不作承诺）：跨设备场景（真机平板 / 局域网 IP / 投屏机）访问未实测；`ca.pem` 在 Android/iPad 上的安装、麦克风权限授予、Secure cookie 持久化均无设备侧证据。需要恢复该场景时按此顺序执行：装 `ca.pem` → `make_dev_cert.py --ip <设备可达 IP>` 重签（重签会换 CA，所有设备需重装一次）→ 把该地址加入 `SIGNALING_ORIGINS` → 取证 `wss://` 握手 101 与麦克风授权。这几步只能在设备上做，代码侧无法代替。
 
 4. ~~**原始音频 72 小时自动删除未落地**~~ **【已闭合 2026-12-11】**
