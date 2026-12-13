@@ -1,6 +1,7 @@
 """The product entry point, distinct from historical adapter tests."""
 
 from datetime import UTC, datetime
+from typing import Any
 
 import pytest
 from fastapi.testclient import TestClient
@@ -182,3 +183,67 @@ def test_validation_and_call_event() -> None:
         }
     )
     assert event.occurred_at.hour == 0 and event.event_type == "call.requested.v1"
+
+
+# Day06 G1 契约增量：call.requested.v1 的 plan_snapshot 三可选字段。
+# 基线事件（无三字段）必须照常解析，三字段缺省 None，保证旧 outbox 行兼容。
+_BASE_EVENT: dict[str, Any] = {
+    "event_id": "e1",
+    "occurred_at": "2026-12-07T08:00:00+08:00",
+    "trace_id": "trace1",
+    "payload": {
+        "call_id": "c1",
+        "device_id": "d1",
+        "purpose": "medication",
+        "reference_id": "r1",
+        "expires_at": "2026-12-07T08:01:00+08:00",
+    },
+}
+
+
+def test_call_requested_legacy_event_defaults_to_none() -> None:
+    """旧格式载荷（无快照三字段）照常解析，三字段缺省 None。"""
+    event = CallRequested.model_validate(_BASE_EVENT)
+    assert event.payload.plan_id is None
+    assert event.payload.medication_label is None
+    assert event.payload.schedule_times is None
+
+
+def test_call_requested_snapshot_round_trip() -> None:
+    """带快照的新格式载荷，model_dump -> validate 往返一致。"""
+    raw = {
+        **_BASE_EVENT,
+        "payload": {
+            **_BASE_EVENT["payload"],
+            "plan_id": "plan_demo_01",
+            "medication_label": "模拟用药 A",
+            "schedule_times": ["08:00", "20:00"],
+        },
+    }
+    event = CallRequested.model_validate(raw)
+    dumped = event.model_dump(mode="json")
+    # Instant 会归一化到 UTC、dump 会补出 version/event_type 默认值，
+    # 因此不断言 dumped == raw；验证往返一致性 + 三字段值原样保留。
+    assert CallRequested.model_validate(dumped) == event
+    assert dumped["payload"]["plan_id"] == "plan_demo_01"
+    assert dumped["payload"]["medication_label"] == "模拟用药 A"
+    assert dumped["payload"]["schedule_times"] == ["08:00", "20:00"]
+
+
+@pytest.mark.parametrize(
+    "field,value",
+    [
+        ("plan_id", ""),  # Id 必填 1..64，空串非法
+        ("plan_id", "p" * 65),  # 超 64 字符
+        ("plan_id", "bad:id"),  # 含非法字符（Id 仅允许 [A-Za-z0-9_-]）
+        ("medication_label", "药" * 129),  # Label 上限 128
+    ],
+)
+def test_call_requested_snapshot_rejects_invalid_fields(field: str, value: object) -> None:
+    """plan_id / medication_label 走冻结类型约束，非法值必须拒绝。"""
+    raw = {
+        **_BASE_EVENT,
+        "payload": {**_BASE_EVENT["payload"], field: value},
+    }
+    with pytest.raises(ValidationError):
+        CallRequested.model_validate(raw)
