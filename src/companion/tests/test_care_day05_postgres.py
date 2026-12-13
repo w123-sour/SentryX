@@ -175,6 +175,48 @@ class RecordingPublisher:
             raise TimeoutError("lost publisher acknowledgment")
 
 
+async def test_legacy_pending_call_replays_without_snapshot(care_db: CareDatabase) -> None:
+    sessions, _, plan_id = care_db
+    publisher = RecordingPublisher()
+
+    async def tick() -> None:
+        repo = ScopedReminderRepository(sessions, plan_id)
+        await run_once(
+            clock=lambda: START,
+            repository=repo,
+            resolve_device=device,
+            resolve_building=building,
+            call_validity=timedelta(minutes=5),
+            outbox=repo,
+            publisher=publisher,
+            trace_id="legacy_trace",
+        )
+
+    with pytest.raises(TimeoutError):
+        await tick()
+    (first,) = publisher.calls
+    assert first.payload.plan_id == plan_id
+    # Simulate an unpublished row written before the optional snapshot fields existed.
+    legacy = first.model_dump(
+        mode="json", exclude={"payload": {"plan_id", "medication_label", "schedule_times"}}
+    )
+    async with sessions.begin() as session:
+        row = await session.scalar(
+            select(models.CareCallOutbox).where(
+                models.CareCallOutbox.call_id == first.payload.call_id
+            )
+        )
+        assert row is not None and row.published_at is None
+        row.event_body = legacy
+
+    publisher.fail = False
+    await tick()
+    await tick()
+    assert publisher.calls == [first, CallRequested.model_validate(legacy)]
+    replay = publisher.calls[-1].payload
+    assert replay.plan_id is replay.medication_label is replay.schedule_times is None
+
+
 async def test_replay_restart_and_late_confirmation(care_db: CareDatabase) -> None:
     sessions, elder_id, plan_id = care_db
     now = START

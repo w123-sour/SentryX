@@ -71,6 +71,9 @@ async def dispatch_reminder(
                 purpose="medication",
                 reference_id=due.reference_id,
                 expires_at=expires_at,
+                plan_id=reminder.plan_id,
+                medication_label=reminder.plan_snapshot.medication_label,
+                schedule_times=list(reminder.plan_snapshot.schedule_times),
             ),
         )
 
