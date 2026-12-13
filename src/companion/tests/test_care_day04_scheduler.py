@@ -153,6 +153,50 @@ async def test_repeated_ticks_at_plan_time_publish_once(simulation: SchedulerSim
     assert not simulation.repository.orders
 
 
+async def test_calls_keep_original_snapshot_after_plan_edit(
+    simulation: SchedulerSimulation,
+) -> None:
+    original = simulation.repository.plan
+    await simulation.tick()
+    simulation.repository.plan = original.model_copy(
+        update={"medication_label": "updated", "schedule_times": ["09:00"], "version": 2}
+    )
+    for minute in (5, 10):
+        simulation.clock.now = T + timedelta(minutes=minute)
+        await simulation.tick()
+
+    (reminder,) = simulation.repository.reminders.values()
+    assert len(simulation.publisher.sends) == 3
+    for call in simulation.publisher.sends:
+        assert call.payload.reference_id == reminder.reminder_id
+        assert call.payload.plan_id == original.plan_id
+        assert call.payload.medication_label == original.medication_label
+        assert call.payload.schedule_times == original.schedule_times
+
+
+async def test_concurrent_plans_keep_separate_snapshots(simulation: SchedulerSimulation) -> None:
+    await simulation.tick()
+    simulation.repository.plan = simulation.repository.plan.model_copy(
+        update={
+            "plan_id": "plan_demo_02",
+            "medication_label": "second",
+            "schedule_times": ["08:00", "20:00"],
+        }
+    )
+    await simulation.tick()
+
+    assert len(simulation.publisher.sends) == 2
+    assert {call.payload.plan_id for call in simulation.publisher.sends} == {
+        "plan_demo_01",
+        "plan_demo_02",
+    }
+    for call in simulation.publisher.sends:
+        reminder = simulation.repository.reminders[call.payload.reference_id]
+        assert call.payload.plan_id == reminder.plan_id
+        assert call.payload.medication_label == reminder.plan_snapshot.medication_label
+        assert call.payload.schedule_times == list(reminder.plan_snapshot.schedule_times)
+
+
 async def test_repeated_deadline_ticks_create_one_work_order(
     simulation: SchedulerSimulation,
 ) -> None:
