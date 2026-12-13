@@ -14,6 +14,8 @@ from companion.contracts.models import Page
 from companion.domain.models import DailyReport as DailyReportRow
 from companion.domain.models import MemoryChunk as MemoryChunkRow
 from companion.domain.models import Preference as PreferenceRow
+from companion.security.auth import IdentityType
+from companion.security.guards import RuntimeContext, scoped_memory_query
 from companion.services.api import DailyReport, Media, MediaCreate, MediaList, MediaPatch
 
 
@@ -501,12 +503,24 @@ def _memory_public(row: MemoryChunkRow) -> MemoryRecord:
     )
 
 
+def _memory_scope(elder_id: str) -> RuntimeContext:
+    """记忆检索 WHERE 条件经 scoped_memory_query 单一事实源收口（裁决点3）。
+
+    隔离红线（AGENTS.md 闸门二）不在仓储里自拼 SQL——由 security/guards
+    的 scoped_memory_query 统一注入 `WHERE elder_id = :elder`，
+    无 elder_id 由守卫抛 GuardViolation(403)。
+    """
+    return RuntimeContext(
+        identity_type=IdentityType.DEVICE, subject="memory_repo", elder_id=elder_id
+    )
+
+
 class SqlMemoryRepo:
     """长期记忆正式仓储：memory_chunks 表（0001 迁移 schema，hnsw vector_cosine_ops 索引）。
 
     ORM 单一事实源（domain.models.MemoryChunk，不自建表不动别人的表）；
     检索按 pgvector cosine_distance 升序（等价相似度降序），NULL 向量行不参与；
-    一切读取硬带 elder_id（闸门二记忆隔离在仓储层收口）。
+    一切读取经 scoped_memory_query 硬带 elder_id（闸门二记忆隔离单一事实源）。
     """
 
     def __init__(self, factory: async_sessionmaker[AsyncSession]) -> None:
@@ -542,7 +556,7 @@ class SqlMemoryRepo:
         return record
 
     async def list_all(self, elder_id: str, *, category: str | None = None) -> list[MemoryRecord]:
-        stmt = select(MemoryChunkRow).where(MemoryChunkRow.elder_id == elder_id)
+        stmt = scoped_memory_query(select(MemoryChunkRow), _memory_scope(elder_id))
         if category is not None:
             stmt = stmt.where(MemoryChunkRow.category == category)
         stmt = stmt.order_by(MemoryChunkRow.created_at, MemoryChunkRow.chunk_id)
@@ -559,8 +573,7 @@ class SqlMemoryRepo:
         category: str | None = None,
     ) -> list[MemoryRecord]:
         _check_dim(embedding)
-        stmt = select(MemoryChunkRow).where(
-            MemoryChunkRow.elder_id == elder_id,
+        stmt = scoped_memory_query(select(MemoryChunkRow), _memory_scope(elder_id)).where(
             MemoryChunkRow.embedding.is_not(None),
         )
         if category is not None:

@@ -322,6 +322,7 @@ async def test_sql_service_audio_restored_after_restart(
 from dataclasses import asdict  # noqa: E402
 
 from companion.domain.models import MemoryChunk  # noqa: E402
+from companion.security.guards import GuardViolation  # noqa: E402
 from companion.services.repos import SqlMemoryRepo  # noqa: E402
 
 MEMORY_DIM = 1024
@@ -441,3 +442,15 @@ async def test_sql_memory_fk_blocks_unknown_elder(engine: AsyncEngine) -> None:
                 )
             )
             await session.commit()
+
+
+async def test_sql_memory_scope_uses_guard_single_source(
+    memory_repo: SqlMemoryRepo,
+) -> None:
+    """裁决点3 证据：检索 WHERE 条件来自 scoped_memory_query 单一事实源——
+    空 elder_id 由守卫抛 GuardViolation(403)，仓储不自拼隔离条件。"""
+    with pytest.raises(GuardViolation) as failure:
+        await memory_repo.list_all("")
+    assert failure.value.status_code == 403
+    with pytest.raises(GuardViolation):
+        await memory_repo.search("", E1)
