@@ -15,7 +15,7 @@ import { createPlayer } from './player.js';
 import { createPadAvatar } from './avatar.js';
 import { FEATURES, PENDING_NOTES } from './features.js';
 import { getDeviceCredential } from './credentials.js';
-import { createCallLog, decideCall } from './call-log.js';
+import { createCallLog, decideCall, planFromCall } from './call-log.js';
 
 const $ = id => document.getElementById(id);
 const DEBUG = new URLSearchParams(location.search).get('debug') === '1';
@@ -483,7 +483,8 @@ function cancelMedSnooze() {
 }
 async function openMedication(payload, extras) {
     cancelMedSnooze();
-    medContext = { reminderId: payload.reference_id, plan: extras?.plan || null, key: newKey('confirm'), payload };
+    // G1：优先用契约附带的计划快照（care 填字段后自动生效），其次联调 extras，都没有降级提示
+    medContext = { reminderId: payload.reference_id, plan: planFromCall(payload, extras), key: newKey('confirm'), payload };
     const pills = document.querySelectorAll('#med-modal [data-result]');
     const identifyBtn = $('med-identify');
     identifyBtn.hidden = true;

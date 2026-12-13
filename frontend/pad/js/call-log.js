@@ -52,3 +52,19 @@ export function decideCall(payload, { now = Date.now(), log = null, activeCallId
     if (log?.state(callId) === 'ringing' && activeCallId === callId) return 'ignore';
     return 'ring';
 }
+
+/**
+ * G1：从来电载荷提取用药计划（契约 call.requested.v1 三可选字段）。
+ * 优先载荷快照 → 其次联调 extras.plan → 都没有返回 null（openMedication 降级提示）。
+ * 纯函数，便于 Node 单测；身份闸门不在这里——generic 时 main.js 仍不显示药名。
+ */
+export function planFromCall(payload, extras = null) {
+    if (payload?.plan_id) {
+        return {
+            plan_id: payload.plan_id,
+            medication_label: payload.medication_label,
+            schedule_times: payload.schedule_times || [],
+        };
+    }
+    return extras?.plan || null;
+}
