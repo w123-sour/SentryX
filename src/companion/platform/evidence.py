@@ -32,11 +32,34 @@ _EVIDENCE_FIELDS = frozenset(
     }
 )
 
+# G5：契约信封把定位/计时字段放在 payload 里（speech.transcript.v1 / speech.playback.v1），
+# 只抽顶层会丢掉 turn_id/played_ms，M-02 时延无法复算。这里把 payload 中的白名单字段
+# 提升到顶层再落盘；原文与身份字段一律不提升（text 只收敛成长度）。
+_PAYLOAD_FIELDS = frozenset(
+    {
+        "turn_id",
+        "session_id",
+        "kind",
+        "played_ms",
+        "completed",
+        "audio_ref",
+        "started_at",
+    }
+)
+
 
 def sanitize_event(event: dict[str, Any]) -> dict[str, Any]:
-    """抽白名单字段，并把原文收敛成长度。"""
+    """抽白名单字段（含 payload 展平），并把原文收敛成长度。"""
     kept = {key: value for key, value in event.items() if key in _EVIDENCE_FIELDS}
-    text = event.get("text")
+    payload = event.get("payload")
+    text: Any = None
+    if isinstance(payload, dict):
+        for key in _PAYLOAD_FIELDS:
+            if key in payload and key not in kept:
+                kept[key] = payload[key]
+        text = payload.get("text")
+    if not isinstance(text, str):
+        text = event.get("text")
     if isinstance(text, str):
         kept["text_chars"] = len(text)
     return kept
