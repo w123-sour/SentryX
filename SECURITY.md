@@ -57,6 +57,14 @@
   证据：`test_platform_real.py`（memory/sql 双夹具）、`test_care_signaling_publisher.py`、`test_care_reminder_job_wiring.py`、`test_care_u5_receipt_closed_loop.py`、`docs/development/member-01-day06-reminder-wiring.md`；真库启动验证 db 形态起 `care-reminders`、退出即停。
   **保持未闭合**：真机平板响铃/接听全链路未实测（需成员 4 设备窗口）；`call.response` 的 `trace_id` 由平板本地生成，与调度侧 trace 不关联。
 
+## 四之三、长期记忆授权口径（2026-12-13，成员1裁决 A）
+
+- **授权语义（裁决 A 严格模式）**：`add_memory` / `search_memory` 只放行**本人 device**（`role=device` + `identity_mode=verified` + 路径 `elder_id` 与服务端绑定一致）；operator/staff/医生/家属一律 403。不复用 `_can_read_elder`（它给 operator 恒 True、有绑定家属可通过）——`memory_chunks` 含病史/家庭/主诉类高敏内容，按权限矩阵 6.2「个性化对话（带记忆）：家属 ❌、管理员 ❌」取最小权限。
+- **两道闸门串联**：闸门1 authorizer（白名单 + 本人上下文判定）→ 闸门2 `services/port.py` 的 `_bound_elder` 业务层绑定校验（generic/跨人 403）；任一闸门拒绝即 403。
+- **记忆隔离单一事实源**：`SqlMemoryRepo` 读取（`list_all`/`search`）的 WHERE 条件经 `security/guards.scoped_memory_query` 注入 `WHERE elder_id = :elder`，仓储不自拼隔离条件，空 elder 由守卫抛 `GuardViolation(403)`。证据：`test_sql_memory_scope_uses_guard_single_source`。
+- **embedding 维度校验在服务端**：1024 维红线由 `services/repos.py` 的 `_check_dim`（ValueError）→ port 转 422 `VALIDATION_ERROR`，不以 DTO 层为唯一校验点。证据：`test_port_memory_bad_dim_rejected`。
+- **状态**：闸门1 的 `authorizer.py` 白名单由成员1按裁决代码段合入；合入前两 op fail-closed 全 403、对现有功能零影响。
+
 ## 五、未闭合项（如实登记，不藏）
 
 以下均为**当前真实缺口**，不是计划完成项。写进本文是为了答辩时能说清"知道边界在哪"。
