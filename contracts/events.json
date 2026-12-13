@@ -105,6 +105,33 @@
               "title": "Expires At",
               "type": "string"
             },
+            "medication_label": {
+              "anyOf": [
+                {
+                  "maxLength": 128,
+                  "minLength": 1,
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null,
+              "title": "Medication Label"
+            },
+            "plan_id": {
+              "anyOf": [
+                {
+                  "pattern": "^[A-Za-z0-9_-]{1,64}$",
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null,
+              "title": "Plan Id"
+            },
             "purpose": {
               "enum": [
                 "medication",
@@ -117,6 +144,21 @@
               "pattern": "^[A-Za-z0-9_-]{1,64}$",
               "title": "Reference Id",
               "type": "string"
+            },
+            "schedule_times": {
+              "anyOf": [
+                {
+                  "items": {
+                    "type": "string"
+                  },
+                  "type": "array"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null,
+              "title": "Schedule Times"
             }
           },
           "required": [
