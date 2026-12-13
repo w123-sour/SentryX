@@ -1,6 +1,7 @@
 """Day02 G1 内存仓储 + Day06 绿3 正式仓储：只存本域数据，不触碰其他域的表。"""
 
-from collections.abc import Iterable, Mapping
+import math
+from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import dataclass
 from datetime import UTC, date, datetime
 from typing import Literal, Protocol, cast
@@ -11,6 +12,7 @@ from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from companion.contracts.models import Page
 from companion.domain.models import DailyReport as DailyReportRow
+from companion.domain.models import MemoryChunk as MemoryChunkRow
 from companion.domain.models import Preference as PreferenceRow
 from companion.services.api import DailyReport, Media, MediaCreate, MediaList, MediaPatch
 
@@ -375,3 +377,198 @@ class SqlDailyReportRepo:
                 row.facts_fingerprint = fingerprint
                 row.updated_at = report.updated_at or datetime.now(UTC)
             return report
+
+
+# ---------------------------------------------------------------------------
+# 长期记忆仓储（2026-12-13 冻结）：memory_chunks 表（0001 迁移 schema）。
+# 记录形状封闭五字段，embedding 不进记录（存储内政）；一切读取硬带 elder_id
+# （AGENTS.md 闸门二记忆隔离）；向量 1024 维（Vector(1024) 列），内存/SQL 同契约。
+# ---------------------------------------------------------------------------
+
+MEMORY_EMBEDDING_DIM = 1024
+
+
+@dataclass(frozen=True)
+class MemoryRecord:
+    """长期记忆一条记录；形状封闭五字段，embedding 不进记录（存储内政）。"""
+
+    chunk_id: str
+    elder_id: str
+    content: str
+    category: str | None
+    created_at: datetime
+
+
+class MemoryStore(Protocol):
+    """长期记忆仓储直调合同：内存与 DB 正式实现共用同一异步接口（裸值不包信封）。"""
+
+    async def add(
+        self,
+        elder_id: str,
+        content: str,
+        *,
+        category: str | None = None,
+        embedding: Sequence[float] | None = None,
+    ) -> MemoryRecord: ...
+
+    async def list_all(
+        self, elder_id: str, *, category: str | None = None
+    ) -> list[MemoryRecord]: ...
+
+    async def search(
+        self,
+        elder_id: str,
+        embedding: Sequence[float],
+        *,
+        limit: int = 5,
+        category: str | None = None,
+    ) -> list[MemoryRecord]: ...
+
+
+def _check_dim(embedding: Sequence[float] | None) -> None:
+    """1024 维红线：向量维度不符抛 ValueError（两实现同契约）。"""
+    if embedding is not None and len(embedding) != MEMORY_EMBEDDING_DIM:
+        raise ValueError(f"embedding 必须是 {MEMORY_EMBEDDING_DIM} 维向量")
+
+
+def _cosine_similarity(a: Sequence[float], b: Sequence[float]) -> float:
+    dot = sum(x * y for x, y in zip(a, b, strict=True))
+    return dot / (math.sqrt(sum(x * x for x in a)) * math.sqrt(sum(y * y for y in b)))
+
+
+class MemoryRepo:
+    """长期记忆内存仓储：追加写入、按人召回、余弦检索；与 SqlMemoryRepo 同契约。"""
+
+    def __init__(self) -> None:
+        self._entries: list[tuple[MemoryRecord, list[float] | None]] = []
+
+    async def add(
+        self,
+        elder_id: str,
+        content: str,
+        *,
+        category: str | None = None,
+        embedding: Sequence[float] | None = None,
+    ) -> MemoryRecord:
+        _check_dim(embedding)
+        record = MemoryRecord(
+            chunk_id=f"chunk_{uuid4().hex}",
+            elder_id=elder_id,
+            content=content,
+            category=category,
+            created_at=datetime.now(UTC),
+        )
+        self._entries.append((record, None if embedding is None else list(embedding)))
+        return record
+
+    async def list_all(self, elder_id: str, *, category: str | None = None) -> list[MemoryRecord]:
+        matched = [
+            record
+            for record, _ in self._entries
+            if record.elder_id == elder_id and (category is None or record.category == category)
+        ]
+        return sorted(matched, key=lambda r: (r.created_at, r.chunk_id))
+
+    async def search(
+        self,
+        elder_id: str,
+        embedding: Sequence[float],
+        *,
+        limit: int = 5,
+        category: str | None = None,
+    ) -> list[MemoryRecord]:
+        _check_dim(embedding)
+        query = list(embedding)
+        scored: list[tuple[float, MemoryRecord]] = []
+        for record, stored in self._entries:
+            if record.elder_id != elder_id or stored is None:
+                continue
+            if category is not None and record.category != category:
+                continue
+            scored.append((_cosine_similarity(query, stored), record))
+        # 与 pgvector cosine_distance 升序同序：相似度降序，同分按 chunk_id 稳定
+        scored.sort(key=lambda item: (-item[0], item[1].chunk_id))
+        return [record for _, record in scored[:limit]]
+
+
+def _memory_public(row: MemoryChunkRow) -> MemoryRecord:
+    return MemoryRecord(
+        chunk_id=row.chunk_id,
+        elder_id=row.elder_id,
+        content=row.content,
+        category=row.category,
+        created_at=row.created_at,
+    )
+
+
+class SqlMemoryRepo:
+    """长期记忆正式仓储：memory_chunks 表（0001 迁移 schema，hnsw vector_cosine_ops 索引）。
+
+    ORM 单一事实源（domain.models.MemoryChunk，不自建表不动别人的表）；
+    检索按 pgvector cosine_distance 升序（等价相似度降序），NULL 向量行不参与；
+    一切读取硬带 elder_id（闸门二记忆隔离在仓储层收口）。
+    """
+
+    def __init__(self, factory: async_sessionmaker[AsyncSession]) -> None:
+        self._factory = factory
+
+    async def add(
+        self,
+        elder_id: str,
+        content: str,
+        *,
+        category: str | None = None,
+        embedding: Sequence[float] | None = None,
+    ) -> MemoryRecord:
+        _check_dim(embedding)
+        record = MemoryRecord(
+            chunk_id=f"chunk_{uuid4().hex}",
+            elder_id=elder_id,
+            content=content,
+            category=category,
+            created_at=datetime.now(UTC),
+        )
+        async with self._factory() as session, session.begin():
+            session.add(
+                MemoryChunkRow(
+                    chunk_id=record.chunk_id,
+                    elder_id=record.elder_id,
+                    content=record.content,
+                    category=record.category,
+                    embedding=None if embedding is None else list(embedding),
+                    created_at=record.created_at,
+                )
+            )
+        return record
+
+    async def list_all(self, elder_id: str, *, category: str | None = None) -> list[MemoryRecord]:
+        stmt = select(MemoryChunkRow).where(MemoryChunkRow.elder_id == elder_id)
+        if category is not None:
+            stmt = stmt.where(MemoryChunkRow.category == category)
+        stmt = stmt.order_by(MemoryChunkRow.created_at, MemoryChunkRow.chunk_id)
+        async with self._factory() as session:
+            rows = (await session.scalars(stmt)).all()
+            return [_memory_public(row) for row in rows]
+
+    async def search(
+        self,
+        elder_id: str,
+        embedding: Sequence[float],
+        *,
+        limit: int = 5,
+        category: str | None = None,
+    ) -> list[MemoryRecord]:
+        _check_dim(embedding)
+        stmt = select(MemoryChunkRow).where(
+            MemoryChunkRow.elder_id == elder_id,
+            MemoryChunkRow.embedding.is_not(None),
+        )
+        if category is not None:
+            stmt = stmt.where(MemoryChunkRow.category == category)
+        stmt = stmt.order_by(
+            MemoryChunkRow.embedding.cosine_distance(list(embedding)),
+            MemoryChunkRow.chunk_id,
+        ).limit(limit)
+        async with self._factory() as session:
+            rows = (await session.scalars(stmt)).all()
+            return [_memory_public(row) for row in rows]

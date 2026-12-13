@@ -237,3 +237,330 @@ async def test_content_call_carries_trace() -> None:
         )
     assert response.status_code == 200, response.text
     assert response.json()["trace_id"] == response.headers["X-Trace-Id"]
+
+
+# ---------------------------------------------------------------------------
+# 长期记忆仓储红测段（2026-12-13）：MemoryStore 合同——追加写入、按人召回、
+# 余弦检索 top-N、类别过滤、跨人硬隔离、1024 维红线。
+# 记录形状封闭五字段（embedding 不进记录）；向量维度用本段字面量 1024 双侧守卫，
+# 实现常量漂移即红（守则3）。
+# ---------------------------------------------------------------------------
+
+from dataclasses import asdict  # noqa: E402
+
+from companion.services.repos import MemoryRepo  # noqa: E402
+
+MEMORY_DIM = 1024
+
+
+def _vec(head: list[float]) -> list[float]:
+    """1024 维测试向量：头部给定、尾部补零，构造确定的余弦序。"""
+    return head + [0.0] * (MEMORY_DIM - len(head))
+
+
+# 余弦序固定：cos(E1,E1)=1.0 > cos(E1,E2)=0.8 > cos(E1,E3)=0.0
+E1 = _vec([1.0])
+E2 = _vec([0.8, 0.6])
+E3 = _vec([0.0, 1.0])
+
+
+async def test_memory_add_list_roundtrip() -> None:
+    """add → list_all 召回同一记录；形状封闭五字段，按 (created_at, chunk_id) 升序。"""
+    repo = MemoryRepo()
+    first = await repo.add(
+        "elder_demo_a", "王阿姨喜欢越剧《红楼梦》选段", category="preference", embedding=E1
+    )
+    second = await repo.add(
+        "elder_demo_a", "李爷爷喜欢《地道战》", category="history", embedding=E3
+    )
+    assert set(asdict(first)) == {"chunk_id", "elder_id", "content", "category", "created_at"}
+    assert first.elder_id == "elder_demo_a" and first.content == "王阿姨喜欢越剧《红楼梦》选段"
+    # 同瞬写入 tie-break 按 chunk_id，相对顺序不冻结 → 集合对账；时间序在真库段确定性覆盖
+    assert set(await repo.list_all("elder_demo_a")) == {first, second}
+    assert await repo.list_all("elder_demo_a", category="history") == [second]
+
+
+async def test_memory_search_ranks_by_cosine() -> None:
+    """余弦检索按相似度降序 top-N；embedding 为空的行不参与检索。"""
+    repo = MemoryRepo()
+    top = await repo.add("elder_demo_a", "喜欢越剧", embedding=E1)
+    mid = await repo.add("elder_demo_a", "喜欢黄梅戏", embedding=E2)
+    low = await repo.add("elder_demo_a", "喜欢散步", embedding=E3)
+    await repo.add("elder_demo_a", "未向量化记忆")  # embedding=None 不参与检索
+    assert await repo.search("elder_demo_a", E1) == [top, mid, low]
+    assert await repo.search("elder_demo_a", E1, limit=2) == [top, mid]
+
+
+async def test_memory_category_filter() -> None:
+    """category 过滤：检索与召回都只命中同类目。"""
+    repo = MemoryRepo()
+    pref = await repo.add("elder_demo_a", "喜欢越剧", category="preference", embedding=E1)
+    health = await repo.add("elder_demo_a", "血压正常", category="health", embedding=E1)
+    assert await repo.search("elder_demo_a", E1, category="preference") == [pref]
+    assert await repo.list_all("elder_demo_a", category="health") == [health]
+
+
+async def test_memory_cross_elder_isolated() -> None:
+    """另一位长者的记忆互不串号：召回与检索都必须为空（闸门二红线）。"""
+    repo = MemoryRepo()
+    mine = await repo.add("elder_demo_a", "喜欢越剧", embedding=E1)
+    assert await repo.list_all("elder_demo_b") == []
+    assert await repo.search("elder_demo_b", E1) == []
+    assert await repo.list_all("elder_demo_a") == [mine]
+
+
+async def test_memory_embedding_dim_enforced() -> None:
+    """1024 维红线：写入/检索向量维度不符一律 ValueError；embedding 可空合法。"""
+    repo = MemoryRepo()
+    with pytest.raises(ValueError):
+        await repo.add("elder_demo_a", "坏向量", embedding=[0.0] * 3)
+    nullable = await repo.add("elder_demo_a", "无向量合法", embedding=None)
+    assert nullable.chunk_id
+    with pytest.raises(ValueError):
+        await repo.search("elder_demo_a", [0.0] * 3)
+
+
+# ---------------------------------------------------------------------------
+# 装配红测段（2026-12-13，缺口2）：build_services_port 记忆仓储随库形态自动切换——
+# 无 session_factory → 内存版 MemoryRepo；有 → SqlMemoryRepo；显式 memory 参数优先。
+# 仿 SupportGateway 偏好仓储口径（自动切换，无需手动选择），行为同契约。
+# ---------------------------------------------------------------------------
+
+from companion.config import get_settings  # noqa: E402
+from companion.infra.db import create_engine, create_session_factory  # noqa: E402
+from companion.services.defaults import build_services_port  # noqa: E402
+from companion.services.repos import SqlMemoryRepo  # noqa: E402
+
+
+def test_build_port_defaults_to_memory_repo() -> None:
+    """无 session_factory（演示/无库模式）：装配内存版 MemoryRepo。"""
+    port = build_services_port(get_settings())
+    assert isinstance(port._memory, MemoryRepo)
+
+
+async def test_build_port_switches_to_sql_repo_with_factory() -> None:
+    """传 session_factory：装配 SqlMemoryRepo（memory_chunks 真库仓储）。"""
+    engine = create_engine(get_settings())
+    try:
+        port = build_services_port(get_settings(), session_factory=create_session_factory(engine))
+        assert isinstance(port._memory, SqlMemoryRepo)
+    finally:
+        await engine.dispose()
+
+
+def test_build_port_explicit_memory_wins() -> None:
+    """显式传入 memory 优先于自动切换（测试注入/替换走同一参数）。"""
+    provided = MemoryRepo()
+    port = build_services_port(get_settings(), memory=provided)
+    assert port._memory is provided
+
+
+# ---------------------------------------------------------------------------
+# 记忆 operation 红测段（2026-12-13，缺口1 本域挂起）：ServicesPort
+# add_memory / search_memory 分发 + HTTP 面。红线：跨人二次校验（E20）、
+# generic 拒绝、1024 维转 422、未装配 503。HTTP 用挂起期授权缝（FakeAuth
+# 子类放行待登记操作）；authorizer 白名单（platform/authorizer.py
+# _SERVICES_OPS）回签后换真实 Authorizer 全链路，openapi 快照随合同 PR 回签。
+# ---------------------------------------------------------------------------
+
+from typing import cast  # noqa: E402
+
+from companion.platform.http import ContractError  # noqa: E402
+from companion.services.api import Memory, MemorySearch, MemoryWrite  # noqa: E402
+from companion.tests.platform_fakes import FakeAuth  # noqa: E402
+
+ALLOWED_MEMORY_OPS = frozenset({"add_memory", "search_memory"})
+
+
+class _VerifiedFakeAuth(FakeAuth):
+    """挂起期授权缝：放行记忆操作，认证出 verified 设备身份（基类 FakeAuth 只出 generic）。"""
+
+    def __init__(self, elder_id: str, allow: frozenset[str]) -> None:
+        super().__init__(role="device", allow=allow)
+        self._elder_id = elder_id
+
+    async def authenticate(self, token: str) -> AuthContext | None:
+        if not token:
+            return None
+        return AuthContext(
+            actor_id="fake",
+            role="device",
+            device_id="pad_fake",
+            elder_id=self._elder_id,
+            identity_mode="verified",
+        )
+
+
+async def test_port_add_and_search_memory() -> None:
+    """add_memory 五键形状；search_memory 余弦降序 top-N，无向量条目不参与。"""
+    port = ServicesPort(repo=MediaRepo(), memory=MemoryRepo())
+    top = cast(
+        Memory,
+        await port.execute(
+            "add_memory",
+            VERIFIED,
+            {
+                "elder_id": "elder_demo_a",
+                "body": MemoryWrite(content="喜欢越剧", category="preference", embedding=E1),
+            },
+        ),
+    )
+    mid = cast(
+        Memory,
+        await port.execute(
+            "add_memory",
+            VERIFIED,
+            {
+                "elder_id": "elder_demo_a",
+                "body": MemoryWrite(content="喜欢黄梅戏", category="preference", embedding=E2),
+            },
+        ),
+    )
+    low = cast(
+        Memory,
+        await port.execute(
+            "add_memory",
+            VERIFIED,
+            {
+                "elder_id": "elder_demo_a",
+                "body": MemoryWrite(content="喜欢散步", category="health", embedding=E3),
+            },
+        ),
+    )
+    await port.execute(
+        "add_memory",
+        VERIFIED,
+        {"elder_id": "elder_demo_a", "body": MemoryWrite(content="未向量化记忆")},
+    )
+    assert set(top.model_dump()) == {"chunk_id", "elder_id", "content", "category", "created_at"}
+    assert top.elder_id == "elder_demo_a" and top.content == "喜欢越剧"
+    found = cast(
+        list[Memory],
+        await port.execute(
+            "search_memory",
+            VERIFIED,
+            {"elder_id": "elder_demo_a", "body": MemorySearch(embedding=E1)},
+        ),
+    )
+    assert [item.chunk_id for item in found] == [top.chunk_id, mid.chunk_id, low.chunk_id]
+    limited = cast(
+        list[Memory],
+        await port.execute(
+            "search_memory",
+            VERIFIED,
+            {"elder_id": "elder_demo_a", "body": MemorySearch(embedding=E1, limit=2)},
+        ),
+    )
+    assert [item.chunk_id for item in limited] == [top.chunk_id, mid.chunk_id]
+
+
+async def test_port_memory_generic_rejected() -> None:
+    """generic 会话无 elder_id：读写记忆一律 403 FORBIDDEN（与偏好同语义）。"""
+    port = ServicesPort(repo=MediaRepo(), memory=MemoryRepo())
+    with pytest.raises(ContractError) as failure:
+        await port.execute(
+            "add_memory",
+            GENERIC,
+            {"elder_id": "elder_demo_a", "body": MemoryWrite(content="x")},
+        )
+    assert failure.value.status_code == 403 and failure.value.code == "FORBIDDEN"
+    with pytest.raises(ContractError):
+        await port.execute(
+            "search_memory",
+            GENERIC,
+            {"elder_id": "elder_demo_a", "body": MemorySearch(embedding=E1)},
+        )
+
+
+async def test_port_memory_cross_person_rejected() -> None:
+    """路径 elder_id 与服务端绑定不一致：业务层二次校验 403（E20 教训）。"""
+    port = ServicesPort(repo=MediaRepo(), memory=MemoryRepo())
+    with pytest.raises(ContractError) as failure:
+        await port.execute(
+            "add_memory",
+            VERIFIED,
+            {"elder_id": "elder_demo_b", "body": MemoryWrite(content="x")},
+        )
+    assert failure.value.status_code == 403 and failure.value.code == "FORBIDDEN"
+    with pytest.raises(ContractError):
+        await port.execute(
+            "search_memory",
+            VERIFIED,
+            {"elder_id": "elder_demo_b", "body": MemorySearch(embedding=E1)},
+        )
+
+
+async def test_port_memory_bad_dim_rejected() -> None:
+    """维度红线在边界转 422 VALIDATION_ERROR：1024 维不符不落库。"""
+    port = ServicesPort(repo=MediaRepo(), memory=MemoryRepo())
+    with pytest.raises(ContractError) as failure:
+        await port.execute(
+            "add_memory",
+            VERIFIED,
+            {"elder_id": "elder_demo_a", "body": MemoryWrite(content="x", embedding=[0.0] * 3)},
+        )
+    assert failure.value.status_code == 422 and failure.value.code == "VALIDATION_ERROR"
+    with pytest.raises(ContractError):
+        await port.execute(
+            "search_memory",
+            VERIFIED,
+            {"elder_id": "elder_demo_a", "body": MemorySearch(embedding=[0.0] * 3)},
+        )
+
+
+async def test_port_memory_unavailable_without_store() -> None:
+    """未装配 MemoryStore：503 DEPENDENCY_UNAVAILABLE（fail-closed，不冒充可用）。"""
+    port = ServicesPort(repo=MediaRepo())
+    with pytest.raises(ContractError) as failure:
+        await port.execute(
+            "add_memory",
+            VERIFIED,
+            {"elder_id": "elder_demo_a", "body": MemoryWrite(content="x")},
+        )
+    assert failure.value.status_code == 503 and failure.value.code == "DEPENDENCY_UNAVAILABLE"
+
+
+async def test_http_memory_write_then_search() -> None:
+    """HTTP 全链路（挂起期授权缝）：写入 → 检索，形状封闭五键、trace 对齐。"""
+    app = create_app(
+        authorizer=_VerifiedFakeAuth("elder_demo_a", ALLOWED_MEMORY_OPS),
+        domain_ports={"services": ServicesPort(repo=MediaRepo(), memory=MemoryRepo())},
+    )
+    async with AsyncClient(transport=ASGITransport(app=app), base_url="https://test") as client:
+        headers = {"Authorization": "Bearer fake-token"}
+        written = await client.post(
+            "/api/v1/elders/elder_demo_a/memories",
+            headers=headers,
+            json={
+                "content": "王阿姨喜欢越剧《红楼梦》选段",
+                "category": "preference",
+                "embedding": E1,
+            },
+        )
+        assert written.status_code == 200, written.text
+        record = written.json()["data"]
+        assert set(record) == {"chunk_id", "elder_id", "content", "category", "created_at"}
+        found = await client.post(
+            "/api/v1/elders/elder_demo_a/memories/search",
+            headers=headers,
+            json={"embedding": E1, "limit": 5},
+        )
+        assert found.status_code == 200, found.text
+        assert [item["chunk_id"] for item in found.json()["data"]] == [record["chunk_id"]]
+        assert found.json()["trace_id"] == found.headers["X-Trace-Id"]
+
+
+async def test_http_memory_cross_person_403() -> None:
+    """HTTP 跨人 403：路径 elder_id 与设备绑定不一致，业务层二次校验拒绝（E20 教训）。"""
+    app = create_app(
+        authorizer=_VerifiedFakeAuth("elder_demo_a", ALLOWED_MEMORY_OPS),
+        domain_ports={"services": ServicesPort(repo=MediaRepo(), memory=MemoryRepo())},
+    )
+    async with AsyncClient(transport=ASGITransport(app=app), base_url="https://test") as client:
+        response = await client.post(
+            "/api/v1/elders/elder_demo_b/memories",
+            headers={"Authorization": "Bearer fake-token"},
+            json={"content": "别人家的记忆", "embedding": E1},
+        )
+    assert response.status_code == 403
+    assert response.json()["error"]["code"] == "FORBIDDEN"
