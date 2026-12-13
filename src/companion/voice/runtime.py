@@ -118,6 +118,9 @@ class SpeechRuntime:
         self.on_call_response = on_call_response
         self._channels: dict[str, DeviceChannel] = {}
         self._owners: dict[str, str] = {}
+        # G3：每设备最后一条未终态来电（call.requested.v1 信封）。
+        # 响铃中断线重连后按原 call_id 回放；回执/过期/换绑/撤销时清除。
+        self._pending_calls: dict[str, dict[str, Any]] = {}
         self._closed = False
         self._lock = asyncio.Lock()
         # E13：后台重试任务句柄；aclose 时统一取消，避免遗留任务在关闭后访问已释放资源
@@ -215,6 +218,8 @@ class SpeechRuntime:
             if current and not current.closed:
                 if current.binding_version == binding_version:
                     return current
+                # 换绑：旧长者的未决来电不能回放给新绑定的人
+                self._pending_calls.pop(device_id, None)
                 await self._close_channel(current, "binding_changed")
             uid = self.uid_for(device_id)
             ws = await self._connect(self.config.signaling_url)
@@ -502,6 +507,8 @@ class SpeechRuntime:
 
         不抛异常——bind_device 已提交数据库，不能因语音关闭失败而让业务请求 500。
         """
+        # 撤销即失效：未决来电一并清除，不能回放给撤销后的设备
+        self._pending_calls.pop(device_id, None)
         channel = self._channels.get(device_id)
         if channel is None:
             return
@@ -514,6 +521,20 @@ class SpeechRuntime:
         task.add_done_callback(self._close_retries.discard)
 
     # ---------- 主动推送（U5 来电） ----------
+
+    @staticmethod
+    def _call_expired(event: dict[str, Any]) -> bool:
+        """G4：expires_at 已过的来电不再下发。解析失败按未过期处理（fail-open）。"""
+        raw = (event.get("payload") or {}).get("expires_at")
+        if not raw:
+            return False
+        try:
+            expires = datetime.fromisoformat(str(raw))
+        except ValueError:
+            return False
+        if expires.tzinfo is None:
+            expires = expires.replace(tzinfo=UTC)
+        return datetime.now(UTC) >= expires
 
     async def push_event(self, device_id: str, event: dict[str, Any]) -> bool:
         """把服务端事件（call.requested.v1 等）推到在线平板。
@@ -529,8 +550,21 @@ class SpeechRuntime:
                 event.get("event_type"),
             )
             return False
+        is_call = event.get("event_type") == "call.requested.v1"
+        if is_call and self._call_expired(event):
+            # G4：过期不下发、不记未决。care 调度侧自身有 expires_at 闸门，
+            # 返回 False 不会造成无限重发。
+            LOG.info(
+                "push_event 丢弃已过期来电 device=%s call_id=%s",
+                device_id,
+                (event.get("payload") or {}).get("call_id"),
+            )
+            return False
         try:
             await channel.client.send_text(json.dumps(event, ensure_ascii=False))
+            if is_call:
+                # G3：记住未决来电，重连后回放；同设备新来电覆盖旧的（旧尝试已失效）
+                self._pending_calls[device_id] = event
             LOG.info("push_event 成功 device=%s event_type=%s", device_id, event.get("event_type"))
             return True
         except Exception:
@@ -573,6 +607,25 @@ class SpeechRuntime:
                             "candidates": candidates,
                         }
                     )
+                )
+        # G3：响铃中断线重连——回放未决来电（原 call_id 不变，平板按台账幂等）。
+        # 已过期则清除不再回放；终态回执早已清掉未决，不会重响。
+        pending = self._pending_calls.get(actor.device_id)
+        if pending is not None:
+            if self._call_expired(pending):
+                self._pending_calls.pop(actor.device_id, None)
+                LOG.info(
+                    "未决来电已过期，重连不再回放 device=%s call_id=%s",
+                    actor.device_id,
+                    (pending.get("payload") or {}).get("call_id"),
+                )
+            else:
+                with suppress(Exception):
+                    await socket.send_text(json.dumps(pending, ensure_ascii=False))
+                LOG.info(
+                    "重连回放未决来电 device=%s call_id=%s",
+                    actor.device_id,
+                    (pending.get("payload") or {}).get("call_id"),
                 )
         try:
             while True:
@@ -640,6 +693,13 @@ class SpeechRuntime:
             except ValidationError:
                 LOG.warning("来电回执不符合契约，已丢弃 session=%s", channel.session_id)
                 return True
+            # G3：回执即终态——只清 call_id 匹配的那条未决，
+            # 迟到的旧回执不能误清新一轮来电
+            pending = self._pending_calls.get(channel.device_id)
+            if pending is not None and (pending.get("payload") or {}).get("call_id") == payload.get(
+                "call_id"
+            ):
+                self._pending_calls.pop(channel.device_id, None)
             LOG.info(
                 "来电回执 call_id=%s status=%s device_id=%s",
                 payload.get("call_id"),

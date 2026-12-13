@@ -15,6 +15,7 @@ import { createPlayer } from './player.js';
 import { createPadAvatar } from './avatar.js';
 import { FEATURES, PENDING_NOTES } from './features.js';
 import { getDeviceCredential } from './credentials.js';
+import { createCallLog, decideCall } from './call-log.js';
 
 const $ = id => document.getElementById(id);
 const DEBUG = new URLSearchParams(location.search).get('debug') === '1';
@@ -426,6 +427,8 @@ async function processInput(clean, turnId) {
 
 // ---------- 来电（提醒推送；链路未接通时仅联调可触发） ----------
 let activeCall = null;
+// call_id 幂等台账：终态复用不重响、刷新不丢（G2）；过期不再冒充 declined（G4）
+const callLog = createCallLog();
 function handleIncomingCall(payload, debugExtras) {
     const featureKey = payload.purpose === 'medication' ? 'reminderCallPush' : 'healthScheduledCall';
     if (!FEATURES[featureKey] && !debugExtras) {
@@ -433,10 +436,18 @@ function handleIncomingCall(payload, debugExtras) {
         return;
     }
     const traceId = payload.__traceId;  // voice.js 88 行透传过来的信封 trace_id
-    if (payload.expires_at && new Date(payload.expires_at) < new Date()) {
-        voice.sendEvent('call.response.v1', { call_id: payload.call_id, status: 'declined' }, traceId);
+    const decision = decideCall(payload, { log: callLog, activeCallId: activeCall?.payload.call_id ?? null });
+    if (decision === 'ignore') {
+        debugLog(`来电 ${payload.call_id} 已处理或正在响铃，忽略重放`);
         return;
     }
+    if (decision === 'expired') {
+        // 过期 ≠ 拒接：不回 declined（那会把"没送达"记成"长者拒接"），静默丢弃
+        callLog.mark(payload.call_id, 'expired');
+        debugLog(`来电 ${payload.call_id} 已过期，丢弃`);
+        return;
+    }
+    callLog.mark(payload.call_id, 'ringing');
     lastActiveAt = Date.now();
     leaveIdle(); // 待机时钟页上有来电：回到主界面响铃
     activeCall = { payload, extras: debugExtras, traceId };
@@ -448,6 +459,7 @@ function handleIncomingCall(payload, debugExtras) {
 
 $('btn-call-accept').addEventListener('click', () => {
     if (!activeCall) return;
+    callLog.mark(activeCall.payload.call_id, 'accepted');
     voice.sendEvent('call.response.v1', { call_id: activeCall.payload.call_id, status: 'accepted' }, activeCall.traceId);
     $('call-overlay').hidden = true;
     const { payload, extras } = activeCall;
@@ -457,6 +469,7 @@ $('btn-call-accept').addEventListener('click', () => {
 });
 $('btn-call-decline').addEventListener('click', () => {
     if (!activeCall) return;
+    callLog.mark(activeCall.payload.call_id, 'declined');
     voice.sendEvent('call.response.v1', { call_id: activeCall.payload.call_id, status: 'declined' }, activeCall.traceId);
     $('call-overlay').hidden = true;
     activeCall = null;
