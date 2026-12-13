@@ -1,0 +1,98 @@
+{
+  "pass": true,
+  "models": [
+    {
+      "name": "xiaoban（默认）",
+      "file": "xiaoban.vrm",
+      "loaded": true,
+      "box": {
+        "minY": 0,
+        "maxY": 1.685,
+        "width": 1.345
+      },
+      "headY": 1.397,
+      "dist": 3.387,
+      "targetY": 0.876,
+      "frustumTop": 1.912,
+      "frustumBottom": -0.159,
+      "headInside": true,
+      "fullInside": true,
+      "waving": false,
+      "blinking": true,
+      "yawDeg": 0,
+      "buffer": "320x440",
+      "pass": true
+    },
+    {
+      "name": "yoimiya（孙女）",
+      "file": "yoimiya.vrm",
+      "loaded": true,
+      "box": {
+        "minY": 0.002,
+        "maxY": 1.648,
+        "width": 1.441
+      },
+      "headY": 1.307,
+      "dist": 3.63,
+      "targetY": 0.858,
+      "frustumTop": 1.968,
+      "frustumBottom": -0.252,
+      "headInside": true,
+      "fullInside": true,
+      "waving": false,
+      "blinking": true,
+      "yawDeg": 0,
+      "buffer": "320x440",
+      "pass": true
+    },
+    {
+      "name": "jingyuan（老同事）",
+      "file": "jingyuan.vrm",
+      "loaded": true,
+      "box": {
+        "minY": -0.003,
+        "maxY": 1.946,
+        "width": 1.737
+      },
+      "headY": 1.684,
+      "dist": 4.375,
+      "targetY": 1.011,
+      "frustumTop": 2.348,
+      "frustumBottom": -0.327,
+      "headInside": true,
+      "fullInside": true,
+      "waving": false,
+      "blinking": true,
+      "yawDeg": 0,
+      "buffer": "320x440",
+      "pass": true
+    }
+  ],
+  "life": {
+    "pass": true,
+    "per": [
+      {
+        "name": "xiaoban（默认）",
+        "waveDuring": true,
+        "waveAfter": false,
+        "yawDrag": 22.9,
+        "yawBack": 0.1
+      },
+      {
+        "name": "yoimiya（孙女）",
+        "waveDuring": true,
+        "waveAfter": false,
+        "yawDrag": 22.9,
+        "yawBack": 0
+      },
+      {
+        "name": "jingyuan（老同事）",
+        "waveDuring": true,
+        "waveAfter": false,
+        "yawDrag": 22.9,
+        "yawBack": 0
+      }
+    ],
+    "blinkEventsIn9s": 8
+  }
+}

@@ -1,0 +1,149 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>取景回归探针 · 颐养小伴</title>
+<style>
+    body { margin: 0; padding: 16px; background: #201a15; color: #ede4d6; font: 14px/1.5 system-ui, sans-serif; }
+    h1 { font-size: 16px; margin: 0 0 12px; }
+    .row { display: flex; gap: 16px; flex-wrap: wrap; }
+    .cell { width: 320px; }
+    .stage { position: relative; width: 320px; height: 440px; overflow: hidden; border-radius: 12px;
+             background: linear-gradient(180deg, #FFF9F0, #F7EBDA); }
+    .stage > div.holder { position: absolute; inset: 0; }
+    .stage canvas { width: 100%; height: 100%; display: block; }
+    .fb { position: absolute; inset: 0; display: grid; place-items: center; font-size: 48px; }
+    .fb[hidden] { display: none; }
+    .cap { margin-top: 6px; font-size: 12px; white-space: pre-wrap; }
+    table { border-collapse: collapse; margin-top: 14px; font-size: 12px; }
+    td, th { border: 1px solid #57493c; padding: 4px 8px; text-align: left; }
+    .ok { color: #7fd18c; } .bad { color: #ff8f8f; }
+</style>
+</head>
+<body>
+<h1>取景回归探针：三模型全身入镜断言（headInside &amp;&amp; fullInside）</h1>
+<div class="row" id="row"></div>
+<table id="tbl"><thead><tr><th>模型</th><th>包围盒顶/底(m)</th><th>视锥顶/底(m)</th><th>头骨(m)</th><th>缓冲(px)</th><th>结论</th></tr></thead><tbody></tbody></table>
+<script type="module">
+import { createPadAvatar } from '/pad/js/avatar.js';
+
+const CASES = [
+    { name: 'xiaoban（默认）', ref: null },
+    { name: 'yoimiya（孙女）', ref: 'vrm/granddaughter.vrm' },
+    { name: 'jingyuan（老同事）', ref: 'vrm/colleague.vrm' },
+];
+const row = document.getElementById('row');
+const tbody = document.querySelector('#tbl tbody');
+const avatars = CASES.map((c) => {
+    const cell = document.createElement('div');
+    cell.className = 'cell';
+    const stage = document.createElement('div');
+    stage.className = 'stage';
+    const holder = document.createElement('div');
+    holder.className = 'holder';
+    const fb = document.createElement('div');
+    fb.className = 'fb';
+    fb.textContent = '🌿';
+    stage.append(holder, fb);
+    const cap = document.createElement('div');
+    cap.className = 'cap';
+    cap.textContent = c.name + ' 加载中…';
+    cell.append(stage, cap);
+    row.append(cell);
+    const avatar = createPadAvatar(holder, fb);
+    avatar.setModel(c.ref);
+    return { ...c, avatar, cap, holder };
+});
+
+function snapshot() {
+    return avatars.map((a) => {
+        const d = a.avatar.framingDebug();
+        const canvas = a.holder.querySelector('canvas');
+        return {
+            name: a.name, ...d,
+            buffer: canvas ? canvas.width + 'x' + canvas.height : null,
+            pass: !!(d.loaded && d.headInside && d.fullInside),
+        };
+    });
+}
+function paint(models) {
+    tbody.innerHTML = '';
+    for (const m of models) {
+        const tr = document.createElement('tr');
+        const cls = m.pass ? 'ok' : 'bad';
+        tr.innerHTML = '<td>' + m.name + '</td>'
+            + '<td>' + (m.box ? m.box.maxY + ' / ' + m.box.minY : '—') + '</td>'
+            + '<td>' + (m.loaded ? m.frustumTop + ' / ' + m.frustumBottom : '—') + '</td>'
+            + '<td>' + (m.headY ?? '—') + '</td>'
+            + '<td>' + (m.buffer || '—') + '</td>'
+            + '<td class="' + cls + '">' + (m.loaded ? (m.pass ? 'PASS' : 'FAIL') : '加载中') + '</td>';
+        tbody.append(tr);
+    }
+    avatars.forEach((a, i) => {
+        const m = models[i];
+        a.cap.textContent = a.name + '\n' + (m.loaded
+            ? '盒顶 ' + m.box.maxY + 'm / 视锥顶 ' + m.frustumTop + 'm / 缓冲 ' + m.buffer
+            : '加载中…');
+    });
+}
+const timer = setInterval(() => {
+    const models = snapshot();
+    paint(models);
+    if (models.every((m) => m.loaded)) {
+        clearInterval(timer);
+        runLifeTests().then((life) => {
+            window.__framingResult = {
+                pass: models.every((m) => m.pass) && life.pass,
+                models, life,
+            };
+        });
+    }
+}, 500);
+
+// P1 断言：点按挥手（触发/回落）、眨眼（9 秒内至少一次）、限角环绕（转体/回正）
+async function runLifeTests() {
+    const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+    const per = [];
+    for (const a of avatars) {
+        const canvas = a.holder.querySelector('canvas');
+        const r = canvas.getBoundingClientRect();
+        const opt = { clientX: r.x + r.width / 2, clientY: r.y + r.height / 2, pointerId: 7, bubbles: true, isPrimary: true };
+        canvas.dispatchEvent(new PointerEvent('pointerdown', opt));
+        canvas.dispatchEvent(new PointerEvent('pointerup', opt));
+        const waveDuring = a.avatar.framingDebug().waving;
+        await sleep(1700);
+        const waveAfter = a.avatar.framingDebug().waving;
+        canvas.dispatchEvent(new PointerEvent('pointerdown', { ...opt, pointerId: 8 }));
+        canvas.dispatchEvent(new PointerEvent('pointermove', { ...opt, pointerId: 8, clientX: opt.clientX + 80 }));
+        canvas.dispatchEvent(new PointerEvent('pointerup', { ...opt, pointerId: 8, clientX: opt.clientX + 80 }));
+        await sleep(700);
+        const yawDrag = a.avatar.framingDebug().yawDeg;
+        canvas.dispatchEvent(new PointerEvent('pointerdown', { ...opt, pointerId: 9 }));
+        canvas.dispatchEvent(new PointerEvent('pointermove', { ...opt, pointerId: 9, clientX: opt.clientX - 80 }));
+        canvas.dispatchEvent(new PointerEvent('pointerup', { ...opt, pointerId: 9, clientX: opt.clientX - 80 }));
+        await sleep(700);
+        const yawBack = a.avatar.framingDebug().yawDeg;
+        per.push({ name: a.name, waveDuring, waveAfter, yawDrag, yawBack });
+    }
+    let blinks = 0;
+    const last = avatars.map(() => false);
+    for (let i = 0; i < 90; i++) {
+        avatars.forEach((a, k) => {
+            const b = a.avatar.framingDebug().blinking;
+            if (b && !last[k]) blinks++;
+            last[k] = b;
+        });
+        await sleep(100);
+    }
+    const pass = per.every((p) => p.waveDuring && !p.waveAfter && p.yawDrag > 5 && Math.abs(p.yawBack) < 2) && blinks >= 1;
+    return { pass, per, blinkEventsIn9s: blinks };
+}
+setTimeout(() => {
+    if (!window.__framingResult) {
+        window.__framingResult = { pass: false, timeout: true, models: snapshot() };
+    }
+}, 60000);
+</script>
+</body>
+</html>

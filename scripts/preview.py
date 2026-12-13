@@ -66,6 +66,21 @@ def http_response(status: int, body: bytes, ctype: str) -> bytes:
     return head + body
 
 
+def module_mtime(file: Path, seen: set[Path] | None = None) -> int:
+    """模块图最大 mtime：只改 avatar.js 也要让入口 main.js 的版本号变化，
+    否则浏览器沿用缓存的旧入口响应体（里面还是裸 import），永远拿旧模块。"""
+    seen = seen if seen is not None else set()
+    if file in seen or not file.is_file():
+        return 0
+    seen.add(file)
+    newest = int(file.stat().st_mtime)
+    for ref in re.findall(
+        r"(?:from\s*|import\s*\(\s*)['\"](\.\.?/[^'\"]+\.js)['\"]", file.read_text("utf-8")
+    ):
+        newest = max(newest, module_mtime((file.parent / ref).resolve(), seen))
+    return newest
+
+
 def bust_assets(body: bytes, base: Path) -> bytes:
     """给 index.html 的本地 src/href 挂 mtime 版本号。
 
@@ -82,9 +97,28 @@ def bust_assets(body: bytes, base: Path) -> bytes:
         target = (base / path).resolve()
         if not target.is_file():
             return m.group(0)
-        return f'{attr}="{path}?v={int(target.stat().st_mtime)}"'
+        return f'{attr}="{path}?v={module_mtime(target)}"'
 
     return re.sub(r'(src|href)="([^"]+)"', repl, text).encode("utf-8")
+
+
+def bust_imports(body: bytes, base: Path) -> bytes:
+    """给 JS 的相对 import 挂 mtime 版本号。
+
+    index.html 的版本号覆盖不到模块图：main.js 里 import './avatar.js' 仍是裸 URL，
+    浏览器模块缓存会一直拿旧文件。逐条挂版本号后，改任何模块重载即新。
+    """
+    text = body.decode("utf-8")
+
+    def repl(m: re.Match[str]) -> str:
+        head, quote, ref = m.group(1), m.group(2), m.group(3)
+        target = (base / ref).resolve()
+        if not target.is_file():
+            return m.group(0)
+        return f"{head}{quote}{ref}?v={module_mtime(target)}{quote}"
+
+    pattern = r"(from\s*|import\s*\(\s*)(['\"])(\.\.?/[^'\"]+\.js)\2"
+    return re.sub(pattern, repl, text).encode("utf-8")
 
 
 def serve_static(path: str) -> bytes:
@@ -109,6 +143,8 @@ def serve_static(path: str) -> bytes:
     body = file.read_bytes()
     if file.name == "index.html":
         body = bust_assets(body, file.parent)
+    elif file.suffix == ".js":
+        body = bust_imports(body, file.parent)
     ctype = mimetypes.guess_type(str(file))[0] or "application/octet-stream"
     if ctype.startswith("text/") or ctype in ("text/javascript", "application/json"):
         ctype += "; charset=utf-8"
