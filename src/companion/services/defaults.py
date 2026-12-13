@@ -1,7 +1,7 @@
 """Day06 装配收口：生产 ServicesPort 工厂——main.py 只调 build_services_port，不放业务细节。
 
-外部依赖一律可替换：TTS 走 config.tts_adapter 档位；成员 3 DailyFact 直调（Day07 接真）
-缺省挂空事实实现——只报"无记录"，绝不伪造事实（红线：不写虚假完成）。
+TTS 走 config.tts_adapter 档位。数据库模式由 lifespan 注入 Care 日报事实源，
+内存演示缺省返回空事实。
 """
 
 from collections.abc import Mapping, Sequence
@@ -86,7 +86,7 @@ TEACHING_ASSET_FILES: dict[str, str] = {
 
 
 class EmptyDailyFactsGateway:
-    """过渡装配：成员 3 真实 DailyFact 直调（Day07）接上前，只报"无记录"，不伪造事实。"""
+    """没有 Care 数据源的内存演示只报无记录。"""
 
     async def daily_facts(
         self, elder_id: str, business_date: date
@@ -115,7 +115,7 @@ def build_services_port(
     - 偏好/日报仓储随库形态切换：传 session_factory → SqlPreferenceRepo / SqlDailyReportRepo
       （0006 表 + 0012 facts_fingerprint 列）；否则内存版（演示/无库模式），行为同契约。
     - TTS 缺省走 `get_tts_adapter(settings)`（config.tts_adapter mock|real 档位）。
-    - care 缺省挂 EmptyDailyFactsGateway：Day07 成员 3 真实 DailyFact 直调经此参数一行替换。
+    - 数据库模式由 main.lifespan 传入 care；空事实实现仅作无数据源时的默认值。
     - 音频字节仍留进程内存（无字节表、不建新表）：跨进程缺音频时按"补音频不升版"
       口径重合成恢复；模拟通知不进装配（Day09 接 MCP）。
     """
