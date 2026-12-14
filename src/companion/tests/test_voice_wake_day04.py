@@ -91,3 +91,51 @@ def test_build_engine_disabled_without_model() -> None:
 
     assert module.build_wake_engine("", "kws.txt", 0.25) is None
     assert module.build_wake_engine("missing-dir", "missing.txt", 0.25) is None
+
+
+async def test_resleep_returns_to_standby_and_rebuilds_wake_stream() -> None:
+    """F1 回归：stopped 回睡后 awake=False、wake_stream 重建，音频重新只进 KWS。"""
+    module = _load_signaling()
+    service = _service(_FakeWake([False, True]))
+    ws = _Ws()
+    old_stream = object()
+    session = module.Session(
+        device_code="pad_01",
+        pc=object(),
+        asr=object(),
+        device_id="pad_01",
+        ws=ws,
+        wake_stream=old_stream,
+        awake=True,
+    )
+
+    service._resleep(session)
+
+    assert session.awake is False
+    assert session.wake_stream is not old_stream
+    # 回睡后未命中音频不得进 ASR；命中才放行（与待机首轮同语义）
+    assert await service._gate_wake(session, b"\x00\x00") is False
+    assert session.awake is False
+    assert await service._gate_wake(session, b"\x00\x00") is False
+    assert session.awake is True
+
+
+async def test_resleep_idempotent_when_already_asleep() -> None:
+    """重复 stopped 安全：已待机时不重建 wake_stream、不抛异常。"""
+    module = _load_signaling()
+    service = _service(_FakeWake([]))
+    stream = object()
+    session = module.Session(
+        device_code="pad_01",
+        pc=object(),
+        asr=object(),
+        device_id="pad_01",
+        ws=_Ws(),
+        wake_stream=stream,
+        awake=False,
+    )
+
+    service._resleep(session)
+
+    assert session.awake is False
+    assert session.wake_stream is stream

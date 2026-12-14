@@ -668,7 +668,8 @@ class SpeechRuntime:
         try:
             while True:
                 text = await socket.receive_text()
-                # 播放回执与取消由 companion 就地处理，不转发给语音上游
+                # 播放回执由 companion 就地处理；stopped 取消就地消费后还需透传上游
+                # （8765 据此回睡），interrupted 不透传（对话继续，不能回睡）
                 if await self._handle_client_event(channel, text):
                     continue
                 await channel.ws.send(text)
@@ -679,7 +680,11 @@ class SpeechRuntime:
             await self._close_channel(channel, "client_disconnected")
 
     async def _handle_client_event(self, channel: DeviceChannel, text: str) -> bool:
-        """处理平板上报的控制事件；返回 True 表示已消费，不再透传上游。"""
+        """处理平板上报的控制事件；返回 True 表示已消费。
+
+        stopped 取消在就地消费之外透传上游一次（触发 8765 回睡）；
+        其余事件（播放回执、interrupted 取消）不透传。
+        """
         try:
             event = json.loads(text)
         except ValueError:
@@ -707,6 +712,14 @@ class SpeechRuntime:
                 payload.get("reason"),
                 channel.session_id,
             )
+            if payload.get("reason") == "stopped":
+                # F1 修复：stopped 必须通知 8765 回睡（待机音频只进 KWS）。
+                # 此前就地消费不透传，代理路径回睡分支不可达→唤醒后门常开。
+                # interrupted 是「新回答替换旧回答」，对话继续，不透传。
+                try:
+                    await channel.ws.send(text)
+                except Exception:
+                    LOG.warning("stopped 取消透传上游失败 session=%s", channel.session_id)
             return True
         if event_type == "speech.playback.v1":
             try:
