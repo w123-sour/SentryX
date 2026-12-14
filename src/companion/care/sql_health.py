@@ -344,9 +344,7 @@ class SqlHealth:
                     WorkOrder.source_event_id == _health_event_id(row.record_id)
                 )
             )
-            result = _record_from_row(
-                row, order_id=order_id, hospital_receipt=hospital_receipt
-            )
+            result = _record_from_row(row, order_id=order_id, hospital_receipt=hospital_receipt)
             scope.save(session, body, result)
             return result
 
