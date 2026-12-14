@@ -995,6 +995,17 @@ async function startHumanCallFlow(status) {
         audio.play().catch(() => {});
     };
     humanCall = { pc, callId, roomId, stream, startedAt: Date.now() };
+    // 护工挂断 → 8765 房间销毁 → 本地 pc 断开，自动收尾提示（否则一直停在"接通中"）
+    pc.onconnectionstatechange = () => {
+        if ((pc.connectionState === 'disconnected' || pc.connectionState === 'failed')
+            && humanCall && humanCall.pc === pc) {
+            closeHumanCall('hangup_staff');
+            // 对端挂断时模态框可能还开着，一并收掉并复原按钮，避免卡在"正在接通"
+            $('sos-confirm').textContent = '是的，请人过来';
+            $('sos-modal').hidden = true;
+            addBubble('护工已挂断通话。', 'avatar');
+        }
+    };
 
     const offer = await pc.createOffer();
     await pc.setLocalDescription(offer);

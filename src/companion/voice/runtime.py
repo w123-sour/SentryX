@@ -806,6 +806,19 @@ class SpeechRuntime:
             if self._closed:
                 raise SpeechError("SPEECH_UNAVAILABLE", "语音运行时已关闭")
             channel = self._bridge_channels.get(key)
+            if channel is not None and not channel.closed and channel.room_id != room_id:
+                # 上一通没走 /rtc/bridge/close（前端漏调、崩溃、刷新页面）时旧房间会残留。
+                # 这里主动收掉旧通道再建新的，避免第二通被"同一身份在两房间"拒绝。
+                LOG.info(
+                    "桥接身份换房，先清理旧通道 role=%s actor=%s old=%s new=%s",
+                    role,
+                    actor_id,
+                    channel.room_id,
+                    room_id,
+                )
+                self._bridge_channels.pop(key, None)
+                await self._close_bridge_channel(channel)
+                channel = None
             if channel is None or channel.closed:
                 uid = f"{role}-{actor_id}"
                 ws = await self._connect(self.config.signaling_url)
@@ -815,8 +828,6 @@ class SpeechRuntime:
                 )
                 channel.reader = asyncio.create_task(self._bridge_read(channel))
                 self._bridge_channels[key] = channel
-            elif channel.room_id != room_id:
-                raise SpeechError("SESSION_FORBIDDEN", "同一身份不能在两个通话房间里")
         if channel.answer is not None and not channel.answer.done():
             raise SpeechError("RTC_BUSY", "该身份已有待完成的协商")
         channel.answer = asyncio.get_running_loop().create_future()
