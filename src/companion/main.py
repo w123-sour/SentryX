@@ -641,6 +641,12 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
             work_order_scope=repo.active_work_order_scope,
             elder_scope=repo.active_elder_scope,
             building_of_room=repo.building_of_room,
+            push_staff_call=(
+                _speech.push_staff_event if _speech is not None else None
+            ),
+            online_staff=(
+                _speech.online_staff_ids if _speech is not None else None
+            ),
         )
         app.state.domain_ports["platform"] = PlatformPort(
             repo,
@@ -693,6 +699,9 @@ def create_app(
     app.state.uses_default_authorizer = authorizer is _default_authorizer
     app.state.domain_ports = dict(domain_ports or {})
     app.state.signaling_port = signaling_port
+    # 真人通话：护工通知 WS 需要拿到 SpeechRuntime（signaling_port 的生产实现）。
+    # 用 getattr 兜底，测试注入的 mock 没有 push_staff_event 时不影响启动。
+    app.state.speech_runtime = signaling_port
     app.state.care_reminder_job = care_reminder_job
     app.state.signaling_origins = frozenset(signaling_origins)
     install_http(app)

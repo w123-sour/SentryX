@@ -80,9 +80,52 @@ class SignalingPort(Protocol):
 
 router = APIRouter(tags=["voice"])
 DEVICES = ("device",)
+# 真人通话端点：device（长者）与 staff（护工）都能进；有 room_id 才走桥接。
+HUMAN_CALLERS = ("device", "staff")
 expose(router, "voice", "POST", "/rtc/offer", "rtc_offer", OfferOut, body=OfferIn, roles=DEVICES)
 expose(router, "voice", "POST", "/rtc/ice", "rtc_ice", IceOut, body=IceIn, roles=DEVICES)
 expose(router, "voice", "DELETE", "/rtc/session/{session_id}", "rtc_close", Closed, roles=DEVICES)
+
+
+class BridgeOfferIn(Contract):
+    sdp: str = Field(min_length=1, max_length=65536)
+    room_id: Id
+    type: Literal["offer"]
+
+
+class BridgeOfferOut(Contract):
+    sdp: str
+    room_id: Id
+    type: Literal["answer"]
+
+
+class BridgeIceIn(Contract):
+    room_id: Id
+    candidate: Candidate
+
+
+class BridgeIceOut(Contract):
+    room_id: Id
+    accepted: bool
+
+
+class BridgeCloseOut(Contract):
+    room_id: Id
+    closed: bool
+
+
+expose(
+    router, "voice", "POST", "/rtc/bridge/offer", "bridge_offer", BridgeOfferOut,
+    body=BridgeOfferIn, roles=HUMAN_CALLERS,
+)
+expose(
+    router, "voice", "POST", "/rtc/bridge/ice", "bridge_ice", BridgeIceOut,
+    body=BridgeIceIn, roles=HUMAN_CALLERS,
+)
+expose(
+    router, "voice", "DELETE", "/rtc/bridge/{room_id}", "bridge_close", BridgeCloseOut,
+    roles=HUMAN_CALLERS,
+)
 
 
 @router.post("/api/v1/audio/upload", response_model=Result[AudioOut], responses=ERROR_RESPONSES)
@@ -147,3 +190,34 @@ async def signaling(socket: WebSocket, device_id: Id) -> None:
         with suppress(Exception):
             candidates = list(await lister(actor))
     await port.serve(socket, actor, candidates=candidates)
+
+
+@router.websocket("/ws/calls/{staff_id}")
+async def staff_calls(socket: WebSocket, staff_id: Id) -> None:
+    """护工真人通话通知通道：浏览器 WS 用 ?token=<JWT> 鉴权（localStorage 取不到 header）。"""
+    origin = socket.headers.get("origin")
+    if origin not in socket.app.state.signaling_origins:
+        await socket.close(1008)
+        return
+    provider: Authorizer | None = socket.app.state.authorizer
+    token = socket.query_params.get("token") or ""
+    actor = await provider.authenticate(token) if provider and token else None
+    if provider is None or actor is None or actor.role != "staff" or actor.actor_id != staff_id:
+        await socket.close(1008)
+        return
+    if not await provider.authorize(actor, "signaling", {"staff_id": staff_id}):
+        await socket.close(1008)
+        return
+    runtime = getattr(socket.app.state, "speech_runtime", None)
+    if runtime is None:
+        await socket.close(1013)
+        return
+    await socket.accept()
+    runtime.attach_staff_socket(staff_id, socket)
+    try:
+        while True:
+            await socket.receive_text()  # 护工侧回执走 HTTP；此 WS 只收推送
+    except Exception:
+        pass
+    finally:
+        runtime.detach_staff_socket(staff_id, socket)

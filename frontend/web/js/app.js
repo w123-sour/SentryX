@@ -8,6 +8,7 @@ import { renderStaffOrders, renderStaffMeds, renderStaffVoiceprints, renderStaff
 import { renderDoctorHealth, renderDoctorMeds, renderDoctorChanges } from './pages/doctor.js';
 import { renderOperatorResource, renderOperatorAccess, renderOperatorMedia, renderOperatorSystem } from './pages/operator.js';
 import { renderFamilyReport } from './pages/family.js';
+import { startCallListener } from './calls.js';
 
 export const state = { role: '', actorId: '', displayName: '', elderId: null, identityMode: '' };
 
@@ -91,6 +92,10 @@ async function ensureAuth() {
         state.elderId = me.elder_id || null;
         state.identityMode = me.identity_mode;
         state.displayName = localStorage.getItem('yx.name') || me.actor_id;
+        // 护工身份：启动真人来电监听（紧急帮助通话），断线自动重连
+        if (state.role === 'staff') {
+            startCallListener({ actorId: state.actorId });
+        }
         return true;
     } catch (err) {
         // 网络失败（status 0）不是凭证过期：保留会话，提示可重试，别把长者/护工踢去登录页
