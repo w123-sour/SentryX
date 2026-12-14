@@ -31,12 +31,11 @@ class VoiceDomainPort:
         self, operation: str, actor: AuthContext, arguments: dict[str, object]
     ) -> object:
         device_id = actor.device_id
-        if not operation.startswith("bridge_"):
-            assert device_id is not None
         if operation == "upload_audio":
             # Day03 不接语音服务上传：明确 503，不伪造 final、不直连 ASR。
             raise ContractError(503, "SPEECH_UPLOAD_NOT_WIRED", "Day03 未接语音服务上传")
         if operation == "rtc_offer":
+            assert device_id is not None
             offer = cast(OfferIn, arguments["body"])
             session_id, answer = await self.runtime.offer(
                 device_id,
@@ -46,6 +45,7 @@ class VoiceDomainPort:
             )
             return {"session_id": session_id, "sdp": answer, "type": "answer"}
         if operation == "rtc_ice":
+            assert device_id is not None
             ice = cast(IceIn, arguments["body"])
             await self.runtime.ice(
                 device_id,
@@ -54,20 +54,21 @@ class VoiceDomainPort:
             )
             return {"session_id": ice.session_id, "accepted": True}
         if operation == "rtc_close":
+            assert device_id is not None
             closed = await self.runtime.close(device_id, str(arguments["session_id"]))
             return {"session_id": arguments["session_id"], "closed": closed}
         if operation == "bridge_offer":
-            offer = cast(BridgeOfferIn, arguments["body"])
+            bridge_offer = cast(BridgeOfferIn, arguments["body"])
             sdp = await self.runtime.bridge_offer(
-                actor.role, actor.actor_id, offer.room_id, offer.sdp
+                actor.role, actor.actor_id, bridge_offer.room_id, bridge_offer.sdp
             )
-            return {"sdp": sdp, "room_id": offer.room_id, "type": "answer"}
+            return {"sdp": sdp, "room_id": bridge_offer.room_id, "type": "answer"}
         if operation == "bridge_ice":
-            ice = cast(BridgeIceIn, arguments["body"])
+            bridge_ice = cast(BridgeIceIn, arguments["body"])
             await self.runtime.bridge_ice(
-                actor.role, actor.actor_id, ice.room_id, ice.candidate.model_dump()
+                actor.role, actor.actor_id, bridge_ice.room_id, bridge_ice.candidate.model_dump()
             )
-            return {"room_id": ice.room_id, "accepted": True}
+            return {"room_id": bridge_ice.room_id, "accepted": True}
         if operation == "bridge_close":
             room_id = str(arguments["room_id"])
             await self.runtime.bridge_close(actor.role, actor.actor_id, room_id)

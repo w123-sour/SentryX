@@ -9,15 +9,15 @@ from __future__ import annotations
 
 import logging
 from collections.abc import Awaitable, Callable
-from datetime import datetime, timezone
+from datetime import UTC, datetime
 from typing import Any
 from uuid import uuid4
 
 from sqlalchemy import select, update
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
-from companion.contracts.ports import AuthContext
 from companion.contracts.models import Contract, Id, Instant
+from companion.contracts.ports import AuthContext
 from companion.domain.models import CallRecord
 from companion.platform.http import ContractError
 
@@ -118,14 +118,14 @@ class SqlCallRecords:
                     "event_type": "call.requested.v1",
                     "event_id": uuid4().hex,
                     "version": 1,
-                    "occurred_at": datetime.now(timezone.utc).isoformat(),
+                    "occurred_at": datetime.now(UTC).isoformat(),
                     "trace_id": uuid4().hex,
                     "payload": {
                         "call_id": call_id,
                         "device_id": actor.device_id,
                         "purpose": "human_staff",
                         "reference_id": call_id,
-                        "expires_at": datetime.now(timezone.utc).isoformat(),
+                        "expires_at": datetime.now(UTC).isoformat(),
                         "caller_id": actor.device_id,
                         "caller_role": "device",
                         "callee_id": staff_id,
@@ -195,7 +195,7 @@ class SqlCallRecords:
         return CallFinishOut(
             call_id=payload.call_id,
             status=payload.status,
-            duration_ms=values.get("duration_ms"),  # type: ignore[arg-type]
+            duration_ms=values.get("duration_ms"),
         )
 
     async def _list(self, actor: AuthContext) -> dict[str, object]:

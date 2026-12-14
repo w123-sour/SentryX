@@ -14,6 +14,7 @@ import sys
 from datetime import UTC, datetime
 from pathlib import Path
 from types import SimpleNamespace
+from typing import cast
 from uuid import uuid4
 
 import pytest
@@ -21,6 +22,7 @@ import pytest
 # 8765 信令服务是 scripts/ 下的独立进程，不在 companion 包内；为测桥接逻辑临时入 path
 sys.path.insert(0, str(Path(__file__).resolve().parents[3] / "scripts"))
 
+from companion.care.sql_calls import CallStartOut
 from companion.contracts.events import (
     CallConnected,
     CallConnectedPayload,
@@ -128,17 +130,21 @@ def test_call_metadata_events() -> None:
 
 
 class _FakeBridgeRuntime:
-    async def bridge_offer(self, role, actor_id, room_id, sdp) -> str:
+    async def bridge_offer(
+        self, role: str, actor_id: str, room_id: str, sdp: str
+    ) -> str:
         assert role in ("device", "staff")
         return f"answer-for-{room_id}"
 
-    async def bridge_ice(self, role, actor_id, room_id, candidate) -> None:
+    async def bridge_ice(
+        self, role: str, actor_id: str, room_id: str, candidate: object
+    ) -> None:
         return None
 
-    async def bridge_close(self, role, actor_id, room_id) -> None:
+    async def bridge_close(self, role: str, actor_id: str, room_id: str) -> None:
         return None
 
-    async def offer(self, *args, **kwargs):
+    async def offer(self, *args: object, **kwargs: object) -> None:
         raise AssertionError("bridge 操作不应走到 AI offer")
 
 
@@ -149,7 +155,9 @@ async def test_staff_without_device_id_can_use_bridge_operations() -> None:
     )
     port = VoiceDomainPort(_FakeBridgeRuntime())  # type: ignore[arg-type]
     body = SimpleNamespace(room_id="room_abc", sdp="v=0", model_dump=lambda: {})
-    out = await port.execute("bridge_offer", staff, {"body": body})
+    out = cast(
+        dict[str, object], await port.execute("bridge_offer", staff, {"body": body})
+    )
     assert out["room_id"] == "room_abc"
     assert out["sdp"] == "answer-for-room_abc"
 
@@ -185,18 +193,21 @@ class _FakeTrack:
 @pytest.mark.asyncio
 async def test_bridge_room_cross_wires_and_tears_down() -> None:
     """两路 join 后音轨交叉转发，关房间整体销毁；重复 join 不重复挂轨。"""
-    from voice_signaling_service import BridgeSession, SignalingService
+    from voice_signaling_service import (  # type: ignore[import-not-found]
+        BridgeSession,
+        SignalingService,
+    )
 
     svc = SignalingService("", False, "", set())
-    a = BridgeSession(room_id="r1", peer_code="pad", role="device", pc=_FakePC())  # type: ignore[arg-type]
-    b = BridgeSession(room_id="r1", peer_code="staff", role="staff", pc=_FakePC())  # type: ignore[arg-type]
+    a = BridgeSession(room_id="r1", peer_code="pad", role="device", pc=_FakePC())
+    b = BridgeSession(room_id="r1", peer_code="staff", role="staff", pc=_FakePC())
 
     svc._join_bridge(a)
     assert not a.wired_to  # 第一路只建房间，等对端
 
     ta, tb = _FakeTrack(), _FakeTrack()
-    a.incoming.append(ta)  # type: ignore[arg-type]
-    b.incoming.append(tb)  # type: ignore[arg-type]
+    a.incoming.append(ta)
+    b.incoming.append(tb)
     svc._join_bridge(b)
 
     assert a.peer is b and b.peer is a
@@ -254,12 +265,15 @@ async def test_start_without_online_staff_falls_back_to_work_order() -> None:
     records = SqlCallRecords(
         lambda: _StubSessionCtx(session),  # type: ignore[arg-type]
         clock=lambda: NOW,
-        resolve_building=lambda _e: asyncio.sleep(0, result="b1"),  # type: ignore[arg-type]
+        resolve_building=lambda _e: asyncio.sleep(0, result="b1"),
         online_staff=lambda: [],
     )
     body = SimpleNamespace(elder_id="elder_001", staff_id=None)
-    out = await records.execute("start_human_call", _call_start_actor(), {"body": body})
-    assert out.status == "work_order"  # type: ignore[union-attr]
+    out = cast(
+        CallStartOut,
+        await records.execute("start_human_call", _call_start_actor(), {"body": body}),
+    )
+    assert out.status == "work_order"
     assert session.commits == 0  # 无人接听，不写通话记录
 
 
@@ -272,11 +286,14 @@ async def test_start_with_failed_push_falls_back_to_work_order() -> None:
     records = SqlCallRecords(
         lambda: _StubSessionCtx(session),  # type: ignore[arg-type]
         clock=lambda: NOW,
-        resolve_building=lambda _e: asyncio.sleep(0, result="b1"),  # type: ignore[arg-type]
+        resolve_building=lambda _e: asyncio.sleep(0, result="b1"),
         online_staff=lambda: ["staff_demo_a"],
-        push_staff=lambda _s, _e: asyncio.sleep(0, result=False),  # type: ignore[arg-type]
+        push_staff=lambda _s, _e: asyncio.sleep(0, result=False),
     )
     body = SimpleNamespace(elder_id="elder_001", staff_id=None)
-    out = await records.execute("start_human_call", _call_start_actor(), {"body": body})
-    assert out.status == "work_order"  # type: ignore[union-attr]
+    out = cast(
+        CallStartOut,
+        await records.execute("start_human_call", _call_start_actor(), {"body": body}),
+    )
+    assert out.status == "work_order"
     assert session.commits == 2  # 一次建 ringing，一次终态化 no_answer

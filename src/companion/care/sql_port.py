@@ -6,8 +6,8 @@ from datetime import datetime
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from companion.care.confirmation import ReminderConfirmationPort
-from companion.care.sql_calls import SqlCallRecords
 from companion.care.plan_changes import PlanChangeRequestPort
+from companion.care.sql_calls import SqlCallRecords
 from companion.care.sql_health import SqlHealth
 from companion.care.sql_plan_changes import PostgresPlanChangeRepository, PostgresPlanReviewPort
 from companion.care.sql_plans import ElderScope, SqlPlans

@@ -140,7 +140,9 @@ class SpeechRuntime:
         # 而 /rtc/bridge/offer 还要连 8765 并 login 才能建好通道。这段时间到达的
         # candidate 若直接 404 丢弃，对端 ICE 永远配不上（实测护工腿 19 秒后
         # transport_error 掉线）。先存这里，通道建好、发完 offer 后按序补发。
-        self._pending_bridge_ice: dict[tuple[str, str], list[tuple[str, dict[str, Any], float]]] = {}
+        self._pending_bridge_ice: dict[
+            tuple[str, str], list[tuple[str, dict[str, Any], float]]
+        ] = {}
         # 护工来电通知 WS：staff_id → WebSocket。真人通话用，与设备通道隔离。
         self._staff_sockets: dict[str, Any] = {}
         # G3：每设备最后一条未终态来电（call.requested.v1 信封）。

@@ -468,7 +468,8 @@ class BridgeSession:
     closed: bool = False
     peer: BridgeSession | None = None  # 对端；双方 join 后互相赋值
     incoming: list[MediaStreamTrack] = field(default_factory=list)  # on("track") 收到的输入轨
-    wired_to: set[str] = field(default_factory=set)  # 已把本端轨转发给哪些对端 role，防止重复 addTrack
+    # 已把本端轨转发给哪些对端 role，防止重复 addTrack
+    wired_to: set[str] = field(default_factory=set)
 
     async def close(self) -> None:
         if self.closed:
