@@ -10,14 +10,14 @@
 
 | 项 | v2（原） | v3（本版） |
 | --- | --- | --- |
-| 语音进程 | 自建常驻 sherpa-onnx：SenseVoice Small INT8 + Matcha + HiFi-GAN v2 | 课堂 `asr` 工程独立运行：FunASR Docker + Edge-TTS + CAMPPlus 声纹 + WebRTC 信令 |
+| 语音进程 | 自建常驻 sherpa-onnx：SenseVoice Small INT8 + Matcha + HiFi-GAN v2 | 全部本仓库：FunASR 容器（`docker-compose.yml` / `Dockerfile.funasr`）+ 自建信令 8765（scripts，edge-tts 合成）+ 自建声纹 8766（`voiceprint_service.py`，CAM++）+ 本仓库平板页 WebRTC；三段启动走本仓库 `scripts/dev.ps1` |
 | 唤醒与 VAD | 自建 KWS，后端静音 500 ms | 自建 KWS（在本仓库）+ FunASR 服务端 FSMN VAD 断句（模型在镜像内、`--vad-dir` 配置在本仓库）；**不采用端侧 TEN-VAD**；500 ms 为 PRD 试验目标而非自建代码 |
-| 字幕模型 | Zipformer-zh-14M 可选 | 由课堂工程 `partial` / `final` 直接提供，不再单独接模型 |
+| 字幕模型 | Zipformer-zh-14M 可选 | 由 FunASR 容器 + 自建 8765 的 `partial` / `final` 直接提供（配置与脚本均在本仓库），不再单独接模型 |
 | 与 companion 的关系 | 同机常驻进程，本域代码内直调 | **跨进程**，经 `SpeechPort` 边界通信；不搬源码、不改上游协议 |
 | 主要风险 | 装模型、依赖冲突、无人可问 | 联调边界、断句与 `turn_id` 对齐、性能取证 |
 | 交付重心 | 把链路做出来 | 把链路测出来（M-02 / M-10 / E27） |
 
-**注意一个容易误解的点**：本次弃用的是"自建 SenseVoice + Matcha + HiFi-GAN 常驻进程"，**不是弃用 sherpa-onnx**。课堂方案里 sherpa-onnx 仍在两处使用：浏览器端 VAD（WASM）与声纹实现（`sherpa_gate.py`）。**本仓库交付形态不含端侧 TEN-VAD**：平板持续推流、断句由 FunASR 服务端 VAD 负责；`ten-vad.onnx` 与 WASM 只存在于课堂工程，本仓库无运行时依赖（模型台账见 `docs/voice-models.md` §2）。
+**注意一个容易误解的点**：本次弃用的是"自建 SenseVoice + Matcha + HiFi-GAN 常驻进程"，**不是弃用 sherpa-onnx**。课堂**历史方案**里 sherpa-onnx 曾用于两处：浏览器端 VAD（WASM）与声纹实现（`sherpa_gate.py`）；**本仓库现行交付均不采用**（声纹走自建 8766 的 CAM++ 服务）。**本仓库交付形态不含端侧 TEN-VAD**：平板持续推流、断句由 FunASR 服务端 VAD 负责；`ten-vad.onnx` 与 WASM 只存在于课堂工程，本仓库无运行时依赖（模型台账见 `docs/voice-models.md` §2）。
 
 ---
 
@@ -35,13 +35,13 @@
 
 本域自己实现服务、仓储、Mock 和专属测试，跨域只交换 Port、DTO 或固定 fixture，禁止直接写其他域的表。**成员 1 独占** `main.py`、`platform/http.py`、共享模型与端口、配置、CI、Alembic 和契约快照的最终合并；成员 4 负责提议音频事件字段，其他域消费已签收版本。各域自己的 `api.py` 可并行修改，但凡公开 Schema 变化先提独立合同 PR，由提供方与消费者签收，再更新快照。前端 Day04 起按文件短时认领，共建窗口先平板和护工看板，任何人都不持有固定页面。
 
-**v3 新增的归属约定**：课堂 `asr` 工程是**外部依赖，不是本仓库模块**。它有自己的环境、依赖与版本。成员 4 只在本仓库 `voice/` 内写适配、契约与测试；对课堂工程的任何改动都必须单独记录、单独评审，默认不改。
+**v3 归属约定（Day09 校准）**：课堂 `asr` 工程是**历史方案参考，不是本仓库运行时依赖**。现行交付全部在本仓库：FunASR 容器配置、自建 8765 信令与合成、自建 8766 声纹、平板页。下文凡提及"课堂工程"均为历史背景或版本登记叙述；现行实现位置以 §4 责任表与 `docker-compose.yml` 为准。
 
 开工先核对共享基线；若 `dev` 尚未包含 `f8b17b5`，先从这个已发布的功能基线切各自短分支，等基线进入 `dev` 后再合成员 PR。别把历史 `dev` 骨架混进功能提交。小 PR 至少一人评审和 CI 后 squash。公共改动先合兼容契约，域可用 Fake 先交付。测试放在 `src/companion/tests/` 下独属文件（现有 pytest `testpaths`），共享 fixture 变更单独审查。每次提交登记 FR/E 编号、实测或 Mock、设备/版本与候选提交。
 
 Windows 启动基线：进入 `D:\Sentry颐养`，`uv sync --extra dev --locked`，`uv run uvicorn companion.main:app --reload --host 127.0.0.1`。运行 `uv run --extra dev python scripts/export_contracts.py --check`、`uv run --extra dev pytest --cov=companion --cov-fail-under=50`、Ruff 和 mypy。G1–G4 覆盖率 50%，G5 70%；真实库、设备和性能数据另取证。
 
-**运行口径（2026-12-09 修订）**：本仓库自研实现统一 Python 3.12.8（`pyproject.toml` 锁 `>=3.12.8,<3.13`），测试、探针、服务全部在 3.12.8 下运行；课堂 `asr` 工程只作参考，不由我们执行其 Python 3.13 进程。我们负责的启动顺序：FunASR 容器（成员 1 的 Compose）→ companion（3.12.8）。信令上游若需要，由成员 1 在部署阶段提供，或在后续计划中按 3.12.8 自建。
+**运行口径（2026-12-09 修订）**：本仓库自研实现统一 Python 3.12.8（`pyproject.toml` 锁 `>=3.12.8,<3.13`），测试、探针、服务全部在 3.12.8 下运行；课堂 `asr` 工程只作参考，不由我们执行其 Python 3.13 进程。我们负责的启动顺序：FunASR 容器（本仓库 Compose）→ 自建信令 8765 与声纹 8766（本仓库 scripts，3.12.8）→ companion（3.12.8），由 `scripts/dev.ps1` 与 compose 保证。
 
 ---
 
@@ -81,6 +81,14 @@ Windows 启动基线：进入 `D:\Sentry颐养`，`uv sync --extra dev --locked`
 | 4 决策 | 本仓库（成员 2 的 `DialogueGateway`） | 把 `final` 按 `turn_id` 交给成员 2，不重复投递 |
 | 5 合成 | 本仓库自建信令 8765（edge-tts 云端合成，脚本在本仓库） | 固定话术与固定提醒可预生成；TTS 故障降级文字（E22） |
 | 6 播放 | 本仓库平板页（WebRTC 下行 + VRM 口型） | 播放起止打点、中断、迟到音频丢弃（E23） |
+
+### 断句与唤醒参数实证（Day09 补，容器内取证）
+
+- **断句端点参数位置**：FunASR 镜像内 VAD 模型目录 `damo/speech_fsmn_vad_zh-cn-16k-common-onnx/config.yaml` → `model_conf`：`max_end_silence_time: 800`（尾静音默认 **800ms**）、`max_start_silence_time: 3000`、`speech_to_sil_time_thres: 150`。
+- **可调路径**：服务端开关仅 `--vad-dir / --vad-quant / --vad-revision`，**无静音时长开关**；调尾静音须覆盖该 config.yaml（compose 挂载或 Dockerfile COPY 一份仓库自管配置），属配置变更，另开 PR 并附回归。
+- **500ms 口径**：PRD 的 500ms 为初始试验**目标**，现行默认 800ms；是否改 500 待 M-02 真机回归裁决，文档不预称已实现。
+- **唤醒灵敏度**：自建 KWS `--wake-threshold` 默认 0.25（`voice_signaling_service.py:966`，越低越灵敏）；平板合并窗口 `FINAL_MERGE_MS=700`（`voice.js:18`）。
+- **勿混淆**：8765 的"静默 3 秒收尾本轮 ASR 并重开"是会话级恢复逻辑，不是断句端点。
 
 **信令接入两种模式，按此顺序走：**
 
