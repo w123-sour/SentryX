@@ -669,6 +669,12 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
                 job = app.state.care_reminder_job(app.state.session_factory)
                 await stack.enter_async_context(job.running())
             yield
+    except asyncio.CancelledError:
+        # uvicorn shutdown（Ctrl+C / SIGTERM）时会 cancel lifespan 的
+        # receive 队列，Starlette/uvicorn 组合在 Windows 上会把这次
+        # 取消作为 error 打一长段 traceback；这里定向吞掉，finally
+        # 里的资源清理仍然照常执行。
+        pass
     finally:
         if _speech is not None:
             await _speech.aclose()
