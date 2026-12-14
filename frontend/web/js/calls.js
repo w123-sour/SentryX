@@ -10,12 +10,23 @@ import { el } from './ui.js';
 
 let ws = null;
 let active = null; // { callId, roomId, elderId, pc, stream }
+let pending = null; // 响铃中的 { callId, roomId }：拒接时还没 active，用它收尾
 let onRing = null;
 
+function closeBridge(roomId) {
+    if (!roomId) return;
+    import('./api.js').then(({ request }) => {
+        request(`/rtc/bridge/${encodeURIComponent(roomId)}`, { method: 'DELETE' }).catch(() => {});
+    });
+}
+
+// 统一收尾：status/reason 落档 + 关 8765 房间 + 停音轨 + 移除 UI。
+// call 可来自 active（通话中挂断）或 pending（响铃阶段拒接），两者都不为 null 才做事。
 function closeActive(status, reason) {
-    if (!active) return;
-    const call = active;
+    const call = active || pending;
     active = null;
+    pending = null;
+    if (!call) return;
     try {
         call.stream?.getTracks().forEach(t => t.stop());
         call.pc?.getSenders().forEach(s => s.track?.stop());
@@ -24,6 +35,8 @@ function closeActive(status, reason) {
         const audio = document.getElementById('call-remote-audio');
         if (audio) { audio.pause(); audio.srcObject = null; audio.remove(); }
     } catch { /* 已关闭 */ }
+    // 关键：通知 8765 销毁桥接房间，释放本身份占用，否则第二通会被"同一身份在两房间"拒绝
+    closeBridge(call.roomId);
     const body = { call_id: call.callId, status, end_reason: reason };
     // request 会按端点自动带幂等键；这里显式给一个，保证重试不重复落档
     import('./api.js').then(({ request }) => {
@@ -34,6 +47,25 @@ function closeActive(status, reason) {
         }).catch(() => {});
     });
     removeRing();
+}
+
+// 对端（长者）挂断：8765 房间销毁会断本地 pc，这里收到后自动收尾并给出提示。
+function onPeerHangup() {
+    if (!active) return; // 本端已主动挂断，忽略
+    closeActive('ended', 'hangup_elder');
+    showPeerEnded('长者已挂断通话');
+}
+
+function showPeerEnded(message) {
+    removeRing();
+    const box = el('div', { id: 'incoming-call', class: 'incoming-call' },
+        el('div', { class: 'incoming-call-card' },
+            el('div', { class: 'incoming-call-title' }, '通话已结束'),
+            el('div', { class: 'incoming-call-sub' }, message),
+        ),
+    );
+    document.body.append(box);
+    setTimeout(removeRing, 5000);
 }
 
 function removeRing() {
@@ -56,6 +88,9 @@ function renderRing(payload) {
         ),
     );
     document.body.append(box);
+    // 响铃时还没有 active（pc 未建），先把 callId/roomId 记到 pending，
+    // 拒接才能走 closeActive 提交 declined 回执并关房间——否则点了没反应。
+    pending = { callId: payload.call_id, roomId: payload.room_id };
     box.querySelector('#call-decline').onclick = () => {
         closeActive('declined', 'user_declined');
     };
@@ -101,6 +136,13 @@ async function answer(payload) {
             audio.play().catch(() => {});
         };
         active = { callId, roomId, elderId: payload.caller_id, pc, stream };
+        pending = null; // 已接听：pending 的职责转给 active
+        // 对端挂断 / 房间被销毁 → 连接断开，自动收尾提示（否则 UI 永远停在"通话中"）
+        pc.onconnectionstatechange = () => {
+            if (pc.connectionState === 'disconnected' || pc.connectionState === 'failed') {
+                onPeerHangup();
+            }
+        };
         const offer = await pc.createOffer();
         await pc.setLocalDescription(offer);
         const ans = await request('/rtc/bridge/offer', {
