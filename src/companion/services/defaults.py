@@ -24,9 +24,12 @@ from companion.services.report import (
 )
 from companion.services.repos import (
     MediaRepo,
+    MemoryRepo,
+    MemoryStore,
     PreferenceRepo,
     PreferenceStore,
     SqlDailyReportRepo,
+    SqlMemoryRepo,
     SqlPreferenceRepo,
 )
 
@@ -109,13 +112,16 @@ def build_services_port(
     session_factory: async_sessionmaker[AsyncSession] | None = None,
     care: DailyFactsGateway | None = None,
     tts: TtsAdapter | None = None,
+    memory: MemoryStore | None = None,
 ) -> ServicesPort:
     """生产 ServicesPort 装配（2026-12-11，成员1 main.py 装配收口用）。
 
-    - 偏好/日报仓储随库形态切换：传 session_factory → SqlPreferenceRepo / SqlDailyReportRepo
-      （0006 表 + 0012 facts_fingerprint 列）；否则内存版（演示/无库模式），行为同契约。
+    - 偏好/日报/记忆仓储随库形态切换：传 session_factory → SqlPreferenceRepo /
+      SqlDailyReportRepo / SqlMemoryRepo（0006 表 + 0012 facts_fingerprint 列 +
+      0001 memory_chunks 表）；否则内存版（演示/无库模式），行为同契约。
     - TTS 缺省走 `get_tts_adapter(settings)`（config.tts_adapter mock|real 档位）。
     - 数据库模式由 main.lifespan 传入 care；空事实实现仅作无数据源时的默认值。
+    - memory 显式传入优先（测试注入/替换走同一参数）；缺省随库形态自动切换。
     - 音频字节仍留进程内存（无字节表、不建新表）：跨进程缺音频时按"补音频不升版"
       口径重合成恢复；模拟通知不进装配（Day09 接 MCP）。
     """
@@ -129,6 +135,13 @@ def build_services_port(
         if session_factory is not None
         else DailyReportRepo()
     )
+    memory_store: MemoryStore = (
+        memory
+        if memory is not None
+        else (
+            SqlMemoryRepo(factory=session_factory) if session_factory is not None else MemoryRepo()
+        )
+    )
     reports = ReportService(
         repo=report_store,
         care=care if care is not None else EmptyDailyFactsGateway(),
@@ -141,4 +154,5 @@ def build_services_port(
         reports=reports,
         authorizer=authorizer,
         preferences=SupportGateway(repo=preference_store),
+        memory=memory_store,
     )

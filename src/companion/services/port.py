@@ -1,5 +1,6 @@
 """Day02 G1 ServicesPort 分发骨架：HTTP 层鉴权后经此进入本域业务。"""
 
+from dataclasses import asdict
 from datetime import UTC, date, datetime, timedelta
 from uuid import uuid4
 
@@ -16,6 +17,9 @@ from companion.services.api import (
     MediaList,
     MediaPatch,
     MediaProgress,
+    Memory,
+    MemorySearch,
+    MemoryWrite,
     OutputFormat,
     PlaybackGrant,
     Preference,
@@ -24,7 +28,7 @@ from companion.services.api import (
 )
 from companion.services.memory import PreferenceDenied, SupportGateway
 from companion.services.report import ReportService
-from companion.services.repos import MediaRepo, ProgressRecord, ProgressRepo
+from companion.services.repos import MediaRepo, MemoryStore, ProgressRecord, ProgressRepo
 
 
 class ServicesPort:
@@ -38,6 +42,7 @@ class ServicesPort:
         reports: ReportService | None = None,
         authorizer: Authorizer | None = None,
         preferences: SupportGateway | None = None,
+        memory: MemoryStore | None = None,
     ) -> None:
         self._repo = repo
         self._progress = progress if progress is not None else ProgressRepo()
@@ -45,6 +50,7 @@ class ServicesPort:
         self._reports = reports
         self._authorizer = authorizer
         self._preferences = preferences
+        self._memory = memory
 
     async def execute(
         self, operation: str, actor: AuthContext, arguments: dict[str, object]
@@ -82,6 +88,10 @@ class ServicesPort:
                 return await self._get_preferences(actor, arguments)
             case "remember_preference":
                 return await self._remember_preference(actor, arguments)
+            case "add_memory":
+                return await self._add_memory(actor, arguments)
+            case "search_memory":
+                return await self._search_memory(actor, arguments)
             case _:
                 raise ContractError(503, "DEPENDENCY_UNAVAILABLE", "该功能的服务尚未接入。")
 
@@ -111,7 +121,11 @@ class ServicesPort:
         return Response(content=audio, media_type="audio/mpeg")
 
     @staticmethod
-    def _bound_elder(actor: AuthContext, arguments: dict[str, object]) -> str:
+    def _bound_elder(
+        actor: AuthContext,
+        arguments: dict[str, object],
+        message: str = "当前身份无权读写此偏好。",
+    ) -> str:
         """业务层二次校验（E20 教训）：路径 elder_id 必须与服务端绑定一致，generic 一律拒。"""
         elder_id = arguments.get("elder_id")
         if (
@@ -120,7 +134,7 @@ class ServicesPort:
             or not isinstance(elder_id, str)
             or elder_id != actor.elder_id
         ):
-            raise ContractError(403, "FORBIDDEN", "当前身份无权读写此偏好。")
+            raise ContractError(403, "FORBIDDEN", message)
         return elder_id
 
     async def _get_preferences(self, actor: AuthContext, arguments: dict[str, object]) -> object:
@@ -154,6 +168,36 @@ class ServicesPort:
         except PreferenceDenied:
             raise ContractError(403, "FORBIDDEN", "当前身份无权读写此偏好。") from None
         return Preference(**record)
+
+    async def _add_memory(self, actor: AuthContext, arguments: dict[str, object]) -> Memory:
+        elder_id = self._bound_elder(actor, arguments, "当前身份无权读写此记忆。")
+        if self._memory is None:
+            raise ContractError(503, "DEPENDENCY_UNAVAILABLE", "该功能的服务尚未接入。")
+        body = arguments["body"]
+        assert isinstance(body, MemoryWrite)
+        try:
+            record = await self._memory.add(
+                elder_id, body.content, category=body.category, embedding=body.embedding
+            )
+        except ValueError:
+            raise ContractError(422, "VALIDATION_ERROR", "embedding 维度无效。") from None
+        return Memory(**asdict(record))
+
+    async def _search_memory(
+        self, actor: AuthContext, arguments: dict[str, object]
+    ) -> list[Memory]:
+        elder_id = self._bound_elder(actor, arguments, "当前身份无权读写此记忆。")
+        if self._memory is None:
+            raise ContractError(503, "DEPENDENCY_UNAVAILABLE", "该功能的服务尚未接入。")
+        body = arguments["body"]
+        assert isinstance(body, MemorySearch)
+        try:
+            records = await self._memory.search(
+                elder_id, body.embedding, limit=body.limit, category=body.category
+            )
+        except ValueError:
+            raise ContractError(422, "VALIDATION_ERROR", "embedding 维度无效。") from None
+        return [Memory(**asdict(record)) for record in records]
 
     def _get_playback(
         self, actor: AuthContext, arguments: dict[str, object]

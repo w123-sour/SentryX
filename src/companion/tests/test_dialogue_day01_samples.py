@@ -158,9 +158,9 @@ def test_s2_credentials_are_registered_as_names_only() -> None:
     assert "sk-" not in env_text
 
 
-def test_contract_snapshot_still_has_50_operations() -> None:
+def test_contract_snapshot_operation_count() -> None:
     # 0011 声纹 +2 (48→50)；Day06 偏好 +2 (50→52)；
     # 2026-12 语音探测 /health/voice +1 → 53；SSE 流式对话 +1 → 54；
-    # 手动认领 claim-options/claim +2 → 56
+    # 手动认领 claim-options/claim +2 → 56，长期记忆 +2（56→58）
     schema = create_app().openapi()
-    assert sum(len(operations) for operations in schema["paths"].values()) == 56
+    assert sum(len(operations) for operations in schema["paths"].values()) == 58

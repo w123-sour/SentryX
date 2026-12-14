@@ -48,6 +48,7 @@ async def _clean_shared_db(engine: AsyncEngine) -> AsyncGenerator[None, None]:
     from sqlalchemy import delete
 
     from companion.domain.models import DailyReport as DailyReportRow
+    from companion.domain.models import MemoryChunk as MemoryChunkRow
 
     yield
     ids = list(_created_elders)
@@ -57,6 +58,7 @@ async def _clean_shared_db(engine: AsyncEngine) -> AsyncGenerator[None, None]:
     async with create_session_factory(engine)() as session, session.begin():
         await session.execute(delete(Preference).where(Preference.elder_id.in_(ids)))
         await session.execute(delete(DailyReportRow).where(DailyReportRow.elder_id.in_(ids)))
+        await session.execute(delete(MemoryChunkRow).where(MemoryChunkRow.elder_id.in_(ids)))
         await session.execute(delete(Elder).where(Elder.elder_id.in_(ids)))
 
 
@@ -308,3 +310,147 @@ async def test_sql_service_audio_restored_after_restart(
     assert restored.report_version == first.report_version  # 补音频不升版
     assert tts2.texts == [restored.summary]  # 补合成发生，文本==脱敏摘要
     assert service2.audio_bytes(elder, day) is not None
+
+
+# ---------------------------------------------------------------------------
+# 长期记忆仓储红测段（2026-12-13）：SqlMemoryRepo（memory_chunks 表，0001 迁移 schema）。
+# 与内存版 MemoryRepo 同契约（形状封闭/余弦 top-N/类别过滤/1024 维红线），
+# 另守两条真库红线：FK（elder_id 必须已登记，孤儿写入被拒）、NULL 向量不参与检索。
+# 向量维度用本段字面量 1024 双侧守卫（守则3），与内存段同一组字面量。
+# ---------------------------------------------------------------------------
+
+from dataclasses import asdict  # noqa: E402
+
+from companion.domain.models import MemoryChunk  # noqa: E402
+from companion.security.guards import GuardViolation  # noqa: E402
+from companion.services.repos import SqlMemoryRepo  # noqa: E402
+
+MEMORY_DIM = 1024
+
+
+def _vec(head: list[float]) -> list[float]:
+    """1024 维测试向量：头部给定、尾部补零，构造确定的余弦序。"""
+    return head + [0.0] * (MEMORY_DIM - len(head))
+
+
+# 余弦序固定：cos(E1,E1)=1.0 > cos(E1,E2)=0.8 > cos(E1,E3)=0.0
+E1 = _vec([1.0])
+E2 = _vec([0.8, 0.6])
+E3 = _vec([0.0, 1.0])
+
+
+@pytest_asyncio.fixture
+async def memory_repo(engine: AsyncEngine) -> AsyncGenerator[SqlMemoryRepo, None]:
+    yield SqlMemoryRepo(factory=create_session_factory(engine))
+
+
+async def test_sql_memory_add_and_list_roundtrip(
+    memory_repo: SqlMemoryRepo, engine: AsyncEngine
+) -> None:
+    """add → list_all 真库往返全等；形状封闭五字段；1024 维红线与内存版同契约。"""
+    elder = await _ensure_elder(engine)
+    first = await memory_repo.add(
+        elder, "王阿姨喜欢越剧《红楼梦》选段", category="preference", embedding=E1
+    )
+    second = await memory_repo.add(elder, "李爷爷喜欢《地道战》", category="history", embedding=E3)
+    assert set(asdict(first)) == {"chunk_id", "elder_id", "content", "category", "created_at"}
+    # 同瞬写入 tie-break 按 chunk_id，相对顺序不冻结 → 集合对账；时间序见下方显式时间戳用例
+    assert set(await memory_repo.list_all(elder)) == {first, second}
+    assert await memory_repo.list_all(elder, category="history") == [second]
+    with pytest.raises(ValueError):
+        await memory_repo.add(elder, "坏向量", embedding=[0.0] * 3)
+
+
+async def test_sql_memory_list_orders_by_created_at(
+    memory_repo: SqlMemoryRepo, engine: AsyncEngine
+) -> None:
+    """时间序红线：list_all 严格按 (created_at, chunk_id) 升序——逆序插入显式时间戳仍按时间召回。"""
+    elder = await _ensure_elder(engine)
+    early = datetime(2026, 12, 13, 8, 0, tzinfo=UTC)
+    late = datetime(2026, 12, 13, 9, 0, tzinfo=UTC)
+    factory = create_session_factory(engine)
+    async with factory() as session, session.begin():
+        session.add(
+            MemoryChunk(
+                chunk_id=f"chunk_{uuid4().hex}",
+                elder_id=elder,
+                content="较晚的记忆",
+                embedding=None,
+                category=None,
+                created_at=late,
+            )
+        )
+        session.add(
+            MemoryChunk(
+                chunk_id=f"chunk_{uuid4().hex}",
+                elder_id=elder,
+                content="较早的记忆",
+                embedding=None,
+                category=None,
+                created_at=early,
+            )
+        )
+    recalled = await memory_repo.list_all(elder)
+    assert [record.content for record in recalled] == ["较早的记忆", "较晚的记忆"]
+
+
+async def test_sql_memory_search_cosine_order(
+    memory_repo: SqlMemoryRepo, engine: AsyncEngine
+) -> None:
+    """pgvector 余弦序真执行：相似度降序 top-N；NULL 向量行不参与检索。"""
+    elder = await _ensure_elder(engine)
+    top = await memory_repo.add(elder, "喜欢越剧", embedding=E1)
+    mid = await memory_repo.add(elder, "喜欢黄梅戏", embedding=E2)
+    low = await memory_repo.add(elder, "喜欢散步", embedding=E3)
+    await memory_repo.add(elder, "未向量化记忆")  # embedding=None 不参与检索
+    assert await memory_repo.search(elder, E1) == [top, mid, low]
+    assert await memory_repo.search(elder, E1, limit=2) == [top, mid]
+
+
+async def test_sql_memory_category_filter(memory_repo: SqlMemoryRepo, engine: AsyncEngine) -> None:
+    """category 过滤：检索与召回都只命中同类目。"""
+    elder = await _ensure_elder(engine)
+    pref = await memory_repo.add(elder, "喜欢越剧", category="preference", embedding=E1)
+    health = await memory_repo.add(elder, "血压正常", category="health", embedding=E1)
+    assert await memory_repo.search(elder, E1, category="preference") == [pref]
+    assert await memory_repo.list_all(elder, category="health") == [health]
+
+
+async def test_sql_memory_cross_elder_isolated(
+    memory_repo: SqlMemoryRepo, engine: AsyncEngine
+) -> None:
+    """另一位长者的记忆互不串号：召回与检索都必须为空（闸门二红线在真库上生效）。"""
+    elder_a = await _ensure_elder(engine)
+    elder_b = await _ensure_elder(engine)
+    await memory_repo.add(elder_a, "喜欢越剧", embedding=E1)
+    assert await memory_repo.list_all(elder_b) == []
+    assert await memory_repo.search(elder_b, E1) == []
+
+
+async def test_sql_memory_fk_blocks_unknown_elder(engine: AsyncEngine) -> None:
+    """DB 红线：memory_chunks.elder_id 外键——未登记长者的记忆写入必须被库拒绝。"""
+    factory = create_session_factory(engine)
+    with pytest.raises(IntegrityError):
+        async with factory() as session:
+            session.add(
+                MemoryChunk(
+                    chunk_id=f"chunk_{uuid4().hex}",
+                    elder_id=f"elder_missing_{uuid4().hex[:8]}",
+                    content="孤儿记忆",
+                    embedding=None,
+                    category=None,
+                )
+            )
+            await session.commit()
+
+
+async def test_sql_memory_scope_uses_guard_single_source(
+    memory_repo: SqlMemoryRepo,
+) -> None:
+    """裁决点3 证据：检索 WHERE 条件来自 scoped_memory_query 单一事实源——
+    空 elder_id 由守卫抛 GuardViolation(403)，仓储不自拼隔离条件。"""
+    with pytest.raises(GuardViolation) as failure:
+        await memory_repo.list_all("")
+    assert failure.value.status_code == 403
+    with pytest.raises(GuardViolation):
+        await memory_repo.search("", E1)

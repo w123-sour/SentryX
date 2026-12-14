@@ -130,6 +130,32 @@ class PreferenceWrite(Contract):
     source_event_id: Id
 
 
+class Memory(Contract):
+    """长期记忆对外五键封闭；embedding 为存储内政绝不外露。"""
+
+    chunk_id: Id
+    elder_id: Id
+    content: Text
+    category: Label | None = None
+    created_at: Instant
+
+
+class MemoryWrite(Contract):
+    """写入记忆：elder_id 不由客户端传入，服务端从绑定上下文取。"""
+
+    content: Text
+    category: Label | None = None
+    embedding: list[float] | None = None
+
+
+class MemorySearch(Contract):
+    """检索记忆：query 向量由调用方提供（embedding 生成属 adapter 侧，Day07 接入）。"""
+
+    embedding: list[float]
+    limit: int = Field(default=5, strict=True, gt=0)
+    category: Label | None = None
+
+
 router = APIRouter(prefix="/api/v1", tags=["services"])
 MEDIA = ("device", "staff", "operator")
 OP = ("operator",)
@@ -204,5 +230,25 @@ expose(
     "remember_preference",
     Preference,
     body=PreferenceWrite,
+    roles=("device",),
+)
+expose(
+    router,
+    "services",
+    "POST",
+    "/elders/{elder_id}/memories",
+    "add_memory",
+    Memory,
+    body=MemoryWrite,
+    roles=("device",),
+)
+expose(
+    router,
+    "services",
+    "POST",
+    "/elders/{elder_id}/memories/search",
+    "search_memory",
+    list[Memory],
+    body=MemorySearch,
     roles=("device",),
 )
