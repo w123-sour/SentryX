@@ -53,6 +53,13 @@
 3. 设备登录（演示种子）：`pad_demo_01/reg-pad-01`（单人间）、`pad_demo_02`（双人间）、`pad_demo_03`（无绑定）。
    **同一 device_id 只允许一个活跃会话**：第二处登录会顶号（4001）踢掉先登的；并行当平板请各用不同 device_id。
 
+## 5.1 演示话术预生成（TTS 缓存）
+
+8765 合成缓存键 = `sha256(f"{voice}:{text}")`，目录 `deploy/tts_cache/`（gitignore 不入库）。
+演示前跑：`uv run --frozen --extra tts python scripts/pregen_tts.py [长者名...] [--text 动态句]`
+（固定 UX 句内置；认领句按名字补；药名/时间动态句用 --text 追加）。命中缓存首包毫秒级；
+未预生成动态句走实时合成、方差大（P95 曾 19.7s），现场不要裸演示长动态句。
+
 ## 6. 取证清单（演示/验收留痕）
 
 - `/pad/` HTTP 200；`/ws/signaling/<device_id>` WebSocket 101（Origin 为 `https://<IP>:8443`）；
