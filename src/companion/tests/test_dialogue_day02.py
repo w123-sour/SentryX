@@ -214,14 +214,51 @@ async def test_ambiguous_media_clarifies_without_side_effects() -> None:
 
 async def test_explicit_media_plays_with_server_media_id() -> None:
     app, traces, _ = make_app()
-    response = await post_dialogue(app, "verified", text="我想听越剧", request_id="req_yue")
+    response = await post_dialogue(app, "verified", text="我想听京剧", request_id="req_jingju")
     assert response.status_code == 200
     data = response.json()["data"]
     assert data["route"] == "direct"
-    assert data["client_action"] == {"type": "play", "media_id": "media_opera_yue", "volume": None}
+    assert data["client_action"] == {
+        "type": "play",
+        "media_id": "media_opera_beijing_01",
+        "volume": None,
+    }
     trace = traces.records[-1]
     assert trace.rule_id == "media.play"
     assert trace.s2_called is False
+
+
+async def test_missing_media_genre_clarifies_with_available_assets() -> None:
+    """越剧没有素材：诚实告知并推荐现有剧目，不能伪造 media_id。"""
+    app, traces, _ = make_app()
+    response = await post_dialogue(app, "verified", text="我想听越剧", request_id="req_yue")
+    assert response.status_code == 200
+    data = response.json()["data"]
+    assert data["route"] == "clarify"
+    assert data["needs_clarification"] is True
+    assert data["client_action"] is None
+    assert "没有越剧" in data["reply_text"]
+    assert "京剧" in data["reply_text"]
+    assert traces.records[-1].rule_id == "media.clarify"
+
+
+async def test_media_control_actions_are_forwarded_to_pad() -> None:
+    """暂停/继续/换一个/音量：pad 播放器已支持，对话域必须下发对应 action。"""
+    cases = (
+        ("暂停", {"type": "pause", "media_id": None, "volume": None}),
+        ("继续播放", {"type": "resume", "media_id": None, "volume": None}),
+        ("换一个", {"type": "next", "media_id": None, "volume": None}),
+        ("声音大一点", {"type": "set_volume", "media_id": None, "volume": 1.0}),
+        ("声音小一点", {"type": "set_volume", "media_id": None, "volume": 0.5}),
+    )
+    for index, (text, expected) in enumerate(cases):
+        app, traces, _ = make_app()
+        response = await post_dialogue(app, "verified", text=text, request_id=f"req_ctrl_{index}")
+        assert response.status_code == 200
+        data = response.json()["data"]
+        assert data["route"] == "direct"
+        assert data["client_action"] == expected
+        assert traces.records[-1].s2_called is False
 
 
 async def test_sensitive_symptom_handoff_creates_one_work_order() -> None:

@@ -13,7 +13,7 @@ from companion.config import Settings
 from companion.contracts.ports import AuthContext
 from companion.dialogue.api import DialogueIn, DialogueOut
 from companion.dialogue.defaults import build_dialogue_port, build_s2
-from companion.dialogue.s2 import OpenAICompatibleS2, UnavailableS2
+from companion.dialogue.s2 import ConversationTurn, OpenAICompatibleS2, UnavailableS2
 from companion.dialogue.trace import InMemoryTraceSink
 
 VERIFIED = AuthContext(
@@ -62,6 +62,39 @@ async def test_provider_returns_playable_text_without_identity_fields() -> None:
     messages = body["messages"]
     assert isinstance(messages, list)
     assert [message["role"] for message in messages] == ["system", "user"]
+    encoded = json.dumps(body, ensure_ascii=False)
+    assert "elder_demo_a" not in encoded
+    assert "pad_demo_01" not in encoded
+
+
+async def test_provider_sends_history_as_alternating_messages() -> None:
+    """多轮上下文按 user/assistant 交替拼接，仍不携带任何身份字段。"""
+    seen: dict[str, object] = {}
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        seen["body"] = json.loads(request.content)
+        return httpx.Response(200, json={"choices": [{"message": {"content": "好"}}]})
+
+    history = (
+        ConversationTurn(user="我孙子叫小明", assistant="好的，我记住了。"),
+        ConversationTurn(user="他几岁了", assistant="您说过他八岁。"),
+    )
+    await make_provider(handler).respond("他现在上几年级", VERIFIED, history)
+
+    body = seen["body"]
+    assert isinstance(body, dict)
+    messages = body["messages"]
+    assert isinstance(messages, list)
+    assert [message["role"] for message in messages] == [
+        "system",
+        "user",
+        "assistant",
+        "user",
+        "assistant",
+        "user",
+    ]
+    assert messages[1]["content"] == "我孙子叫小明"
+    assert messages[-1]["content"] == "他现在上几年级"
     encoded = json.dumps(body, ensure_ascii=False)
     assert "elder_demo_a" not in encoded
     assert "pad_demo_01" not in encoded

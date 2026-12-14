@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+from collections.abc import Sequence
 
 from companion.contracts.ports import AuthContext
 from companion.dialogue.api import DialogueIn, DialogueOut
@@ -12,7 +13,7 @@ from companion.dialogue.evaluation import (
     DialogueEvalSet,
     load_dialogue_eval,
 )
-from companion.dialogue.s2 import StaticS2
+from companion.dialogue.s2 import ConversationTurn, StaticS2
 from companion.dialogue.safety import SYMPTOM_KEYWORDS, SafetyGate
 from companion.dialogue.trace import InMemoryTraceSink
 
@@ -28,13 +29,23 @@ VERIFIED = AuthContext(
 
 
 class SlowS2:
-    async def respond(self, text: str, auth_context: AuthContext) -> str | None:
+    async def respond(
+        self,
+        text: str,
+        auth_context: AuthContext,
+        history: Sequence[ConversationTurn] = (),
+    ) -> str | None:
         await asyncio.sleep(0.02)
         return "我陪您慢慢聊。"
 
 
 class FailingS2:
-    async def respond(self, text: str, auth_context: AuthContext) -> str | None:
+    async def respond(
+        self,
+        text: str,
+        auth_context: AuthContext,
+        history: Sequence[ConversationTurn] = (),
+    ) -> str | None:
         return None
 
 

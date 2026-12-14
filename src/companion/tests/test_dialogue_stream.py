@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import json
-from collections.abc import AsyncIterator
+from collections.abc import AsyncIterator, Sequence
 
 from httpx import ASGITransport, AsyncClient
 
@@ -17,7 +17,7 @@ from companion.contracts.ports import (
 from companion.dialogue.api import DialogueIn
 from companion.dialogue.port import DialoguePort
 from companion.dialogue.rules import RuleEngine
-from companion.dialogue.s2 import S2Responder, StaticS2
+from companion.dialogue.s2 import ConversationTurn, S2Responder, StaticS2
 from companion.dialogue.safety import SafetyGate
 from companion.dialogue.tools import (
     InMemoryMedicationReader,
@@ -70,10 +70,20 @@ class StreamingS2:
     def __init__(self, pieces: tuple[str, ...]) -> None:
         self.pieces = pieces
 
-    async def respond(self, text: str, auth_context: AuthContext) -> str | None:
+    async def respond(
+        self,
+        text: str,
+        auth_context: AuthContext,
+        history: Sequence[ConversationTurn] = (),
+    ) -> str | None:
         raise AssertionError("流式 provider 不应调用 respond()")
 
-    async def stream_respond(self, text: str, auth_context: AuthContext) -> AsyncIterator[str]:
+    async def stream_respond(
+        self,
+        text: str,
+        auth_context: AuthContext,
+        history: Sequence[ConversationTurn] = (),
+    ) -> AsyncIterator[str]:
         for piece in self.pieces:
             yield piece
 
@@ -81,10 +91,20 @@ class StreamingS2:
 class EmptyStreamS2:
     """首帧前就失败的流：产出空文本，用于验证 UX-04 回退。"""
 
-    async def respond(self, text: str, auth_context: AuthContext) -> str | None:
+    async def respond(
+        self,
+        text: str,
+        auth_context: AuthContext,
+        history: Sequence[ConversationTurn] = (),
+    ) -> str | None:
         raise AssertionError("流式 provider 不应调用 respond()")
 
-    async def stream_respond(self, text: str, auth_context: AuthContext) -> AsyncIterator[str]:
+    async def stream_respond(
+        self,
+        text: str,
+        auth_context: AuthContext,
+        history: Sequence[ConversationTurn] = (),
+    ) -> AsyncIterator[str]:
         for _ in ():
             yield ""
 
@@ -174,6 +194,26 @@ async def test_deterministic_route_is_single_delta() -> None:
     assert events[0].data["text"] == events[-1].data["reply_text"]
     assert events[-1].data["route"] == "direct"
     assert traces.records[-1].s2_called is False
+
+
+async def test_media_play_action_reaches_sse_done_event() -> None:
+    """pad 实际走 SSE：done 事件必须带 client_action，播放器才能自动打开。"""
+    port, traces = make_port(StreamingS2(("不该出现的模型文本",)))
+    events = [event async for event in port.stream(make_body("我想听京剧"), VERIFIED)]
+    assert [event.event for event in events] == ["delta", "done"]
+    assert events[-1].data["client_action"] == {
+        "type": "play",
+        "media_id": "media_opera_beijing_01",
+        "volume": None,
+    }
+    assert traces.records[-1].rule_id == "media.play"
+    assert traces.records[-1].s2_called is False
+
+
+async def test_media_control_action_reaches_sse_done_event() -> None:
+    port, _ = make_port(StreamingS2(("不该出现的模型文本",)))
+    events = [event async for event in port.stream(make_body("换一个"), VERIFIED)]
+    assert events[-1].data["client_action"] == {"type": "next", "media_id": None, "volume": None}
 
 
 async def test_provider_without_stream_support_uses_single_delta() -> None:

@@ -3,7 +3,8 @@
 from __future__ import annotations
 
 import time
-from collections.abc import AsyncIterator
+from collections import deque
+from collections.abc import AsyncIterator, Sequence
 from dataclasses import dataclass
 from uuid import uuid4
 
@@ -12,7 +13,7 @@ from companion.dialogue.api import DialogueEvent, DialogueIn, DialogueOut
 from companion.dialogue.rules import UX_04, UX_08, RuleEngine
 from companion.dialogue.s1 import S1Decision
 from companion.dialogue.s1_adapter import SystemOneAdapter
-from companion.dialogue.s2 import S2Responder
+from companion.dialogue.s2 import ConversationTurn, S2Responder
 from companion.dialogue.safety import IDENTITY_REPLY, SYMPTOM_REPLY, SafetyGate, SafetyVerdict
 from companion.dialogue.tools import ToolError, WorkOrderRequest, WorkOrderTool
 from companion.dialogue.trace import TraceRecord, TraceSink
@@ -21,10 +22,19 @@ from companion.system_one.base import Intent, SystemOneClassifier
 
 
 class ThreadRegistry:
-    """In-memory ownership check; Day03 replaces it with a durable session store."""
+    """进程内会话归属 + 多轮上下文；重启即清空，持久化 Checkpointer 留待后续。
 
-    def __init__(self) -> None:
+    历史只保留 user/assistant 文本，不存 elder_id 等身份字段；单条截断避免
+    长回复撑爆上下文，按 thread_id 隔离并在待机/会话结束时清空。
+    """
+
+    def __init__(self, max_turns: int = 8, max_chars: int = 300) -> None:
+        if max_turns <= 0:
+            raise ValueError("max_turns 必须大于 0")
         self._owners: dict[str, str] = {}
+        self._history: dict[str, deque[ConversationTurn]] = {}
+        self._max_turns = max_turns
+        self._max_chars = max_chars
 
     def claim(self, thread_id: str, owner: str) -> None:
         existing = self._owners.get(thread_id)
@@ -33,6 +43,21 @@ class ThreadRegistry:
             return
         if existing != owner:
             raise ContractError(403, "FORBIDDEN", "会话不属于当前身份。")
+
+    def history(self, thread_id: str) -> tuple[ConversationTurn, ...]:
+        return tuple(self._history.get(thread_id, ()))
+
+    def remember(self, thread_id: str, user: str, assistant: str) -> None:
+        turns = self._history.setdefault(thread_id, deque(maxlen=self._max_turns))
+        turns.append(
+            ConversationTurn(
+                user=user.strip()[: self._max_chars],
+                assistant=assistant.strip()[: self._max_chars],
+            )
+        )
+
+    def clear(self, thread_id: str) -> None:
+        self._history.pop(thread_id, None)
 
 
 @dataclass(frozen=True)
@@ -111,14 +136,41 @@ class DialoguePort:
             turn_id=body.turn_id,
             elder_id=actor.elder_id,
         )
+        history = self._history_for(body.thread_id, actor)
         routed = await self._route(body, actor, trace)
         outcome = (
-            await self._s2_outcome(body, actor, trace) if isinstance(routed, _S2Pending) else routed
+            await self._s2_outcome(body, actor, trace, history)
+            if isinstance(routed, _S2Pending)
+            else routed
         )
         trace.latency_ms = round((time.perf_counter() - started) * 1000, 3)
         self._traces.record(trace)
+        self._remember_turn(body, outcome, trace, actor)
         self._cache[key] = _CachedTurn(outcome=outcome, payload=payload)
         return outcome
+
+    def _history_for(self, thread_id: str, actor: AuthContext) -> tuple[ConversationTurn, ...]:
+        """通用身份不带任何个人历史出网；已锁定身份才复用本线程上下文。"""
+        if actor.identity_mode != "verified":
+            return ()
+        return self._threads.history(thread_id)
+
+    def _remember_turn(
+        self,
+        body: DialogueIn,
+        outcome: DialogueOut,
+        trace: TraceRecord,
+        actor: AuthContext,
+    ) -> None:
+        """只沉淀可继续追问的普通轮次；敏感转人工与通用模式不入历史。"""
+        if trace.rule_id == "session.standby":
+            self._threads.clear(body.thread_id)
+            return
+        if actor.identity_mode != "verified":
+            return
+        if outcome.route not in {"direct", "clarify", "agent"}:
+            return
+        self._threads.remember(body.thread_id, body.text, outcome.reply_text)
 
     async def stream(
         self, body: DialogueIn, actor: AuthContext, *, trace_id: str | None = None
@@ -151,6 +203,7 @@ class DialoguePort:
             turn_id=body.turn_id,
             elder_id=actor.elder_id,
         )
+        history = self._history_for(body.thread_id, actor)
         routed = await self._route(body, actor, trace)
         outcome: DialogueOut
         if not isinstance(routed, _S2Pending):
@@ -159,16 +212,17 @@ class DialoguePort:
         else:
             stream_respond = getattr(self._s2, "stream_respond", None)
             if stream_respond is None:
-                outcome = await self._s2_outcome(body, actor, trace)
+                outcome = await self._s2_outcome(body, actor, trace, history)
                 yield DialogueEvent("delta", {"text": outcome.reply_text})
             else:
                 trace.stage = "s2"
                 trace.escalated_to_s2 = True
                 trace.s2_called = True
+                trace.history_turns = len(history)
                 s2_started = time.perf_counter()
                 pieces: list[str] = []
                 first_text_ms: float | None = None
-                async for piece in stream_respond(body.text, actor):
+                async for piece in stream_respond(body.text, actor, history):
                     if not piece:
                         continue
                     if first_text_ms is None:
@@ -194,6 +248,7 @@ class DialoguePort:
 
         trace.latency_ms = round((time.perf_counter() - started) * 1000, 3)
         self._traces.record(trace)
+        self._remember_turn(body, outcome, trace, actor)
         self._cache[key] = _CachedTurn(outcome=outcome, payload=payload)
         yield DialogueEvent("done", outcome.model_dump(mode="json"))
 
@@ -346,15 +401,20 @@ class DialoguePort:
         }
 
     async def _s2_outcome(
-        self, body: DialogueIn, actor: AuthContext, trace: TraceRecord
+        self,
+        body: DialogueIn,
+        actor: AuthContext,
+        trace: TraceRecord,
+        history: Sequence[ConversationTurn] = (),
     ) -> DialogueOut:
         trace.stage = "s2"
         trace.route = "fallback"
         trace.escalated_to_s2 = True
         trace.s2_called = True
+        trace.history_turns = len(history)
         started = time.perf_counter()
         try:
-            reply = await self._s2.respond(body.text, actor)
+            reply = await self._s2.respond(body.text, actor, history)
         except Exception:
             reply = None
         trace.s2_elapsed_ms = round((time.perf_counter() - started) * 1000, 3)

@@ -115,36 +115,45 @@ class InMemoryMedicationReader:
 
 
 class StaticMediaCatalog:
-    """Only explicit, licensed teaching entries resolve; vague requests clarify."""
+    """Only explicit, licensed teaching entries resolve; vague requests clarify.
 
-    _ENTRIES: tuple[tuple[str, MediaChoice], ...] = (
+    media_id 必须与 services 域教学片库（TEACHING_MEDIA + public/ 资产）一致：
+    对话域给出不可播 ID 时，pad 拿到 404 只能提示“暂时播不了”，语音点播链路会断。
+    片库当前只有京剧、昆曲、两条老电影，越剧/黄梅戏等无素材时诚实澄清，不冒充。
+    """
+
+    _ENTRIES: tuple[tuple[tuple[str, ...], MediaChoice], ...] = (
         (
-            "越剧",
-            MediaChoice(media_id="media_opera_yue", title="越剧《红楼梦》选段", media_type="opera"),
-        ),
-        (
-            "京剧",
-            MediaChoice(media_id="media_opera_jing", title="京剧选段", media_type="opera"),
-        ),
-        (
-            "黄梅戏",
+            ("京剧", "武生", "亮相"),
             MediaChoice(
-                media_id="media_opera_huang", title="黄梅戏《天仙配》选段", media_type="opera"
+                media_id="media_opera_beijing_01", title="京剧·武生亮相", media_type="opera"
             ),
         ),
         (
-            "昆曲",
-            MediaChoice(media_id="media_opera_kun", title="昆曲选段", media_type="opera"),
+            ("昆曲", "水袖"),
+            MediaChoice(media_id="media_opera_kunqu_01", title="昆曲·水袖", media_type="opera"),
         ),
         (
-            "电影",
-            MediaChoice(media_id="media_movie_old", title="老电影", media_type="movie"),
+            # “看片”保持澄清（冻结评测 cpx-clarify-004），只在明确剧种/题材时播放
+            ("电影", "老电影", "影片"),
+            MediaChoice(
+                media_id="media_movie_old_01",
+                title="老电影·竖屏胶片风格",
+                media_type="movie",
+            ),
+        ),
+        (
+            # “放歌/听歌”按其口语含义落到戏曲唱段；片库没有音乐类素材
+            ("放歌", "听歌", "唱歌", "唱个歌", "歌曲", "首歌", "音乐"),
+            MediaChoice(
+                media_id="media_opera_beijing_01", title="京剧·武生亮相", media_type="opera"
+            ),
         ),
     )
 
     async def resolve(self, text: str) -> MediaChoice | None:
-        for keyword, choice in self._ENTRIES:
-            if keyword in text:
+        for keywords, choice in self._ENTRIES:
+            if any(keyword in text for keyword in keywords):
                 return choice
         return None
 

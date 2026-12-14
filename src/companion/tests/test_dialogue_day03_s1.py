@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import time
+from collections.abc import Sequence
 
 import pytest
 from fastapi import FastAPI
@@ -13,7 +14,7 @@ from companion.dialogue.port import DialoguePort
 from companion.dialogue.rules import RuleEngine
 from companion.dialogue.s1 import S1Decision, SystemOneUnavailable
 from companion.dialogue.s1_adapter import SystemOneAdapter
-from companion.dialogue.s2 import S2Responder
+from companion.dialogue.s2 import ConversationTurn, S2Responder
 from companion.dialogue.safety import SafetyGate
 from companion.dialogue.tools import (
     InMemoryMedicationReader,
@@ -109,7 +110,12 @@ class RecordingS2:
         self.reply = reply
         self.calls: list[str] = []
 
-    async def respond(self, text: str, auth_context: AuthContext) -> str | None:
+    async def respond(
+        self,
+        text: str,
+        auth_context: AuthContext,
+        history: Sequence[ConversationTurn] = (),
+    ) -> str | None:
         self.calls.append(text)
         return self.reply
 

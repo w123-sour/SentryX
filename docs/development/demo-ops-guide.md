@@ -63,7 +63,7 @@ docker exec companion-pg psql -U postgres -d companion -c "update health_records
 ## 4. 演示话术预生成（开场前跑一遍）
 
 ```powershell
-uv run --frozen --extra tts python scripts/pregen_tts.py            # 25 条固定句
+uv run --frozen --extra tts python scripts/pregen_tts.py            # 41 条固定句（含 #157 片库口径）
 uv run --frozen --extra tts python scripts/pregen_tts.py 王奶奶 李爷爷  # 补认领句
 uv run --frozen --extra tts python scripts/pregen_tts.py --text 动态句  # 药名/时间等动态句
 ```
@@ -100,7 +100,7 @@ uv run --frozen python scripts/demo_live_care.py --cleanup --include-six --purge
 | D2 | 真人呼叫帮助通话 | 平板发起→护工 Web 接听（双真浏览器） | 需真机双浏览器 |
 | D3 | 用药外呼＋口头确认 | --activate 后等外呼；说"吃了/还没吃/不想吃" | 全链 PASS（含确认收口） |
 | D4 | 健康口述 | 口述血压/睡眠→陪伴对话回应 | **落档被 F2/F3 阻塞**：演示改"口述＋医生端看既有档案"话术 |
-| D5 | 戏曲点播 | "我想听越剧"→播放授权教学片库 | 注入级 PASS |
+| D5 | 戏曲点播 | "我想听京剧"→播放京剧·武生亮相；"我想听越剧"→诚实澄清（#157 片库无越剧） | 注入级 PASS |
 | D6 | 家属日报 | 家属 H5 打开 2026-12-07 日报＋语音摘要 | 200 ready |
 
 ## 7. 故障速查
