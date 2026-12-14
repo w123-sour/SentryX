@@ -11,13 +11,13 @@
 | 项 | v2（原） | v3（本版） |
 | --- | --- | --- |
 | 语音进程 | 自建常驻 sherpa-onnx：SenseVoice Small INT8 + Matcha + HiFi-GAN v2 | 课堂 `asr` 工程独立运行：FunASR Docker + Edge-TTS + CAMPPlus 声纹 + WebRTC 信令 |
-| 唤醒与 VAD | 自建 KWS，后端静音 500 ms | 课堂工程：端侧 TEN-VAD（Sherpa-ONNX WASM）；静音阈值仍按 500 ms 起测 |
+| 唤醒与 VAD | 自建 KWS，后端静音 500 ms | 自建 KWS（在本仓库）+ FunASR 服务端 FSMN VAD 断句（模型在镜像内、`--vad-dir` 配置在本仓库）；**不采用端侧 TEN-VAD**；500 ms 为 PRD 试验目标而非自建代码 |
 | 字幕模型 | Zipformer-zh-14M 可选 | 由课堂工程 `partial` / `final` 直接提供，不再单独接模型 |
 | 与 companion 的关系 | 同机常驻进程，本域代码内直调 | **跨进程**，经 `SpeechPort` 边界通信；不搬源码、不改上游协议 |
 | 主要风险 | 装模型、依赖冲突、无人可问 | 联调边界、断句与 `turn_id` 对齐、性能取证 |
 | 交付重心 | 把链路做出来 | 把链路测出来（M-02 / M-10 / E27） |
 
-**注意一个容易误解的点**：本次弃用的是"自建 SenseVoice + Matcha + HiFi-GAN 常驻进程"，**不是弃用 sherpa-onnx**。课堂方案里 sherpa-onnx 仍在两处使用：浏览器端 VAD（WASM）与声纹实现（`sherpa_gate.py`）。
+**注意一个容易误解的点**：本次弃用的是"自建 SenseVoice + Matcha + HiFi-GAN 常驻进程"，**不是弃用 sherpa-onnx**。课堂方案里 sherpa-onnx 仍在两处使用：浏览器端 VAD（WASM）与声纹实现（`sherpa_gate.py`）。**本仓库交付形态不含端侧 TEN-VAD**：平板持续推流、断句由 FunASR 服务端 VAD 负责；`ten-vad.onnx` 与 WASM 只存在于课堂工程，本仓库无运行时依赖（模型台账见 `docs/voice-models.md` §2）。
 
 ---
 
@@ -75,12 +75,12 @@ Windows 启动基线：进入 `D:\Sentry颐养`，`uv sync --extra dev --locked`
 
 | 环节 | 谁实现 | 本域要做的 |
 | --- | --- | --- |
-| 1 采集 | 课堂工程（AudioWorklet，16 kHz 单声道 PCM16） | 平板页接入、麦克风授权失败降级（E02） |
-| 2 断句 | 课堂工程（端侧 TEN-VAD + FunASR 2pass 判定） | 调参并留证据：500 ms 起测，覆盖慢说/停顿/改口/否定/数字 |
-| 3 转文字 | 课堂工程（`partial` / `final`） | 只消费 `final`；`partial` 仅字幕，零写操作（E03 / E21） |
+| 1 采集 | 本仓库平板页（getUserMedia + WebRTC Opus 上行） | 平板页接入、麦克风授权失败降级（E02） |
+| 2 断句 | FunASR 服务端 FSMN VAD + 2pass 端点（模型在镜像内，配置在本仓库 `docker-compose.yml`） | 调参并留证据：500 ms 为 PRD 试验目标，覆盖慢说/停顿/改口/否定/数字 |
+| 3 转文字 | FunASR 容器 + 自建信令 8765（配置与脚本均在本仓库） | 只消费 `final`；`partial` 仅字幕，零写操作（E03 / E21） |
 | 4 决策 | 本仓库（成员 2 的 `DialogueGateway`） | 把 `final` 按 `turn_id` 交给成员 2，不重复投递 |
-| 5 合成 | 课堂工程（Edge-TTS，云端） | 固定话术与固定提醒可预生成；TTS 故障降级文字（E22） |
-| 6 播放 | 课堂工程 + 平板页面 | 播放起止打点、中断、迟到音频丢弃（E23） |
+| 5 合成 | 本仓库自建信令 8765（edge-tts 云端合成，脚本在本仓库） | 固定话术与固定提醒可预生成；TTS 故障降级文字（E22） |
+| 6 播放 | 本仓库平板页（WebRTC 下行 + VRM 口型） | 播放起止打点、中断、迟到音频丢弃（E23） |
 
 **信令接入两种模式，按此顺序走：**
 
