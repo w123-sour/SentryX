@@ -226,6 +226,9 @@ export function renderStaffOrders(container) {
             title: `完成工单 · ${o.order_id}`,
             body: el('div', {},
                 el('p', { class: 'confirm-text', style: 'margin-bottom:12px' }, o.detail),
+                o.kind === 'health_alert'
+                    ? el('div', { class: 'notice' }, '关闭工单只记录现场处理结果，不会改变健康事项的复核状态；复核结论请在健康复核入口提交。')
+                    : null,
                 el('div', { class: 'form-hint', style: 'margin-bottom:6px' }, '点一句话直接填入：'),
                 quick,
                 field('处理结果（必填）', note), err),

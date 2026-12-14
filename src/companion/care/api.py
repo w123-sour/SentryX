@@ -140,6 +140,9 @@ class HealthRecord(HealthIn):
     grade: Grade
     matched_rules: list[str]
     review_state: ReviewState
+    # 关联工单与模拟医院回执：只读派生字段，由服务端按业务事件号回填。
+    order_id: Id | None = None
+    hospital_receipt: Id | None = None
 
 
 class DateList(Listing):
