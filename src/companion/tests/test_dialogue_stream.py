@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import json
-from collections.abc import AsyncIterator
+from collections.abc import AsyncIterator, Sequence
 
 from httpx import ASGITransport, AsyncClient
 
@@ -17,7 +17,7 @@ from companion.contracts.ports import (
 from companion.dialogue.api import DialogueIn
 from companion.dialogue.port import DialoguePort
 from companion.dialogue.rules import RuleEngine
-from companion.dialogue.s2 import S2Responder, StaticS2
+from companion.dialogue.s2 import ConversationTurn, S2Responder, StaticS2
 from companion.dialogue.safety import SafetyGate
 from companion.dialogue.tools import (
     InMemoryMedicationReader,
@@ -70,10 +70,20 @@ class StreamingS2:
     def __init__(self, pieces: tuple[str, ...]) -> None:
         self.pieces = pieces
 
-    async def respond(self, text: str, auth_context: AuthContext) -> str | None:
+    async def respond(
+        self,
+        text: str,
+        auth_context: AuthContext,
+        history: Sequence[ConversationTurn] = (),
+    ) -> str | None:
         raise AssertionError("流式 provider 不应调用 respond()")
 
-    async def stream_respond(self, text: str, auth_context: AuthContext) -> AsyncIterator[str]:
+    async def stream_respond(
+        self,
+        text: str,
+        auth_context: AuthContext,
+        history: Sequence[ConversationTurn] = (),
+    ) -> AsyncIterator[str]:
         for piece in self.pieces:
             yield piece
 
@@ -81,10 +91,20 @@ class StreamingS2:
 class EmptyStreamS2:
     """首帧前就失败的流：产出空文本，用于验证 UX-04 回退。"""
 
-    async def respond(self, text: str, auth_context: AuthContext) -> str | None:
+    async def respond(
+        self,
+        text: str,
+        auth_context: AuthContext,
+        history: Sequence[ConversationTurn] = (),
+    ) -> str | None:
         raise AssertionError("流式 provider 不应调用 respond()")
 
-    async def stream_respond(self, text: str, auth_context: AuthContext) -> AsyncIterator[str]:
+    async def stream_respond(
+        self,
+        text: str,
+        auth_context: AuthContext,
+        history: Sequence[ConversationTurn] = (),
+    ) -> AsyncIterator[str]:
         for _ in ():
             yield ""
 

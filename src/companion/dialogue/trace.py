@@ -32,6 +32,8 @@ class TraceRecord(Contract):
     escalated_to_s2: bool = False
     s2_called: bool = False
     s2_elapsed_ms: float = 0.0
+    # 本轮带给 S2 的多轮上下文条数；通用身份固定为 0（不带个人历史出网）
+    history_turns: int = 0
     # S2 首句可播文本耗时；流式 provider 在首个增量到达时置位，
     # 非流式 provider 退化为完整文本返回时间。
     s2_first_text_ms: float | None = None
