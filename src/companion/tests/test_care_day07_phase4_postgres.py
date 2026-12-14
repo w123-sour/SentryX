@@ -11,6 +11,7 @@ from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from companion.care.api import Plan
 from companion.care.reminders import ensure_due_reminders
+from companion.care.sql_receipts import ReceiptScope
 from companion.contracts.ports import AuthContext
 from companion.domain import models
 from companion.platform.authorizer import PlatformAuthorizer
@@ -21,6 +22,7 @@ from companion.tests.test_care_day05_postgres import (
     ScopedReminderRepository,
 )
 from companion.tests.test_care_day07_phase3_postgres import (
+    DATABASE,
     Seed,
     care_app,
     care_port,
@@ -34,6 +36,10 @@ from companion.tests.test_care_day07_phase3_postgres import (
     token_for,
 )
 from companion.tests.test_care_reminder_timeline import FakeClock
+
+pytestmark = pytest.mark.skipif(
+    not DATABASE, reason="TEST_DATABASE_URL must point to a migrated PostgreSQL test database"
+)
 
 CHANGES = "/api/v1/medication-plan-changes"
 
@@ -196,6 +202,12 @@ async def test_e25_direct_update_blocks_stale_request_then_resubmit(
             )
             assert direct.status_code == 200, direct.text
             assert direct.json()["data"]["version"] == 2
+            stale_patch = await client.patch(
+                f"/api/v1/elders/{seed.elder}/medications/{plan.plan_id}",
+                headers=headers(doctor_token),
+                json={"medication_label": "过期操作", "expected_version": 1},
+            )
+            assert stale_patch.status_code == 409
             row = await plan_row(sessions, plan.plan_id)
             assert (row.version, row.medication_label) == (2, "教学用药C")
 
@@ -212,7 +224,25 @@ async def test_e25_direct_update_blocks_stale_request_then_resubmit(
             async with sessions() as session:
                 stale = await session.get(models.MedicationPlanChange, stale_id)
                 assert stale is not None and stale.status == "pending"
-                # 直接修改当前没有审计表：只留下计划版本，不写变更申请或回执。
+                # 直接修改保留独立回执，不应伪造护工申请。
+                receipt = (
+                    await session.scalars(
+                        select(models.CareIdempotencyReceipt).where(
+                            models.CareIdempotencyReceipt.operation == "update_plan",
+                            models.CareIdempotencyReceipt.target_id == plan.plan_id,
+                        )
+                    )
+                ).one()
+                assert receipt.actor_id == seed.doctor
+                assert receipt.created_at is not None
+                assert receipt.response["request"]["expected_version"] == 1
+                assert receipt.response["result"] == {
+                    "elder_id": seed.elder,
+                    "version": 2,
+                    "before": {"medication_label": "教学用药A"},
+                    "after": {"medication_label": "教学用药C"},
+                    "trace_id": direct.headers["X-Trace-Id"],
+                }
                 requests = await session.scalar(
                     select(func.count())
                     .select_from(models.MedicationPlanChange)
@@ -244,6 +274,32 @@ async def test_e25_direct_update_blocks_stale_request_then_resubmit(
             assert (row.version, row.medication_label) == (3, "教学用药B")
 
         await cleanup_changes(sessions, seed, change_ids)
+
+
+async def test_e25_direct_update_rolls_back_on_receipt_failure(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    async with isolated_sessions() as sessions:
+        seed = await seed_platform(sessions, uuid4().hex)
+        platform = SqlPlatformRepository(sessions)
+        doctor = contexts(seed)["doctor"]
+        plan = await make_plan(sessions, platform, doctor, seed.elder, "教学用药A")
+        writes = care_port(sessions, platform, PlatformAuthorizer(platform), FakeClock(START))
+        token = await token_for(platform, doctor)
+
+        def fail_save(*args: object, **kwargs: object) -> None:
+            raise RuntimeError("receipt unavailable")
+
+        monkeypatch.setattr(ReceiptScope, "save", fail_save)
+        async with care_app(monkeypatch, sessions, platform, writes) as client:
+            response = await client.patch(
+                f"/api/v1/elders/{seed.elder}/medications/{plan.plan_id}",
+                headers=headers(token),
+                json={"medication_label": "教学用药B", "expected_version": 1},
+            )
+            assert response.status_code == 500
+        row = await plan_row(sessions, plan.plan_id)
+        assert (row.version, row.medication_label) == (1, "教学用药A")
 
 
 async def test_e25_permissions_and_revoked_binding_replay(
@@ -282,7 +338,7 @@ async def test_e25_permissions_and_revoked_binding_replay(
             review_body = {"decision": "approve", "note": "核对通过"}
 
             # 越权角色与未绑定医生：直接修改、审批、跨楼栋申请都没有写入。
-            for token in (operator_token, family_token, device_token, unbound_token):
+            for token in (operator_token, family_token, device_token, unbound_token, staff_token):
                 denied = await client.patch(
                     f"/api/v1/elders/{seed.elder}/medications/{plan.plan_id}",
                     headers=headers(token, "deny-update"),

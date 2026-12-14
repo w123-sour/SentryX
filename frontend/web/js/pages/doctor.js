@@ -3,7 +3,7 @@
  * 权限依据：health-records 列表仅 doctor；hitl/resume staff+doctor；
  * 计划创建/修改仅 doctor；plan-changes 审批仅 doctor。
  */
-import { care } from '../api.js';
+import { care, formSubmissionKey } from '../api.js';
 import {
     el, card, statCard, renderTable, badge, toast, notifyError,
     openModal, field, input, select, textarea, formError,
@@ -478,6 +478,7 @@ export function renderDoctorChanges(container) {
     }
 
     function reviewFlow(x, decision) {
+        const keyFor = formSubmissionKey();
         const noteInp = textarea({ placeholder: decision === 'approve' ? '必填：审批备注，如「同意调整」' : '必填：驳回理由' });
         const err = formError();
         openModal({
@@ -497,7 +498,7 @@ export function renderDoctorChanges(container) {
                     if (!note) { err.textContent = '请填写审批备注'; return; }
                     btn.disabled = true;
                     try {
-                        await care.reviewChange(x.change_id, decision, note);
+                        await care.reviewChange(x.change_id, decision, note, keyFor({ decision, note }));
                         close(); toast(decision === 'approve' ? '已批准，计划已生效' : '已驳回，原计划保持不变', 'success'); load();
                     } catch (e) {
                         btn.disabled = false;

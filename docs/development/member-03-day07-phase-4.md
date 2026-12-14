@@ -17,7 +17,7 @@
 | --- | --- | --- | --- |
 | 1 | 核对环境、基线及现有测试 | 记录候选提交、数据库迁移版本和各账号授权范围 | 完成 |
 | 2 | 浏览器双会话联调 | 护工提交，医生驳回或批准，双方刷新后看到一致的结果 | 完成 |
-| 3 | 验证版本冲突及医生直接修改 | 旧申请无法覆盖新计划，重新申请可生效，操作可追溯 | 完成，直接修改审计缺口另列 |
+| 3 | 验证版本冲突及医生直接修改 | 旧申请无法覆盖新计划，重新申请可生效，操作可追溯 | 完成，已验证直接修改回执与失败回滚 |
 | 4 | 补测权限、重放与并发 | 越权无写入，重复操作不重复生效，竞争请求有确定结果 | 完成 |
 | 5 | 验证提醒快照并回归 | 历史提醒不变，新实例使用生效版本，记录自动化和页面证据 | 完成 |
 
@@ -72,7 +72,9 @@
 
 | 项 | 说明 | 处理 |
 | --- | --- | --- |
-| 直接修改无审计 | `update_plan` 只更新计划行与版本，没有操作者、时间、目标与变更留痕表 | 登记缺陷，需新增审计表与迁移，按约定由成员 1 处理；本阶段未改模型 |
+| 直接修改无审计 | 原有实现只更新计划行与版本 | 已复用 Care 回执表，同事务记录操作者、时间、目标、版本、变更前后值和 HTTP Trace ID，无需迁移 |
+| 提交成功后响应丢失 | 原弹窗重试会生成新键 | 护工申请和医生审批在同一弹窗内按提交内容复用键，关闭后不保留 |
+| 未配置测试库 | CI 将空地址传给数据库驱动 | 对齐阶段三的跳过条件，配置测试库时正常执行 |
 | 审批 409 文案误导 | 前端把任何 409 都显示为“基线版本冲突”，已处理申请会得到错误提示 | 已修复 `frontend/web/js/pages/doctor.js`：显示后端提示，区分“版本已变化”和“用药变更已处理” |
 
 ## 六、回归
@@ -83,11 +85,11 @@
 .venv/Scripts/python.exe -m pytest -q -rs src/companion/tests/test_care_plan_change_requests.py src/companion/tests/test_care_approval.py src/companion/tests/test_care_day05_postgres.py
 .venv/Scripts/python.exe -m pytest -q -rs src/companion/tests/test_care_day07_phase4_postgres.py
 .venv/Scripts/python.exe -m pytest -q -rs -k "care or elder_scope"
-node --test scripts/test_pad_medication.mjs
+node --test scripts/test_pad_medication.mjs scripts/test_web_plan_retry.mjs
 .venv/Scripts/python.exe scripts/export_contracts.py --check
 ```
 
-结果：新增 6 项真库用例全部通过；原有 E25 三个文件 31 项通过；全量回归与静态检查结果见 [G3 联调记录](../acceptance/day07-care-g3.md) 阶段四章节。脱敏证据：[e25-plan-changes.json](../evidence/day07-care-g3/e25-plan-changes.json)。
+阶段四 7 项真库用例全部通过，原有 E25 三个文件 31 项通过。全量回归与静态检查结果见 [G3 联调记录](../acceptance/day07-care-g3.md) 阶段四章节。初验脱敏证据见 [e25-plan-changes.json](../evidence/day07-care-g3/e25-plan-changes.json)。
 
 ## 七、交付
 
@@ -97,7 +99,7 @@ node --test scripts/test_pad_medication.mjs
 | --- | --- | --- |
 | 护工提交、待审批与驳回 | 通过 | 浏览器 A/B；`e25-plan-changes.json` |
 | 医生批准与重复请求 | 通过 | 浏览器 C；真库重放用例 |
-| 直接修改、审计与冲突恢复 | 通过（审计缺口另列） | 浏览器 D；直接修改无审计表为已知缺陷 |
+| 直接修改、审计与冲突恢复 | 通过 | 浏览器 D、真库回执与回滚用例 |
 | 角色权限、资源范围与授权失效 | 通过 | 真库 HTTP 用例 `test_e25_permissions_and_revoked_binding_replay` |
 | 并发审批与事务一致性 | 通过 | `test_e25_concurrent_review_and_competing_requests` |
 | 历史快照、新提醒与回归 | 通过 | `test_e25_approval_keeps_old_snapshot_and_new_slot_uses_new_version` |

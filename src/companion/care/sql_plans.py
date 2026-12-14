@@ -5,16 +5,26 @@ from dataclasses import dataclass
 from typing import Any
 from uuid import uuid4
 
+from pydantic import BaseModel
 from sqlalchemy import Select, func, literal, select
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from companion.care.api import Change, ChangeList, Plan, PlanIn, PlanList, PlanPatch
+from companion.care.sql_receipts import ReceiptScope
 from companion.contracts.models import Page
 from companion.contracts.ports import AuthContext
 from companion.domain.models import MedicationPlan, MedicationPlanChange
 from companion.platform.http import ContractError, unavailable
 
 ElderScope = Callable[[AuthContext], Select[str | None]]
+
+
+class _PlanUpdateRecord(BaseModel):
+    elder_id: str
+    version: int
+    before: dict[str, Any]
+    after: dict[str, Any]
+    trace_id: str | None
 
 
 def _plan_from_row(row: MedicationPlan) -> Plan:
@@ -79,7 +89,14 @@ class SqlPlans:
             elder_id, plan_id = arguments["elder_id"], arguments["plan_id"]
             assert isinstance(body, PlanPatch)
             assert isinstance(elder_id, str) and isinstance(plan_id, str)
-            return await self.update_plan(actor, elder_id, plan_id, body)
+            trace_id = arguments.get("trace_id")
+            return await self.update_plan(
+                actor,
+                elder_id,
+                plan_id,
+                body,
+                trace_id=trace_id if isinstance(trace_id, str) else None,
+            )
         raise unavailable()
 
     async def list_plans(
@@ -157,7 +174,13 @@ class SqlPlans:
         return _plan_from_row(row)
 
     async def update_plan(
-        self, actor: AuthContext, elder_id: str, plan_id: str, body: PlanPatch
+        self,
+        actor: AuthContext,
+        elder_id: str,
+        plan_id: str,
+        body: PlanPatch,
+        *,
+        trace_id: str | None = None,
     ) -> Plan:
         if actor.role != "doctor":
             raise ContractError(403, "FORBIDDEN", "仅医生可以修改用药计划。")
@@ -180,6 +203,8 @@ class SqlPlans:
             changes: dict[str, Any] = body.model_dump(
                 exclude_unset=True, exclude={"expected_version"}
             )
+            fields = set(changes)
+            before = _plan_from_row(row).model_dump(mode="json", include=fields)
             if "medication_label" in changes:
                 row.medication_label = changes["medication_label"]
                 row.drug_name = changes["medication_label"]
@@ -195,7 +220,20 @@ class SqlPlans:
             if "status" in changes:
                 row.status = changes["status"]
             row.version += 1
-            return _plan_from_row(row)
+            updated = _plan_from_row(row)
+            # One receipt per committed plan version. PATCH still rejects stale versions.
+            ReceiptScope("update_plan", plan_id, actor.actor_id, f"version-{row.version}").save(
+                session,
+                body,
+                _PlanUpdateRecord(
+                    elder_id=elder_id,
+                    version=row.version,
+                    before=before,
+                    after=updated.model_dump(mode="json", include=fields),
+                    trace_id=trace_id,
+                ),
+            )
+            return updated
 
     async def _authorized(self, actor: AuthContext, elder_id: str) -> bool:
         async with self.sessions() as session:

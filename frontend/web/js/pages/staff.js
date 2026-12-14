@@ -3,7 +3,7 @@
  * 权限依据：work-orders 列表 staff+doctor；claim/close 仅 staff；
  * plan-changes 创建仅 staff；voiceprints 注册/撤销 device+staff。
  */
-import { care, platform } from '../api.js';
+import { care, platform, formSubmissionKey } from '../api.js';
 import {
     el, esc, card, statCard, renderTable, badge, pager, toast, notifyError,
     openModal, confirmDialog, field, input, select, textarea, formError,
@@ -354,6 +354,7 @@ export function renderStaffMeds(container) {
     }
 
     function changeFlow(elderId, plan) {
+        const keyFor = formSubmissionKey();
         const labelInp = input({ placeholder: `当前：${plan.medication_label}（不改留空）` });
         const timesInp = input({ placeholder: `当前：${(plan.schedule_times || []).join(',')}（不改留空）` });
         const startInp = input({ type: 'date' });
@@ -389,10 +390,11 @@ export function renderStaffMeds(container) {
                     if (!Object.keys(changes).length) { err.textContent = '至少填写一项变更内容'; return; }
                     btn.disabled = true;
                     try {
-                        await care.requestChange({
+                        const body = {
                             elder_id: elderId, plan_id: plan.plan_id,
                             base_plan_version: plan.version, changes, reason,
-                        });
+                        };
+                        await care.requestChange(body, keyFor(body));
                         close();
                         toast('已提交变更申请，等待医生审批（批准前原计划不变）', 'success');
                         loadPlans(elderId);
