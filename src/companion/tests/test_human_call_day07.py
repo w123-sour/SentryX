@@ -287,3 +287,61 @@ async def test_start_with_failed_push_falls_back_to_work_order() -> None:
     )
     assert out.status == "work_order"
     assert session.commits == 2  # 一次建 ringing，一次终态化 no_answer
+
+
+@pytest.mark.asyncio
+async def test_bridge_offer_rebuilds_stale_room_channel(monkeypatch: pytest.MonkeyPatch) -> None:
+    """同一身份残留旧房间时再发起新通话：主动清理旧通道重建，不再被 SESSION_FORBIDDEN 拒绝。
+
+    回归护工第二遍接听失败：上一通没走到 /rtc/bridge/close，旧 channel 占着身份。
+    """
+    from companion.voice import runtime as runtime_mod
+
+    rt = runtime_mod.SpeechRuntime(
+        runtime_mod.SpeechConfig(signaling_url="ws://127.0.0.1:1", internal_token="test")
+    )
+
+    class _FakeWS:
+        def __init__(self) -> None:
+            self.sent: list[str] = []
+
+        async def send(self, text: str) -> None:
+            self.sent.append(text)
+
+        async def close(self) -> None:
+            return None
+
+    async def fake_connect(_url: str) -> _FakeWS:
+        return _FakeWS()
+
+    async def fake_login(_ws: object, _uid: str, _role: str) -> None:
+        return None
+
+    async def fake_flush(_key: object, _rid: str, _channel: object) -> None:
+        return None
+
+    monkeypatch.setattr(rt, "_connect", fake_connect)
+    monkeypatch.setattr(rt, "_bridge_login", fake_login)
+    monkeypatch.setattr(rt, "_flush_bridge_ice", fake_flush)
+
+    key = ("staff", "staff_demo_a")
+    stale_ws = _FakeWS()
+    stale = runtime_mod.BridgeChannel(
+        role="staff",
+        actor_id="staff_demo_a",
+        room_id="old_room",
+        uid="staff-staff_demo_a",
+        ws=stale_ws,
+    )
+    rt._bridge_channels[key] = stale
+
+    # 新房间 offer：旧通道被清理、建新通道、发出 offer，且不再抛 SESSION_FORBIDDEN
+    task = asyncio.create_task(rt.bridge_offer("staff", "staff_demo_a", "new_room", "v=0 offer"))
+    await asyncio.sleep(0)  # 让 offer 发出并挂到 answer future
+    new_channel = rt._bridge_channels[key]
+    assert new_channel is not stale
+    assert new_channel.room_id == "new_room"
+    assert any("new_room" in frame for frame in new_channel.ws.sent)
+    task.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await task
