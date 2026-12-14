@@ -27,7 +27,7 @@ from typing import Any
 
 import av
 import httpx
-from aiortc import RTCPeerConnection, RTCSessionDescription
+from aiortc import RTCConfiguration, RTCPeerConnection, RTCSessionDescription
 from aiortc.mediastreams import MediaStreamError, MediaStreamTrack
 from aiortc.sdp import candidate_from_sdp
 from websockets.asyncio.client import connect as ws_connect
@@ -448,6 +448,40 @@ class Session:
             await self.pc.close()
 
 
+@dataclass
+class BridgeSession:
+    """一路真人通话参与者的 WebRTC 会话：与 Session 不同，不接 FunASR、不做 ASR。
+
+    音频桥接靠 aiortc 的轨转发：把对端 on("track") 收到的 MediaStreamTrack
+    直接 addTrack 到本端 pc，aiortc 负责 Opus 编码与 20ms 推帧。
+    两端都 join 后房间成立；任一方断开即整体销毁。
+    """
+
+    room_id: str
+    peer_code: str  # login 用的 code：device_id 或 staff_id
+    role: str  # "device" | "staff"
+    pc: RTCPeerConnection
+    ws: Any = None
+    session_id: str = ""
+    candidates: dict[str, str] = field(default_factory=dict)
+    tasks: set[asyncio.Task[None]] = field(default_factory=set)
+    closed: bool = False
+    peer: BridgeSession | None = None  # 对端；双方 join 后互相赋值
+    incoming: list[MediaStreamTrack] = field(default_factory=list)  # on("track") 收到的输入轨
+    # 已把本端轨转发给哪些对端 role，防止重复 addTrack
+    wired_to: set[str] = field(default_factory=set)
+
+    async def close(self) -> None:
+        if self.closed:
+            return
+        self.closed = True
+        for task in self.tasks:
+            task.cancel()
+        self.tasks.clear()
+        with contextlib.suppress(Exception):
+            await self.pc.close()
+
+
 def _ice_ready(pc: RTCPeerConnection) -> bool:
     return pc.iceGatheringState == "complete"
 
@@ -495,6 +529,8 @@ class SignalingService:
         self._register_lock = asyncio.Lock()
         # ICE failed 主动回收的清理任务：不能放进 session.tasks（close 会取消它们）
         self._cleanup_tasks: set[asyncio.Task[None]] = set()
+        # 真人通话房间：room_id → {role: BridgeSession}。只存内存，进程重启即失效。
+        self._rooms: dict[str, dict[str, BridgeSession]] = {}
 
     def _authorized(self, ws: ServerConnection) -> bool:
         if not self._token:
@@ -540,6 +576,8 @@ class SignalingService:
             await ws.close(1008)
             return
         session: Session | None = None
+        bridge: BridgeSession | None = None
+        room_id = ""  # 真人通话房间；非空时 offer 走桥接而非 ASR
         device_code = ""
         device_id = ""
         conn: _Connection | None = None
@@ -554,7 +592,14 @@ class SignalingService:
                 kind = msg.get("type")
                 if kind == "login":
                     device_code = str(msg.get("device_code") or "")
-                    if self._devices and device_code not in self._devices:
+                    # 真人通话的护工侧用 staff code 登录，不在设备白名单里；
+                    # companion 已按 JWT 鉴权过，这里只挡设备白名单、不挡 staff。
+                    login_role = str(msg.get("role") or "device")
+                    if (
+                        login_role == "device"
+                        and self._devices
+                        and device_code not in self._devices
+                    ):
                         await ws.send(json.dumps({"type": "error", "reason": "unknown_device"}))
                         await ws.close(1008)
                         return
@@ -581,19 +626,47 @@ class SignalingService:
                             if sid:
                                 session.session_id = sid
                 elif kind == "offer":
-                    if session is not None:
-                        await session.close()
-                    session = await self._build_session(
-                        ws,
-                        device_code,
-                        str(msg.get("sdp") or ""),
-                        candidates=candidates,
-                        device_id=device_id,
-                    )
+                    req_room = str(msg.get("room_id") or "")
+                    if req_room:
+                        # 真人通话：不建 ASR 会话，走双端桥接
+                        if session is not None:
+                            await session.close()
+                            session = None
+                        room_id = req_room
+                        role = str(msg.get("role") or "device")
+                        if role not in ("device", "staff"):
+                            await ws.send(json.dumps({"type": "error", "reason": "bad_role"}))
+                            continue
+                        bridge = await self._build_bridge(
+                            ws,
+                            device_code,
+                            role,
+                            room_id,
+                            str(msg.get("sdp") or ""),
+                            candidates=candidates,
+                        )
+                    else:
+                        if bridge is not None:
+                            await self._close_room(bridge.room_id, "replaced_by_ai")
+                            bridge = None
+                        if session is not None:
+                            await session.close()
+                        session = await self._build_session(
+                            ws,
+                            device_code,
+                            str(msg.get("sdp") or ""),
+                            candidates=candidates,
+                            device_id=device_id,
+                        )
                 elif kind == "candidate":
-                    if session is not None:
+                    if bridge is not None:
+                        await self._add_candidate(bridge, msg.get("candidate"))
+                    elif session is not None:
                         await self._add_candidate(session, msg.get("candidate"))
                 elif kind == "hangup":
+                    if bridge is not None:
+                        await self._close_room(bridge.room_id, "hangup")
+                        bridge = None
                     break
                 elif kind == "tts":
                     await self._synthesize(ws, msg)
@@ -608,6 +681,8 @@ class SignalingService:
         except Exception:
             LOG.exception("信令会话异常")
         finally:
+            if bridge is not None and not bridge.closed:
+                await self._close_room(bridge.room_id, "client_disconnected")
             if session is not None:
                 await session.close()
             if conn is not None:
@@ -783,6 +858,120 @@ class SignalingService:
         candidate.sdpMLineIndex = raw.get("sdpMLineIndex")
         with contextlib.suppress(Exception):
             await session.pc.addIceCandidate(candidate)
+
+    # ---------- 真人通话桥接（human_staff） ----------
+
+    def _join_bridge(self, room: BridgeSession) -> None:
+        """第二条腿到达时，把两路 PC 的音频轨交叉转发。
+
+        关键顺序：先互相记 peer，再 addTrack(对端轨)。on("track") 回调里
+        只能把轨存起来，等 setRemoteDescription 完整返回后再挂，避免新建
+        transceiver 导致 answer 多出 m-line（讲义里的坑 1/坑 2）。
+        """
+        members = self._rooms.setdefault(room.room_id, {})
+        peer = next((m for role, m in members.items() if role != room.role), None)
+        members[room.role] = room
+        if peer is None:
+            LOG.info("桥接房间等待对端 room=%s role=%s", room.room_id, room.role)
+            return
+        room.peer = peer
+        peer.peer = room
+
+        # setRemoteDescription 已完整返回，transceiver 建好，此时 addTrack 会复用
+        # 而不是新建 m-line（讲义坑 1/坑 2）。两路都收集到轨后才交叉挂接。
+        def wire_once(src: BridgeSession, dst: BridgeSession) -> None:
+            if dst.role in src.wired_to or not src.incoming or dst.closed:
+                return
+            src.wired_to.add(dst.role)
+            for track in src.incoming:
+                if track.kind == "audio":
+                    LOG.info("桥接转发音轨 room=%s %s → %s", src.room_id, src.role, dst.role)
+                    dst.pc.addTrack(track)
+
+        wire_once(room, peer)
+        wire_once(peer, room)
+        LOG.info("桥接房间已连通 room=%s roles=%s", room.room_id, list(members))
+
+    async def _close_room(self, room_id: str, reason: str = "hangup") -> None:
+        members = self._rooms.pop(room_id, {})
+        if not members:
+            return
+        LOG.info("桥接房间销毁 room=%s reason=%s members=%d", room_id, reason, len(members))
+        for member in members.values():
+            member.peer = None
+            await member.close()
+
+    async def _build_bridge(
+        self,
+        ws: ServerConnection,
+        peer_code: str,
+        role: str,
+        room_id: str,
+        offer_sdp: str,
+        candidates: dict[str, str] | None = None,
+    ) -> BridgeSession:
+        """为真人通话建一路 PC：不接 FunASR、不跑 KWS、不落 PCM。"""
+        # aiortc 默认配置带公网 STUN，局域网环境连不上会白等 5 秒，
+        # 两路真人通话串行就变 10 秒，直接把 companion 的 8 秒超时顶穿。
+        # 局域网 host candidate 足够，显式清空 iceServers 后 ICE 收集从 ~5s 降到 ~16ms。
+        pc = RTCPeerConnection(configuration=RTCConfiguration(iceServers=[]))
+        room = BridgeSession(
+            room_id=room_id,
+            peer_code=peer_code,
+            role=role,
+            pc=pc,
+            ws=ws,
+            candidates=dict(candidates or {}),
+        )
+
+        @pc.on("track")
+        def on_bridge_track(track: MediaStreamTrack) -> None:
+            # 只收集，不在这里 addTrack：此刻 transceiver 还没建好，
+            # 贸然 addTrack 会新建 m-line 导致 answer 被浏览器拒绝。
+            if track.kind == "audio":
+                room.incoming.append(track)
+
+        @pc.on("connectionstatechange")
+        def on_bridge_state() -> None:
+            if pc.connectionState in ("failed", "closed") and not room.closed:
+                task = asyncio.create_task(self._close_room(room_id, "transport_error"))
+                self._cleanup_tasks.add(task)
+                task.add_done_callback(self._cleanup_tasks.discard)
+
+        @pc.on("icecandidate")
+        def on_bridge_candidate(candidate: Any) -> None:
+            if candidate is None:
+                return
+            payload = {
+                "type": "candidate",
+                "candidate": {
+                    "candidate": candidate.to_sdp(),
+                    "sdpMid": candidate.sdpMid,
+                    "sdpMLineIndex": candidate.sdpMLineIndex,
+                },
+            }
+            task = asyncio.create_task(ws.send(json.dumps(payload)))
+            room.tasks.add(task)
+            task.add_done_callback(room.tasks.discard)
+
+        await pc.setRemoteDescription(RTCSessionDescription(sdp=offer_sdp, type="offer"))
+        # 真人通话必须双向：setRemoteDescription 后 audio transceiver 默认 recvonly，
+        # createAnswer 会产出 a=recvonly，浏览器端不会激活 receiver；后面 _join_bridge
+        # 交叉 addTrack 也不会触发浏览器 ontrack（没有重协商）。显式设为 sendrecv，
+        # 让 answer 声明双向，浏览器才会建 receiver 并收到对端音轨。
+        for transceiver in pc.getTransceivers():
+            if transceiver.kind == "audio":
+                transceiver.direction = "sendrecv"
+        answer = await pc.createAnswer()
+        await pc.setLocalDescription(answer)
+        for _ in range(100):
+            if _ice_ready(pc):
+                break
+            await asyncio.sleep(0.05)
+        local = pc.localDescription
+        await ws.send(json.dumps({"type": "answer", "sdp": local.sdp if local else ""}))
+        self._join_bridge(room)
+        return room
 
     def _maybe_match(self, session: Session, ws: ServerConnection) -> None:
         """首个 final 后只比对一次；单人间候选 ≤1 或未配置声纹服务时直接跳过。"""

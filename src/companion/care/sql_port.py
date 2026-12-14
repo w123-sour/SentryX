@@ -7,6 +7,7 @@ from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from companion.care.confirmation import ReminderConfirmationPort
 from companion.care.plan_changes import PlanChangeRequestPort
+from companion.care.sql_calls import SqlCallRecords
 from companion.care.sql_health import SqlHealth
 from companion.care.sql_plan_changes import PostgresPlanChangeRepository, PostgresPlanReviewPort
 from companion.care.sql_plans import ElderScope, SqlPlans
@@ -38,6 +39,8 @@ class PostgresCareWrites:
         work_order_scope: WorkOrderScope | None = None,
         elder_scope: ElderScope | None = None,
         building_of_room: Callable[[str], Awaitable[str | None]] | None = None,
+        push_staff_call: Callable[[str, dict], Awaitable[bool]] | None = None,
+        online_staff: Callable[[], list[str]] | None = None,
     ) -> None:
         self.reminders = PostgresReminderRepository(sessions)
         self._ports: dict[str, DomainPort] = {
@@ -94,6 +97,20 @@ class PostgresCareWrites:
             self._ports.update(
                 list_health_records=health,
                 review_health=health,
+            )
+            # 真人通话（紧急帮助）：与提醒外呼分开落档，push_staff_call 为可选，
+            # 未接语音链路时仍可建记录，只是护工收不到通知（起点状态 ringing）。
+            calls = SqlCallRecords(
+                sessions,
+                clock=clock,
+                resolve_building=resolve_building,
+                push_staff=push_staff_call,
+                online_staff=online_staff,
+            )
+            self._ports.update(
+                start_human_call=calls,
+                finish_human_call=calls,
+                list_human_calls=calls,
             )
 
     async def execute(

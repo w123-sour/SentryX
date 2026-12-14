@@ -1,5 +1,90 @@
 {
   "events": {
+    "call.connected.v1": {
+      "$defs": {
+        "CallConnectedPayload": {
+          "additionalProperties": false,
+          "description": "真人通话两路 PC 桥接成功：只记元数据，不存音频。",
+          "properties": {
+            "call_id": {
+              "pattern": "^[A-Za-z0-9_-]{1,64}$",
+              "title": "Call Id",
+              "type": "string"
+            },
+            "connected_at": {
+              "format": "date-time",
+              "title": "Connected At",
+              "type": "string"
+            },
+            "elder_id": {
+              "pattern": "^[A-Za-z0-9_-]{1,64}$",
+              "title": "Elder Id",
+              "type": "string"
+            },
+            "room_id": {
+              "pattern": "^[A-Za-z0-9_-]{1,64}$",
+              "title": "Room Id",
+              "type": "string"
+            },
+            "staff_id": {
+              "pattern": "^[A-Za-z0-9_-]{1,64}$",
+              "title": "Staff Id",
+              "type": "string"
+            }
+          },
+          "required": [
+            "call_id",
+            "room_id",
+            "elder_id",
+            "staff_id",
+            "connected_at"
+          ],
+          "title": "CallConnectedPayload",
+          "type": "object"
+        }
+      },
+      "additionalProperties": false,
+      "properties": {
+        "event_id": {
+          "pattern": "^[A-Za-z0-9_-]{1,64}$",
+          "title": "Event Id",
+          "type": "string"
+        },
+        "event_type": {
+          "const": "call.connected.v1",
+          "default": "call.connected.v1",
+          "title": "Event Type",
+          "type": "string"
+        },
+        "occurred_at": {
+          "format": "date-time",
+          "title": "Occurred At",
+          "type": "string"
+        },
+        "payload": {
+          "$ref": "#/$defs/CallConnectedPayload"
+        },
+        "trace_id": {
+          "pattern": "^[A-Za-z0-9_-]{1,64}$",
+          "title": "Trace Id",
+          "type": "string"
+        },
+        "version": {
+          "const": 1,
+          "default": 1,
+          "title": "Version",
+          "type": "integer"
+        }
+      },
+      "required": [
+        "event_id",
+        "occurred_at",
+        "trace_id",
+        "payload"
+      ],
+      "title": "CallConnected",
+      "type": "object"
+    },
     "call.delivery.v1": {
       "$defs": {
         "CallDeliveryPayload": {
@@ -85,6 +170,96 @@
       "title": "CallDelivery",
       "type": "object"
     },
+    "call.ended.v1": {
+      "$defs": {
+        "CallEndedPayload": {
+          "additionalProperties": false,
+          "description": "真人通话结束元数据：duration_ms 由服务端计时，不信客户端。",
+          "properties": {
+            "call_id": {
+              "pattern": "^[A-Za-z0-9_-]{1,64}$",
+              "title": "Call Id",
+              "type": "string"
+            },
+            "duration_ms": {
+              "minimum": 0,
+              "title": "Duration Ms",
+              "type": "integer"
+            },
+            "end_reason": {
+              "enum": [
+                "hangup_elder",
+                "hangup_staff",
+                "timeout",
+                "transport_error"
+              ],
+              "title": "End Reason",
+              "type": "string"
+            },
+            "ended_at": {
+              "format": "date-time",
+              "title": "Ended At",
+              "type": "string"
+            },
+            "room_id": {
+              "pattern": "^[A-Za-z0-9_-]{1,64}$",
+              "title": "Room Id",
+              "type": "string"
+            }
+          },
+          "required": [
+            "call_id",
+            "room_id",
+            "ended_at",
+            "duration_ms",
+            "end_reason"
+          ],
+          "title": "CallEndedPayload",
+          "type": "object"
+        }
+      },
+      "additionalProperties": false,
+      "properties": {
+        "event_id": {
+          "pattern": "^[A-Za-z0-9_-]{1,64}$",
+          "title": "Event Id",
+          "type": "string"
+        },
+        "event_type": {
+          "const": "call.ended.v1",
+          "default": "call.ended.v1",
+          "title": "Event Type",
+          "type": "string"
+        },
+        "occurred_at": {
+          "format": "date-time",
+          "title": "Occurred At",
+          "type": "string"
+        },
+        "payload": {
+          "$ref": "#/$defs/CallEndedPayload"
+        },
+        "trace_id": {
+          "pattern": "^[A-Za-z0-9_-]{1,64}$",
+          "title": "Trace Id",
+          "type": "string"
+        },
+        "version": {
+          "const": 1,
+          "default": 1,
+          "title": "Version",
+          "type": "integer"
+        }
+      },
+      "required": [
+        "event_id",
+        "occurred_at",
+        "trace_id",
+        "payload"
+      ],
+      "title": "CallEnded",
+      "type": "object"
+    },
     "call.requested.v1": {
       "$defs": {
         "CallRequestedPayload": {
@@ -94,6 +269,64 @@
               "pattern": "^[A-Za-z0-9_-]{1,64}$",
               "title": "Call Id",
               "type": "string"
+            },
+            "callee_id": {
+              "anyOf": [
+                {
+                  "pattern": "^[A-Za-z0-9_-]{1,64}$",
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null,
+              "title": "Callee Id"
+            },
+            "callee_role": {
+              "anyOf": [
+                {
+                  "enum": [
+                    "device",
+                    "staff"
+                  ],
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null,
+              "title": "Callee Role"
+            },
+            "caller_id": {
+              "anyOf": [
+                {
+                  "pattern": "^[A-Za-z0-9_-]{1,64}$",
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null,
+              "title": "Caller Id"
+            },
+            "caller_role": {
+              "anyOf": [
+                {
+                  "enum": [
+                    "device",
+                    "staff"
+                  ],
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null,
+              "title": "Caller Role"
             },
             "device_id": {
               "pattern": "^[A-Za-z0-9_-]{1,64}$",
@@ -135,7 +368,8 @@
             "purpose": {
               "enum": [
                 "medication",
-                "health"
+                "health",
+                "human_staff"
               ],
               "title": "Purpose",
               "type": "string"
@@ -144,6 +378,19 @@
               "pattern": "^[A-Za-z0-9_-]{1,64}$",
               "title": "Reference Id",
               "type": "string"
+            },
+            "room_id": {
+              "anyOf": [
+                {
+                  "pattern": "^[A-Za-z0-9_-]{1,64}$",
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null,
+              "title": "Room Id"
             },
             "schedule_times": {
               "anyOf": [
@@ -219,15 +466,43 @@
         "CallResponsePayload": {
           "additionalProperties": false,
           "properties": {
+            "answered_by": {
+              "anyOf": [
+                {
+                  "pattern": "^[A-Za-z0-9_-]{1,64}$",
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null,
+              "title": "Answered By"
+            },
             "call_id": {
               "pattern": "^[A-Za-z0-9_-]{1,64}$",
               "title": "Call Id",
               "type": "string"
             },
+            "room_id": {
+              "anyOf": [
+                {
+                  "pattern": "^[A-Za-z0-9_-]{1,64}$",
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null,
+              "title": "Room Id"
+            },
             "status": {
               "enum": [
                 "accepted",
-                "declined"
+                "declined",
+                "busy",
+                "no_answer"
               ],
               "title": "Status",
               "type": "string"
