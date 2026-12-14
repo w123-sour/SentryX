@@ -10,7 +10,7 @@ import subprocess
 import sys
 import time
 from collections.abc import AsyncIterator, Callable, Mapping
-from contextlib import AsyncExitStack, asynccontextmanager
+from contextlib import AsyncExitStack, asynccontextmanager, suppress
 from datetime import UTC, date, datetime, timedelta
 from pathlib import Path
 from typing import Any
@@ -625,6 +625,16 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
     if _speech is not None:
         # 后台探测（短生命周期，不保存引用）
         asyncio.create_task(_speech.probe())  # noqa: RUF006
+    # ★ 8765 看门狗：运行中掉线（被 kill / 端口被抢 / 机器休眠唤醒）自动拉起。
+    # 没有它，8765 一挂就是 /rtc/offer 持续 503、前端无限"语音断开了，2 秒后自动重连"。
+    # 只在生产装配（db + 默认 authorizer + 语音已启用）下开，避免测试环境拉起进程。
+    watchdog: asyncio.Task[None] | None = None
+    if (
+        _speech is not None
+        and settings.platform_store == "db"
+        and app.state.uses_default_authorizer
+    ):
+        watchdog = asyncio.create_task(_signaling_watchdog(settings))
     if settings.platform_store == "db" and app.state.uses_default_authorizer:
         repo = SqlPlatformRepository(app.state.session_factory)
         authorizer = PlatformAuthorizer(repo, voiceprint_ref_secret=settings.voiceprint_ref_secret)
@@ -648,6 +658,8 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
             building_of_room=repo.building_of_room,
             push_staff_call=(_speech.push_staff_event if _speech is not None else None),
             online_staff=(_speech.online_staff_ids if _speech is not None else None),
+            push_elder_call=(_speech.push_elder_event if _speech is not None else None),
+            close_call_room=(_speech.close_bridge_room if _speech is not None else None),
         )
         app.state.domain_ports["platform"] = PlatformPort(
             repo,
@@ -681,6 +693,10 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
         # 里的资源清理仍然照常执行。
         pass
     finally:
+        if watchdog is not None:
+            watchdog.cancel()
+            with suppress(asyncio.CancelledError, Exception):
+                await watchdog
         if _speech is not None:
             await _speech.aclose()
         await redis.aclose()
@@ -1208,6 +1224,22 @@ def _ensure_signaling_service(settings: Settings) -> str | None:
             return f"🎤 信令：已自动拉起 {host}:{port}（日志 logs/voice_signaling.log）"
         time.sleep(0.25)
     return f"🎤 信令：自启超时——30s 内未监听 {host}:{port}，详见 logs/voice_signaling.log"
+
+
+async def _signaling_watchdog(settings: Settings, interval_s: float = 10.0) -> None:
+    """运行期 8765 自愈：每 10 秒探一次，掉线就按 dev.ps1 同款参数重新拉起。
+
+    _ensure_signaling_service 内部已处理"语音关闭 / 远端地址 / 端口已占用"
+    三种跳过，失败也只记日志，不会把 companion 拖垮。
+    """
+    while True:
+        try:
+            line = await asyncio.to_thread(_ensure_signaling_service, settings)
+            if line and "已自动拉起" in line:
+                LOG.warning("8765 看门狗：%s", line)
+        except Exception as exc:
+            LOG.warning("8765 看门狗异常：%s: %s", type(exc).__name__, exc)
+        await asyncio.sleep(interval_s)
 
 
 def _probe_line_sync() -> str:

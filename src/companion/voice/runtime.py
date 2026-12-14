@@ -145,6 +145,10 @@ class SpeechRuntime:
         ] = {}
         # 护工来电通知 WS：staff_id → WebSocket。真人通话用，与设备通道隔离。
         self._staff_sockets: dict[str, Any] = {}
+        # 长者端通话事件 WS：elder_id → WebSocket。护工挂断/拒接/无人接听时
+        # 由 care 域推 call.response.v1 / call.ended.v1，长者端据此给提示，
+        # 不再靠 WebRTC 连接状态慢慢超时（实测对端断开要十几秒才感知）。
+        self._elder_sockets: dict[str, Any] = {}
         # G3：每设备最后一条未终态来电（call.requested.v1 信封）。
         # 响铃中断线重连后按原 call_id 回放；回执/过期/换绑/撤销时清除。
         self._pending_calls: dict[str, dict[str, Any]] = {}
@@ -166,18 +170,25 @@ class SpeechRuntime:
 
     async def _connect(self, url: str) -> Any:
         headers = {"Authorization": f"Bearer {self.config.internal_token}"}
-        try:
-            return await asyncio.wait_for(
-                websockets.connect(
-                    url,
-                    ssl=self._ssl(url),
-                    additional_headers=headers,
-                    open_timeout=self.config.connect_timeout_s,
-                ),
-                timeout=self.config.connect_timeout_s,
-            )
-        except (OSError, TimeoutError, ValueError) as exc:
-            raise SpeechError("SPEECH_UNAVAILABLE", f"语音服务不可用：{exc}") from exc
+        last: Exception | None = None
+        # 8765 掉线后 companion 侧看门狗会在几秒内把它拉回来；这里短重试
+        # 覆盖"刚好撞上重启窗口"的情况，避免一通电话直接失败。
+        for attempt in range(3):
+            try:
+                return await asyncio.wait_for(
+                    websockets.connect(
+                        url,
+                        ssl=self._ssl(url),
+                        additional_headers=headers,
+                        open_timeout=self.config.connect_timeout_s,
+                    ),
+                    timeout=self.config.connect_timeout_s,
+                )
+            except (OSError, TimeoutError, ValueError) as exc:
+                last = exc
+                if attempt < 2:
+                    await asyncio.sleep(0.5 * (attempt + 1))
+        raise SpeechError("SPEECH_UNAVAILABLE", f"语音服务不可用：{last}") from last
 
     async def _login(self, ws: Any, uid: str) -> None:
         await ws.send(json.dumps({"type": "login", "device_code": uid}))
@@ -763,6 +774,46 @@ class SpeechRuntime:
             return True
         LOG.warning("护工来电推送失败 staff_id=%s", staff_id)
         return False
+
+    def attach_elder_socket(self, elder_id: str, socket: Any) -> None:
+        self._elder_sockets[elder_id] = socket
+
+    def detach_elder_socket(self, elder_id: str, socket: Any) -> None:
+        if self._elder_sockets.get(elder_id) is socket:
+            self._elder_sockets.pop(elder_id, None)
+
+    async def push_elder_event(self, elder_id: str, event: dict[str, Any]) -> bool:
+        """把通话状态（护工已接听/拒接/挂断）推给长者端；离线返回 False。"""
+        socket = self._elder_sockets.get(elder_id)
+        if socket is None:
+            LOG.info("长者通话事件跳过——平板未连 elder_id=%s", elder_id)
+            return False
+        with suppress(Exception):
+            await socket.send_text(json.dumps(event, ensure_ascii=False))
+            LOG.info("长者通话事件推送成功 elder_id=%s event=%s", elder_id, event.get("event_type"))
+            return True
+        LOG.warning("长者通话事件推送失败 elder_id=%s", elder_id)
+        return False
+
+    async def close_bridge_room(self, room_id: str) -> int:
+        """按 room_id 关掉该房间的全部桥接通道（长者腿 + 护工腿）。
+
+        通话终态由服务端统一收口：8765 收到 hangup 会销毁房间，对端浏览器的
+        RTCPeerConnection 立刻断开，前端据此提示"对方已挂断"，不必等 ICE 超时。
+        返回关掉的通道数。
+        """
+        closed = 0
+        async with self._bridge_lock:
+            for key, channel in list(self._bridge_channels.items()):
+                if channel.room_id != room_id:
+                    continue
+                self._bridge_channels.pop(key, None)
+                self._pending_bridge_ice.pop(key, None)
+                await self._close_bridge_channel(channel)
+                closed += 1
+        if closed:
+            LOG.info("桥接房间服务端收口 room=%s closed=%d", room_id, closed)
+        return closed
 
     async def _bridge_login(self, ws: Any, uid: str, role: str) -> None:
         await ws.send(json.dumps({"type": "login", "device_code": uid, "role": role}))
