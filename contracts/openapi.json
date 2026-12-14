@@ -1923,7 +1923,7 @@
       },
       "MemorySearch": {
         "additionalProperties": false,
-        "description": "检索记忆：query 向量由调用方提供（embedding 生成属 adapter 侧，Day07 接入）。",
+        "description": "检索记忆：query 文本由服务端经 EmbeddingAdapter 转向量，或直接传 embedding——\n二选一，都给/都不给拒绝（422）。",
         "properties": {
           "category": {
             "anyOf": [
@@ -1939,28 +1939,45 @@
             "title": "Category"
           },
           "embedding": {
-            "items": {
-              "type": "number"
-            },
-            "title": "Embedding",
-            "type": "array"
+            "anyOf": [
+              {
+                "items": {
+                  "type": "number"
+                },
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Embedding"
           },
           "limit": {
             "default": 5,
             "exclusiveMinimum": 0.0,
             "title": "Limit",
             "type": "integer"
+          },
+          "query": {
+            "anyOf": [
+              {
+                "maxLength": 1000,
+                "minLength": 1,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Query"
           }
         },
-        "required": [
-          "embedding"
-        ],
         "title": "MemorySearch",
         "type": "object"
       },
       "MemoryWrite": {
         "additionalProperties": false,
-        "description": "写入记忆：elder_id 不由客户端传入，服务端从绑定上下文取。",
+        "description": "写入记忆：elder_id 不由客户端传入，服务端从绑定上下文取。\nembedding 可省略——由服务端经 EmbeddingAdapter 自动生成（Day07 接入）。",
         "properties": {
           "category": {
             "anyOf": [
