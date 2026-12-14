@@ -144,3 +144,44 @@ async def test_cancelled_turn_drops_late_final_and_allows_next_turn() -> None:
     assert kept is True
     assert len(transcripts) == 1
     assert transcripts[0]["payload"]["turn_id"] == "sess_1-2"
+
+
+async def test_cancel_by_asr_turn_id_drops_late_final_of_that_turn() -> None:
+    """U9/E23：播报 turn 与 ASR turn 不同时，按 asr_turn_id 取消同样丢弃该轮晚到 final。"""
+    transcripts: list[dict[str, Any]] = []
+
+    async def on_transcript(event: dict[str, Any]) -> None:
+        transcripts.append(event)
+
+    runtime = SpeechRuntime(
+        SpeechConfig(signaling_url="ws://127.0.0.1:1", internal_token="test"),
+        on_transcript=on_transcript,
+    )
+    channel = build_channel()
+    channel.client = FakeClient()  # type: ignore[assignment]
+
+    await runtime._handle_client_event(
+        channel,
+        json.dumps(
+            {
+                "event_type": "speech.cancel.v1",
+                "payload": {
+                    "turn_id": "playback-9",
+                    "asr_turn_id": "sess_1-1",
+                    "reason": "interrupted",
+                },
+            }
+        ),
+    )
+    dropped = await runtime._emit_transcript(
+        channel, {"type": "call_text", "kind": "asr_final", "text": "已经吃了"}
+    )
+    assert dropped is True
+    assert transcripts == []
+
+    kept = await runtime._emit_transcript(
+        channel, {"type": "call_text", "kind": "asr_final", "text": "我想听戏"}
+    )
+    assert kept is True
+    assert len(transcripts) == 1
+    assert transcripts[0]["payload"]["turn_id"] == "sess_1-2"
