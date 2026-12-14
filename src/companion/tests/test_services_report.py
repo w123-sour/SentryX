@@ -664,3 +664,90 @@ async def test_report_audio_seam_matches_endpoint_consumption() -> None:
     )
     await empty_service.get_report(ELDER_ID, DATE_WITH_FACTS)
     assert empty_service.audio_bytes(ELDER_ID, DATE_WITH_FACTS) is None
+
+
+# ---------------------------------------------------------------------------
+# Day08 红测段：TTS real 档位——EdgeTtsAdapter（Edge-TTS 云端合成，进程内不起
+# 语音模型，硬规则1 合规）+ 工厂档位切换。口径：synthesizer 可注入供测试（缺省
+# 走 edge-tts 云端）；云端失败/超时/空音频一律 TtsError，由日报 _synthesize 降级
+# 纯文字（不虚假完成）；缺 edge-tts 依赖时 real 档构造即拒（防 S2 式静默失效）；
+# CI 只装 --extra dev，edge_tts 懒导入不进模块顶（测试注入缝不碰云端）。
+# 接真零调用面改动：日报合成送入的只有脱敏摘要 + DEFAULT_VOICE_ID。
+# ---------------------------------------------------------------------------
+
+import asyncio  # noqa: E402
+
+from companion.config import Settings  # noqa: E402
+from companion.infra.adapters import get_tts_adapter  # noqa: E402
+from companion.infra.adapters.tts import (  # noqa: E402
+    EdgeTtsAdapter,
+    MockTtsAdapter,
+    TtsError,
+)
+from companion.services.report import DEFAULT_VOICE_ID  # noqa: E402
+
+
+async def test_edge_tts_adapter_returns_audio_and_passes_voice() -> None:
+    """合成面：text + voice_id 原样送入云端缝，返回音频字节。"""
+    seen: list[tuple[str, str]] = []
+
+    async def synth(text: str, voice_id: str) -> bytes:
+        seen.append((text, voice_id))
+        return b"ID3-mp3-bytes"
+
+    audio = await EdgeTtsAdapter(synthesizer=synth).synthesize(
+        "今日有 3 条生活记录。", voice_id=DEFAULT_VOICE_ID
+    )
+    assert audio == b"ID3-mp3-bytes"
+    assert seen == [("今日有 3 条生活记录。", DEFAULT_VOICE_ID)]
+
+
+async def test_edge_tts_adapter_timeout_raises_tts_error() -> None:
+    """超时口径：云端挂起 → wait_for 截断抛 TtsError（消费方降级纯文字）。"""
+
+    async def hang(text: str, voice_id: str) -> bytes:
+        await asyncio.Event().wait()
+        return b""
+
+    with pytest.raises(TtsError):
+        await EdgeTtsAdapter(timeout_ms=1, synthesizer=hang).synthesize("x", voice_id="v")
+
+
+async def test_edge_tts_adapter_failure_or_empty_raises_tts_error() -> None:
+    """云端异常与空音频都 TtsError，不吞错、不假造音频。"""
+
+    async def boom(text: str, voice_id: str) -> bytes:
+        raise RuntimeError("edge-tts 云端不可达")
+
+    async def blank(text: str, voice_id: str) -> bytes:
+        return b""
+
+    for bad in (boom, blank):
+        with pytest.raises(TtsError):
+            await EdgeTtsAdapter(synthesizer=bad).synthesize("x", voice_id="v")
+
+
+def test_tts_factory_switches_mock_and_real() -> None:
+    """工厂档位：mock=MockTtsAdapter、real=EdgeTtsAdapter，业务调用面零改动。"""
+    assert isinstance(get_tts_adapter(Settings(tts_adapter="mock")), MockTtsAdapter)
+    assert isinstance(get_tts_adapter(Settings(tts_adapter="real")), EdgeTtsAdapter)
+
+
+async def test_report_synthesizes_via_edge_tts_adapter() -> None:
+    """接真零调用面改动取证：日报合成直连 EdgeTtsAdapter 缝，送入脱敏摘要+默认音色。"""
+    seen: list[tuple[str, str]] = []
+
+    async def synth(text: str, voice_id: str) -> bytes:
+        seen.append((text, voice_id))
+        return b"ID3-mp3-bytes"
+
+    port = make_report_port(
+        DAILY_FACTS, tts=EdgeTtsAdapter(synthesizer=synth), authorizer=FakeAuthorizer("bound")
+    )
+    report = await port.execute(
+        "get_daily_report",
+        FAMILY,
+        {"filters": ReportFilters(elder_id=ELDER_ID, business_date=DATE_WITH_FACTS)},
+    )
+    assert isinstance(report, DailyReport) and report.audio_url is not None
+    assert seen == [(report.summary, DEFAULT_VOICE_ID)]
