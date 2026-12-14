@@ -359,6 +359,9 @@ async function handleUserInput(text, turnId = null) {
     // 「我是××」：手动认领，认完形象/偏好立刻跟着换
     const claimHit = matchClaim(clean);
     if (claimHit) { await doClaim(claimHit.elder_id); return; }
+    // 用药弹窗开着时，长者说的话是对当前提醒的三态作答（FR-03），不走日常对话；
+    // 含糊作答只澄清、绝不自动确认
+    if (medContext && !$('med-modal').hidden) { await handleMedSpoken(clean); return; }
     if (dialogueBusy) {
         if (dialogueQueue.length < 3) dialogueQueue.push([clean, turnId]);
         else avatarStatus('我在一句一句听，稍等一下哈');
@@ -519,40 +522,76 @@ $('med-identify').addEventListener('click', () => {
     banner('请随便说几句话，我来认一认您', 'active');
 });
 
+// 按钮与口语三态共用的提交入口：返回是否记上；失败写 med-note，由调用方决定恢复按钮或播报
+async function submitMedResult(result) {
+    if (!medContext?.plan || !state.elderId) return false;
+    const ctx = medContext; // 快照：期间若有新来电换上下文，本次提交与延时提醒仍用旧药
+    try {
+        await confirmMedication(state.elderId, ctx.plan.plan_id, ctx.reminderId, result, state.threadId, ctx.key);
+        $('med-modal').hidden = true;
+        const drug = ctx.plan.medication_label;
+        const msg = {
+            confirmed: `好嘞，已经帮您记下「${drug}」吃过了～`,
+            not_taken: `好的，先记着「${drug}」还没吃。过一会儿我再提醒您，别忘了哦。`,
+            refused: `好的，我已经告诉工作人员，请他们来帮您。您先坐下歇会儿，别着急。`,
+        }[result] || '已经记下啦。';
+        addBubble(msg, 'avatar');
+        voice.speakReply(msg, 'turn-med-' + Date.now());
+        if (result === 'not_taken') {
+            // 平板自己 10 分钟后再提醒一次（本机计时，不依赖后端推送）
+            cancelMedSnooze();
+            const snoozePayload = ctx.payload, snoozePlan = ctx.plan;
+            medSnoozeTimer = setTimeout(() => {
+                medSnoozeTimer = null;
+                if (state.elderId) openMedication(snoozePayload, { plan: snoozePlan });
+            }, 10 * 60_000);
+        } else {
+            cancelMedSnooze();
+        }
+        return true;
+    } catch (err) {
+        $('med-note').textContent = err.status === 409
+            ? '这条提醒已经记录过了，不用重复确认～'
+            : `没能记上（${err.message}），稍后再试试，或告诉护工。`;
+        return false;
+    }
+}
+
+// FR-03 口语三态：先判拒服/未服再判已服，避免「还没吃」误判已服；
+// 双重否定（「我不是说不吃」）与其余未命中一律含糊 → 只澄清不写库
+function matchMedSpoken(text) {
+    const t = String(text || '');
+    if (/不是说不吃|不是不吃/.test(t)) return null;
+    if (/不想吃|不吃|别让我吃|别再让我吃/.test(t)) return 'refused';
+    if (/还没吃|没吃|一会儿吃|等会儿吃|待会儿吃|过会儿吃/.test(t)) return 'not_taken';
+    if (/吃了|吃过了|服了|服过了|已经吃|吃啦/.test(t)) return 'confirmed';
+    return null;
+}
+
+async function handleMedSpoken(clean) {
+    if (!medContext?.plan || !state.elderId) {
+        const tip = '我还不确定您是哪位、或提醒详情还没接通，先按屏幕上的按钮或告诉护工，认出您之后才能帮您记录用药哦。';
+        addBubble(tip, 'avatar');
+        voice.speakReply(tip, 'turn-med-tip-' + Date.now());
+        return;
+    }
+    const hit = matchMedSpoken(clean);
+    if (hit) {
+        const ok = await submitMedResult(hit);
+        if (!ok) voice.speakReply($('med-note').textContent, 'turn-med-err-' + Date.now());
+        return;
+    }
+    const clarify = '吃没吃呀？照实告诉我就行：「吃了」「还没吃」或「不想吃」，我按您说的记。';
+    addBubble(clarify, 'avatar');
+    voice.speakReply(clarify, 'turn-med-clarify-' + Date.now());
+}
+
 document.querySelectorAll('#med-modal [data-result]').forEach(btn => {
     btn.addEventListener('click', async () => {
         if (!medContext?.plan || !state.elderId) return;
-        const result = btn.dataset.result;
         btn.disabled = true;
-        try {
-            await confirmMedication(state.elderId, medContext.plan.plan_id, medContext.reminderId, result, state.threadId, medContext.key);
-            $('med-modal').hidden = true;
-            const drug = medContext.plan.medication_label;
-            const msg = {
-                confirmed: `好嘞，已经帮您记下「${drug}」吃过了～`,
-                not_taken: `好的，先记着「${drug}」还没吃。过一会儿我再提醒您，别忘了哦。`,
-                refused: `好的，我已经告诉工作人员，请他们来帮您。您先坐下歇会儿，别着急。`,
-            }[result] || '已经记下啦。';
-            addBubble(msg, 'avatar');
-            voice.speakReply(msg, 'turn-med-' + Date.now());
-            if (result === 'not_taken') {
-                // 平板自己 10 分钟后再提醒一次（本机计时，不依赖后端推送）
-                // 闭包捕获当时的上下文：期间若有新来电换了 medContext，旧定时器仍提醒旧药
-                cancelMedSnooze();
-                const snoozePayload = medContext.payload, snoozePlan = medContext.plan;
-                medSnoozeTimer = setTimeout(() => {
-                    medSnoozeTimer = null;
-                    if (state.elderId) openMedication(snoozePayload, { plan: snoozePlan });
-                }, 10 * 60_000);
-            } else {
-                cancelMedSnooze();
-            }
-        } catch (err) {
-            btn.disabled = false;
-            $('med-note').textContent = err.status === 409
-                ? '这条提醒已经记录过了，不用重复确认～'
-                : `没能记上（${err.message}），稍后再试试，或告诉护工。`;
-        }
+        const ok = await submitMedResult(btn.dataset.result);
+        if (!ok) btn.disabled = false;
     });
 });
 // 关掉弹窗：已认出长者且有计划时，本机 10 分钟后再弹一次（不依赖后端推送）

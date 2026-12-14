@@ -93,7 +93,8 @@ export function createVoice({ avatar, callbacks, idleTimeoutSec = 10 }) {
                 else if (msg.type === 'tts_error') handleTtsError(msg);
                 cb.onRawMessage?.(msg);
             };
-            ws.onerror = () => { if (st.ws === ws) cb.onStatus('语音连接异常，可以先用文字输入', 'error'); };
+            // UX-07（PRD §UX）：ASR/TTS 不可用统一文案，文字入口始终保留
+            ws.onerror = () => { if (st.ws === ws) cb.onStatus('语音暂时不可用，请看屏幕上的文字。', 'error'); };
             ws.onclose = (ev) => {
                 if (st.ws !== ws) return;
                 st.connected = false;
@@ -126,7 +127,7 @@ export function createVoice({ avatar, callbacks, idleTimeoutSec = 10 }) {
                 }, delay);
             };
         } catch {
-            cb.onStatus('语音暂不可用，可以先用文字输入', 'error');
+            cb.onStatus('语音暂时不可用，请看屏幕上的文字。', 'error');
         }
     }
 
