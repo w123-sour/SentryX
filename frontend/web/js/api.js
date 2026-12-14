@@ -77,6 +77,7 @@ const IDEMPOTENT = [
     /^\/api\/v1\/work-orders\/[^/]+\/claim$/,
     /^\/api\/v1\/work-orders\/[^/]+\/close$/,
     /^\/api\/v1\/voiceprints$/,
+    /^\/api\/v1\/calls\/[^/]+\/finish$/,
 ];
 
 function needsIdempotency(method, path) {
@@ -94,7 +95,9 @@ export async function request(path, options = {}) {
     if (options.body !== undefined) headers['Content-Type'] = 'application/json';
     const token = getToken();
     if (token) headers['Authorization'] = `Bearer ${token}`;
-    if (needsIdempotency(method, path)) {
+    // 显式传了 key 就一定带上：不能只靠 IDEMPOTENT 白名单——白名单与后端
+    // expose(idempotent=True) 是两份要人工同步的清单，漏一条就会 422「请求字段无效。」
+    if (options.idempotencyKey || needsIdempotency(method, path)) {
         headers['Idempotency-Key'] = options.idempotencyKey || newIdempotencyKey();
     }
     let res;

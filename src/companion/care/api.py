@@ -328,3 +328,74 @@ expose(
     roles=("staff",),
     idempotent=True,
 )
+
+
+# ---- 真人通话（长者↔护工，紧急帮助）----
+class CallStartIn(Contract):
+    elder_id: Id
+    staff_id: Id | None = None  # 缺省由后端选在线值班护工
+
+
+class CallStartOut(Contract):
+    call_id: Id
+    room_id: Id
+    status: str
+
+
+class CallFinishIn(Contract):
+    call_id: Id
+    status: Literal["accepted", "declined", "busy", "no_answer", "ended"]
+    end_reason: str | None = None
+    connected_at: Instant | None = None
+
+
+class CallFinishOut(Contract):
+    call_id: Id
+    status: str
+    duration_ms: int | None = None
+
+
+class CallOut(Contract):
+    call_id: Id
+    room_id: Id
+    elder_id: Id
+    staff_id: Id
+    building_id: str
+    status: str
+    created_at: Instant | None = None
+    connected_at: Instant | None = None
+    ended_at: Instant | None = None
+    duration_ms: int | None = None
+
+
+expose(
+    router,
+    "care",
+    "POST",
+    "/calls",
+    "start_human_call",
+    CallStartOut,
+    body=CallStartIn,
+    roles=("device",),
+    idempotent=True,
+)
+expose(
+    router,
+    "care",
+    "POST",
+    "/calls/{call_id}/finish",
+    "finish_human_call",
+    CallFinishOut,
+    body=CallFinishIn,
+    roles=("device", "staff"),
+    idempotent=True,
+)
+expose(
+    router,
+    "care",
+    "GET",
+    "/calls",
+    "list_human_calls",
+    Page[CallOut],
+    roles=("staff", "doctor", "operator"),
+)
