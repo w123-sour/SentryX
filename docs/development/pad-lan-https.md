@@ -13,7 +13,7 @@
 
 ## 2. 角色与前提
 
-- **服务端 PC**（跑 companion/8765/FunASR 的那台）：Windows＋PowerShell 7＋Docker Desktop＋uv；仓库 clone 且 `uv sync --extra dev` 完成；`.env` 已配置（语音开关 token 非空，否则语音显式关闭）。
+- **服务端 PC**（跑 companion/8765/FunASR 的那台）：Windows＋PowerShell 7＋Docker Desktop＋uv；仓库 clone 后跑 `.\scripts\dev.ps1 -NoApp` 即自动完成 .env/依赖/权重/容器/迁移/种子（详见 §4）。
 - **客户端**（当平板用的设备）：与服务端同一局域网；浏览器 Chrome/Edge（Android/iPad 亦可）；能安装 CA 或愿意点一次证书警告。
 - 证书与私钥**每台服务端机器各自生成**，产物在 `deploy/dev-tls/`（.gitignore 已忽略，禁止提交私钥）。
 
@@ -34,9 +34,10 @@
 
 拉分支后**不能零配置直接用**：IP、CA、私钥、防火墙都是每台机器各自的。按序执行：
 
-1. `git clone <repo> && git checkout dev`（或含本脚本的分支）；`uv sync --extra dev`。
-2. `copy .env.example .env`，按注释填语音/声纹开关 token（空＝对应能力显式关闭）；数据库端口冲突改 `PG_PORT/REDIS_PORT`。
-3. `.\scripts\dev.ps1 -NoApp`（首次会自检补 .env 键、建表、起容器与 8765）。
+0. 前置一次性安装：Git、PowerShell 7、uv（`winget install astral-sh.uv`）、Docker Desktop（启动等就绪）。不需要 Node（pad dist 由 `scripts/build_pad.py` 构建）。
+1. `git clone <repo> && git checkout dev`（或含本脚本的分支）。
+2. **直接 `.\scripts\dev.ps1 -NoApp`**：自动从 .env.example 生成 .env 并随机 SECRET_KEY、补语音/声纹键、`uv sync --extra dev --extra tts --extra audio`、按固定 sha256 下载 CAMPPlus 权重、起容器、构建 pad dist、迁移、写教学种子。无需手工先跑 uv sync；若手动同步必须带全三个 extra（裸 sync 或只 --extra dev 会卸掉其余 extra 依赖）。
+3. 可选改 .env：真实大模型回复填 S2_PROVIDER/S2_API_KEY/S2_BASE_URL/S2_MODEL（不填＝兜底话术，见 docs/QUICKSTART.md）；端口冲突改 PG_PORT/REDIS_PORT。Key 不入库。
 4. `.\scripts\dev_https.ps1`（制证用**他自己机器**的局域网 IP；防火墙按提示管理员执行一次）。
 5. 把**他自己**的 `deploy/dev-tls/ca.pem` 发给要连他的客户端（公钥部分，可安全分享；`ca-key.pem`/`key.pem` 绝不外发、不入库）。
 6. 客户端开 `https://<他的IP>:8443/pad/`。
