@@ -63,6 +63,8 @@ class SqlDailyFactsGateway:
 
         # A transfer and a later confirmation are distinct events. Never infer adherence
         # from delivery, and never expose an order's detail or resolution.
+        # kind 语义钉（PR#132 评审条件②，成员5 代补）：转人工属"用药事件链"一环，与确认同链
+        # 标 medication；真正的"完成跟进"事件走下方 follow_up。勿顺手改枚举（值域已冻结）。
         transfers = select(
             WorkOrder.order_id,
             literal("medication"),
