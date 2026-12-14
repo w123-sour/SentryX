@@ -9,6 +9,7 @@ import socket
 import subprocess
 import sys
 import time
+import traceback
 from collections.abc import AsyncIterator, Callable, Mapping
 from contextlib import AsyncExitStack, asynccontextmanager, suppress
 from datetime import UTC, date, datetime, timedelta
@@ -16,46 +17,95 @@ from pathlib import Path
 from typing import Any
 from urllib.parse import urlparse
 
+import starlette.routing as _sr
 import uvicorn
 from fastapi import FastAPI, HTTPException, Request, Response
 from fastapi.responses import HTMLResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import ValidationError
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
+from starlette.types import Receive, Scope, Send
 
-from companion.care.api import router as care_router
-from companion.care.call_delivery import consume_call_delivery
-from companion.care.daily_facts import SqlDailyFactsGateway
-from companion.care.reminder_job import ReminderJob
-from companion.care.reminders import CALL_INTERVAL
-from companion.care.signaling_publisher import OfflineCallPublisher, SignalingCallPublisher
-from companion.care.sql_port import PostgresCareWrites
-from companion.care.sql_reminders import PostgresReminderRepository
-from companion.config import Settings, get_settings
-from companion.contracts.events import CallDelivery, CallDeliveryPayload, CallResponse
-from companion.contracts.ports import AuthContext, Authorizer, DomainPort
-from companion.dialogue.api import router as dialogue_router
-from companion.dialogue.defaults import build_dialogue_port
-from companion.infra.db import create_engine, create_session_factory
-from companion.infra.redis import create_redis
-from companion.platform.api import router as platform_router
-from companion.platform.authorizer import PlatformAuthorizer
-from companion.platform.db_store import SqlPlatformRepository
-from companion.platform.evidence import SpeechEvidenceWriter
-from companion.platform.http import ContractError, install_http, ops
-from companion.platform.idempotency import InMemoryIdempotencyStore, SqlIdempotencyStore
-from companion.platform.port import PlatformPort
-from companion.platform.speaker_port import HttpSpeakerPort, UnavailableSpeakerPort
-from companion.platform.store import PlatformStore
-from companion.platform.stream import verify_report_audio_token, verify_stream_token
-from companion.platform.voiceprint_api import InMemoryVoiceprintStore, VoiceprintService
-from companion.platform.voiceprint_registry import SqlVoiceprintRegistry
-from companion.services.api import router as services_router
-from companion.services.defaults import build_services_port
-from companion.voice.api import SignalingPort
-from companion.voice.api import router as voice_router
-from companion.voice.domain_port import VoiceDomainPort
-from companion.voice.runtime import SpeechConfig, SpeechRuntime
+# ── Monkey-patch：Starlette lifespan 在 Windows + reload=True 下被 uvicorn
+#   shutdown cancel 时会把 CancelledError 当作 error 打一长段 traceback，
+#   即使 lifespan generator 里自己 try/except 也没用——异常发生在 Starlette
+#   包的独立 task 里（starlette.routing.Router.lifespan 的 await receive()）。
+#   这里定向 patch Router.lifespan，让 shutdown 期间的 CancelledError
+#   走正常 shutdown.complete 路径而不是打 error。
+_original_router_lifespan = _sr.Router.lifespan
+
+
+async def _patched_router_lifespan(
+    self: _sr.Router, scope: Scope, receive: Receive, send: Send
+) -> None:
+    started = False
+    app: Any = scope.get("app")
+    await receive()  # 等 lifespan.startup
+    try:
+        async with self.lifespan_context(app) as maybe_state:
+            if maybe_state is not None:
+                if "state" not in scope:
+                    raise RuntimeError('The server does not support "state" in the lifespan scope.')
+                scope["state"].update(maybe_state)
+            await send({"type": "lifespan.startup.complete"})
+            started = True
+            await receive()  # 等 lifespan.shutdown（reload 模式 Ctrl+C 时这行被 cancel）
+    except asyncio.CancelledError:
+        # 预期内的 shutdown cancel（Ctrl+C / reload / SIGTERM）——
+        # 不打 traceback，发 shutdown.complete 让 uvicorn 知道我们正常收工了。
+        if started:
+            with suppress(Exception):
+                await send({"type": "lifespan.shutdown.complete"})
+        return
+    except BaseException:
+        # 真异常（startup 失败、运行时异常等）照常报错，不吞
+        exc_text = traceback.format_exc()
+        if started:
+            await send({"type": "lifespan.shutdown.failed", "message": exc_text})
+        else:
+            await send({"type": "lifespan.startup.failed", "message": exc_text})
+        raise
+    else:
+        await send({"type": "lifespan.shutdown.complete"})
+
+
+_sr.Router.lifespan = _patched_router_lifespan  # type: ignore[method-assign]
+
+
+#              确保它们拿到的是已被 patch 的 starlette.routing.Router.lifespan
+from companion.care.api import router as care_router  # noqa: E402
+from companion.care.call_delivery import consume_call_delivery  # noqa: E402
+from companion.care.daily_facts import SqlDailyFactsGateway  # noqa: E402
+from companion.care.reminder_job import ReminderJob  # noqa: E402
+from companion.care.reminders import CALL_INTERVAL  # noqa: E402
+from companion.care.signaling_publisher import OfflineCallPublisher, SignalingCallPublisher  # noqa: E402
+from companion.care.sql_port import PostgresCareWrites  # noqa: E402
+from companion.care.sql_reminders import PostgresReminderRepository  # noqa: E402
+from companion.config import Settings, get_settings  # noqa: E402
+from companion.contracts.events import CallDelivery, CallDeliveryPayload, CallResponse  # noqa: E402
+from companion.contracts.ports import AuthContext, Authorizer, DomainPort  # noqa: E402
+from companion.dialogue.api import router as dialogue_router  # noqa: E402
+from companion.dialogue.defaults import build_dialogue_port  # noqa: E402
+from companion.infra.db import create_engine, create_session_factory  # noqa: E402
+from companion.infra.redis import create_redis  # noqa: E402
+from companion.platform.api import router as platform_router  # noqa: E402
+from companion.platform.authorizer import PlatformAuthorizer  # noqa: E402
+from companion.platform.db_store import SqlPlatformRepository  # noqa: E402
+from companion.platform.evidence import SpeechEvidenceWriter  # noqa: E402
+from companion.platform.http import ContractError, install_http, ops  # noqa: E402
+from companion.platform.idempotency import InMemoryIdempotencyStore, SqlIdempotencyStore  # noqa: E402
+from companion.platform.port import PlatformPort  # noqa: E402
+from companion.platform.speaker_port import HttpSpeakerPort, UnavailableSpeakerPort  # noqa: E402
+from companion.platform.store import PlatformStore  # noqa: E402
+from companion.platform.stream import verify_report_audio_token, verify_stream_token  # noqa: E402
+from companion.platform.voiceprint_api import InMemoryVoiceprintStore, VoiceprintService  # noqa: E402
+from companion.platform.voiceprint_registry import SqlVoiceprintRegistry  # noqa: E402
+from companion.services.api import router as services_router  # noqa: E402
+from companion.services.defaults import build_services_port  # noqa: E402
+from companion.voice.api import SignalingPort  # noqa: E402
+from companion.voice.api import router as voice_router  # noqa: E402
+from companion.voice.domain_port import VoiceDomainPort  # noqa: E402
+from companion.voice.runtime import SpeechConfig, SpeechRuntime  # noqa: E402
 
 LOG = logging.getLogger(__name__)
 

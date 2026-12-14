@@ -199,7 +199,13 @@ async def committed_sessions() -> AsyncIterator[tuple[async_sessionmaker[AsyncSe
                     delete(models.CareIdempotencyReceipt).where(
                         or_(
                             models.CareIdempotencyReceipt.actor_id.in_(
-                                (seed.device, seed.staff, seed.peer_staff, seed.outside_staff)
+                                (
+                                    seed.device,
+                                    seed.staff,
+                                    seed.peer_staff,
+                                    seed.outside_staff,
+                                    seed.doctor,
+                                )
                             ),
                             models.CareIdempotencyReceipt.target_id.in_(
                                 select(models.WorkOrder.order_id).where(

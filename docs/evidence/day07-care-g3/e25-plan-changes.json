@@ -1,0 +1,115 @@
+{
+  "note": "G3 阶段四 E25 脱敏证据：教学账号与教学长者，未含凭证或数据库连接信息",
+  "captured_at": "2026-12-14T15:20:00+08:00",
+  "database": "development PostgreSQL migrated to 0014_call_records",
+  "exercised_by": {
+    "staff": "staff_demo_a",
+    "doctor": "doctor_demo_a"
+  },
+  "plans": [
+    {
+      "plan_id": "plan_0e3e175768b3433180a3a42f1d88422d",
+      "version": 3,
+      "status": "inactive",
+      "medication_label": "教学用药B",
+      "schedule_times": [
+        "08:00"
+      ]
+    },
+    {
+      "plan_id": "plan_397f122026c84ce6aea29f5caaa4821c",
+      "version": 3,
+      "status": "inactive",
+      "medication_label": "教学用药I",
+      "schedule_times": [
+        "10:00"
+      ]
+    },
+    {
+      "plan_id": "plan_b8eb3b81d2e9419e93f4bc218919b007",
+      "version": 4,
+      "status": "inactive",
+      "medication_label": "教学用药E",
+      "schedule_times": [
+        "09:00"
+      ]
+    }
+  ],
+  "changes": [
+    {
+      "change_id": "bec6f71386374a1ea4615e22b3e6de3a",
+      "plan_id": "plan_0e3e175768b3433180a3a42f1d88422d",
+      "base_plan_version": 1,
+      "status": "rejected",
+      "changes": {
+        "medication_label": "教学用药B"
+      },
+      "reason": "教学调整",
+      "requested_by": "staff_demo_a",
+      "reviewed_by": "doctor_demo_a",
+      "review_note": "剂量说明不清",
+      "requested_at": "2026-12-14T07:12:02.215637+00:00",
+      "reviewed_at": "2026-12-14T07:12:28.672770+00:00"
+    },
+    {
+      "change_id": "b0076bdc34a54eaaa6f88c36b4cbdeac",
+      "plan_id": "plan_0e3e175768b3433180a3a42f1d88422d",
+      "base_plan_version": 1,
+      "status": "approved",
+      "changes": {
+        "medication_label": "教学用药B"
+      },
+      "reason": "医生建议调整",
+      "requested_by": "staff_demo_a",
+      "reviewed_by": "doctor_demo_a",
+      "review_note": "已核对医嘱",
+      "requested_at": "2026-12-14T07:12:55.100034+00:00",
+      "reviewed_at": "2026-12-14T07:13:12.559423+00:00"
+    },
+    {
+      "change_id": "a9a236db804b4fd58a78bf1f2e4920de",
+      "plan_id": "plan_b8eb3b81d2e9419e93f4bc218919b007",
+      "base_plan_version": 1,
+      "status": "rejected",
+      "changes": {
+        "medication_label": "教学用药E"
+      },
+      "reason": "冲突场景A到E",
+      "requested_by": "staff_demo_a",
+      "reviewed_by": "doctor_demo_a",
+      "review_note": "计划已改版",
+      "requested_at": "2026-12-14T07:13:37.725737+00:00",
+      "reviewed_at": "2026-12-14T07:14:20.651199+00:00"
+    },
+    {
+      "change_id": "b8f9a5944b854d46afe588ae309656ea",
+      "plan_id": "plan_b8eb3b81d2e9419e93f4bc218919b007",
+      "base_plan_version": 2,
+      "status": "approved",
+      "changes": {
+        "medication_label": "教学用药E"
+      },
+      "reason": "基于v2重新申请",
+      "requested_by": "staff_demo_a",
+      "reviewed_by": "doctor_demo_a",
+      "review_note": "按新版本批准",
+      "requested_at": "2026-12-14T07:14:49.439307+00:00",
+      "reviewed_at": "2026-12-14T07:14:49.457126+00:00"
+    },
+    {
+      "change_id": "d24bf001ccbc421f8a124c8f4007f2a9",
+      "plan_id": "plan_397f122026c84ce6aea29f5caaa4821c",
+      "base_plan_version": 1,
+      "status": "rejected",
+      "changes": {
+        "medication_label": "教学用药H"
+      },
+      "reason": "界面422提示验证",
+      "requested_by": "staff_demo_a",
+      "reviewed_by": "doctor_demo_a",
+      "review_note": "计划已改版",
+      "requested_at": "2026-12-14T07:16:01.924124+00:00",
+      "reviewed_at": "2026-12-14T07:17:18.456503+00:00"
+    }
+  ]
+}

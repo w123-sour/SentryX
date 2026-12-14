@@ -67,6 +67,16 @@ export function newIdempotencyKey(prefix = 'web') {
     return `${prefix}-${crypto.randomUUID()}`.slice(0, 128);
 }
 
+// 每个弹窗独立持有。响应丢失后重试原内容时沿用原键，编辑后按新请求处理。
+export function formSubmissionKey() {
+    const keys = new Map();
+    return body => {
+        const payload = JSON.stringify(body);
+        if (!keys.has(payload)) keys.set(payload, newIdempotencyKey());
+        return keys.get(payload);
+    };
+}
+
 // 需要 Idempotency-Key 的端点（与后端 expose(idempotent=True) 一一对应）
 const IDEMPOTENT = [
     /^\/api\/v1\/elders\/[^/]+\/medications\/[^/]+\/confirm$/,
