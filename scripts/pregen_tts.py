@@ -20,8 +20,6 @@ import hashlib
 import pathlib
 import re
 
-import edge_tts
-
 VOICE = "zh-CN-XiaoxiaoNeural"
 ROOT = pathlib.Path(__file__).resolve().parent.parent
 CACHE = ROOT / "deploy" / "tts_cache"
@@ -146,6 +144,10 @@ FIXED = [
 
 
 async def main() -> None:
+    # 惰性导入 edge_tts：CI 只装 dev extra（无 tts extra），句库/脱敏/缓存键
+    # 的加载与单测不依赖合成能力；仅运行本脚本真正合成时才需要 tts extra。
+    import edge_tts
+
     parser = argparse.ArgumentParser(description="预生成演示话术 TTS 缓存")
     parser.add_argument("names", nargs="*", help="长者名（补认领句）")
     parser.add_argument("--text", action="append", default=[], help="追加动态句（可多次）")
