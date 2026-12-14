@@ -16,7 +16,7 @@ import { createPadAvatar } from './avatar.js';
 import { FEATURES, PENDING_NOTES } from './features.js';
 import { getDeviceCredential } from './credentials.js';
 import { createCallLog, decideCall, planFromCall } from './call-log.js';
-import { medicationAnswer, ownsMedication, submitMedication } from './medication.js';
+import { ownsMedication, submitMedication } from './medication.js';
 
 const $ = id => document.getElementById(id);
 const DEBUG = new URLSearchParams(location.search).get('debug') === '1';
@@ -150,8 +150,7 @@ const voice = createVoice({
             updateSettingsConn();
         },
         onPartial: text => { avatarStatus(`🎤 ${text}`); },
-        inputContext: () => medContext?.ready && !activeCall ? medContext : null,
-        onUserText: onFinalAnswer,
+        onUserText: (text, turnId) => { handleUserInput(text, turnId); },
         onWake: () => { leaveIdle(); avatarStatus('哎，我来啦～'); },
         onSpeakState: speaking => {
             $('avatar-stage').classList.toggle('speaking', speaking);
@@ -166,7 +165,7 @@ const voice = createVoice({
             avatarStatus('可以先打字和我聊');
         },
         onCall: payload => handleIncomingCall(payload, null),
-        onRawMessage: msg => debugLog(msg.event_type || msg.type || 'voice'),
+        onRawMessage: msg => debugLog(JSON.stringify(msg).slice(0, 200)),
     },
 });
 
@@ -227,9 +226,6 @@ function applyIdentity(me) {
     state.identityMode = me.identity_mode || 'generic';
     // 认出的长者变了（或刚认出来）：换到这位长者自己的对话上下文
     const nextElderId = me.elder_id || null;
-    if (medContext && (medContext.elderId !== nextElderId || state.identityMode !== 'verified')) {
-        closeMedication();
-    }
     if (nextElderId !== state.elderId) {
         state.elderId = nextElderId;
         state.elderName = null;
@@ -363,6 +359,9 @@ async function handleUserInput(text, turnId = null) {
     // 「我是××」：手动认领，认完形象/偏好立刻跟着换
     const claimHit = matchClaim(clean);
     if (claimHit) { await doClaim(claimHit.elder_id); return; }
+    // 用药弹窗开着时，长者说的话是对当前提醒的三态作答（FR-03），不走日常对话；
+    // 含糊作答只澄清、绝不自动确认
+    if (medContext && !$('med-modal').hidden) { await handleMedSpoken(clean); return; }
     if (dialogueBusy) {
         if (dialogueQueue.length < 3) dialogueQueue.push([clean, turnId]);
         else avatarStatus('我在一句一句听，稍等一下哈');
@@ -468,13 +467,6 @@ function handleIncomingCall(payload, debugExtras) {
 
 $('btn-call-accept').addEventListener('click', () => {
     if (!activeCall) return;
-    if (Date.parse(activeCall.payload.expires_at) <= Date.now()) {
-        callLog.mark(activeCall.payload.call_id, 'expired');
-        $('call-overlay').hidden = true;
-        activeCall = null;
-        banner('这次来电已过期，请等待下一次提醒或联系护工。', 'error');
-        return;
-    }
     callLog.mark(activeCall.payload.call_id, 'accepted');
     voice.sendEvent('call.response.v1', { call_id: activeCall.payload.call_id, status: 'accepted' }, activeCall.traceId);
     $('call-overlay').hidden = true;
@@ -493,17 +485,25 @@ $('btn-call-decline').addEventListener('click', () => {
 
 // ---------- 用药确认 ----------
 let medContext = null;
+let medSnoozeTimer = null; // 「等一会儿再吃」后，平板自己 10 分钟后再提醒一次
 const medPills = document.querySelectorAll('#med-modal [data-result]');
+function cancelMedSnooze() {
+    if (medSnoozeTimer) { clearTimeout(medSnoozeTimer); medSnoozeTimer = null; }
+}
 function closeMedication() {
     medContext = null;
     $('med-modal').hidden = true;
     $('med-drug').textContent = '';
     $('med-time').textContent = '';
 }
-
 async function openMedication(payload, extras, buttonsOnly) {
+    cancelMedSnooze();
     voice.cancelSpeech();
-    const ctx = { payload, elderId: state.elderId, plan: planFromCall(payload, extras), ready: false, buttonsOnly };
+    // G1：优先用契约附带的计划快照（care 填字段后自动生效），其次联调 extras，都没有降级提示
+    const ctx = {
+        payload, elderId: state.elderId, plan: planFromCall(payload, extras),
+        ready: false, buttonsOnly,
+    };
     medContext = ctx;
     $('med-modal').hidden = false;
     $('med-drug').textContent = '用药提醒';
@@ -511,9 +511,16 @@ async function openMedication(payload, extras, buttonsOnly) {
     $('med-identify').hidden = !!ctx.elderId;
     medPills.forEach(b => { b.disabled = true; });
     if (!ctx.elderId || state.identityMode !== 'verified') {
-        $('med-note').textContent = '请先确认您是哪位，或请护工帮忙核对。';
+        $('med-note').textContent = '我还不确定您是哪位。跟我说几句话，认出您之后才能帮您记录用药哦。';
         return;
     }
+    if (!ctx.plan) {
+        // 契约缺口：call.requested.v1 只有 reference_id（提醒ID），无计划详情反查接口。
+        // 接通时需后端在推送中附带 plan_id/药品信息，或提供提醒查询端点。
+        $('med-note').textContent = '提醒详情接口还在建设中（暂未实现）：请按护工安排用药，接通后这里会显示药品和确认按钮。';
+        return;
+    }
+    // 药名只在归属核对通过后显示：同一设备、同一种药都不算证据，必须精确到 plan_id
     $('med-note').textContent = '正在核对这次提醒…';
     try {
         const allowed = await ownsMedication(payload, ctx.plan, ctx.elderId, await padMe(), listPlans);
@@ -526,14 +533,14 @@ async function openMedication(payload, extras, buttonsOnly) {
         $('med-time').textContent = '服用时间：' + ctx.plan.schedule_times.join('、');
         $('med-note').textContent = ctx.buttonsOnly
             ? '有多条用药提醒，请看清本次药名，点选下方回答。'
-            : '可以点选下方回答，或先喊“小伴小伴”，再说“我已经吃了”或“还没吃”。';
+            : '吃了的话告诉我一声，我帮您记下来。还没吃也没关系，照实说就好。';
         ctx.ready = true;
         medPills.forEach(b => { b.disabled = false; });
     } catch {
         if (ctx === medContext) $('med-note').textContent = '核对失败，请联系护工。';
     }
 }
-
+// 还没认出长者时：关掉用药弹窗，直接开始听长者说话（说几句就能认出来）
 $('med-identify').addEventListener('click', () => {
     closeMedication();
     leaveIdle();
@@ -542,54 +549,105 @@ $('med-identify').addEventListener('click', () => {
     banner('请随便说几句话，我来认一认您', 'active');
 });
 
-async function recordMedication(ctx, result, source) {
-    if (!ctx?.ready || ctx !== medContext || ctx.busy || activeCall ||
-        ctx.elderId !== state.elderId || state.identityMode !== 'verified') return;
-    medPills.forEach(b => { b.disabled = true; });
-    $('med-note').textContent = '正在记录…';
+// 按钮与口语三态共用的提交入口：返回是否记上；失败写 med-note，由调用方决定恢复按钮或播报
+async function submitMedResult(result, source) {
+    const ctx = medContext; // 快照：期间若有新来电换上下文，本次提交与延时提醒仍用旧药
+    if (!ctx?.ready || ctx.busy || activeCall ||
+        ctx.elderId !== state.elderId || state.identityMode !== 'verified') return false;
     try {
+        // 身份由 ctx 强制注入，幂等键跨重试复用；返回行必须与本次提醒、计划、长者、结论一致
         const saved = await submitMedication(ctx, result, source, confirmMedication, newKey);
-        if (!saved || ctx !== medContext) return;
+        if (!saved || ctx !== medContext) return false;
         closeMedication();
+        const drug = ctx.plan.medication_label;
         const msg = {
-            confirmed: '长者自述已服。我记下了，您说已经服用。',
-            not_taken: '我记下了，您说还没吃。',
-            refused: '已提交护工跟进工单。',
-        }[result];
+            confirmed: `好嘞，已经帮您记下「${drug}」吃过了～`,
+            not_taken: `好的，先记着「${drug}」还没吃。过一会儿我再提醒您，别忘了哦。`,
+            refused: '好的，我已经告诉工作人员，请他们来帮您。您先坐下歇会儿，别着急。',
+        }[result] || '已经记下啦。';
         addBubble(msg, 'avatar');
         voice.speakReply(msg, 'turn-med-' + Date.now());
+        if (result === 'not_taken') {
+            // 平板自己 10 分钟后再提醒一次（本机计时，不依赖后端推送）
+            cancelMedSnooze();
+            const snoozePayload = ctx.payload, snoozePlan = ctx.plan, snoozeButtons = ctx.buttonsOnly;
+            medSnoozeTimer = setTimeout(() => {
+                medSnoozeTimer = null;
+                if (state.elderId) openMedication(snoozePayload, { plan: snoozePlan }, snoozeButtons);
+            }, 10 * 60_000);
+        } else {
+            cancelMedSnooze();
+        }
+        return true;
     } catch (err) {
-        if (ctx !== medContext) return;
+        if (ctx !== medContext) return false;
         if (err.status === 403) {
             closeMedication();
             banner('身份或会话未通过核验，请联系护工。', 'error');
-            return;
+            return false;
         }
         $('med-note').textContent = err.status === 409
-            ? '记录有冲突，请让护工核对。'
-            : '暂时无法确认是否记上，请重试原回答或联系护工。';
-        medPills.forEach(b => { b.disabled = false; });
+            ? '这条提醒已经记录过了，不用重复确认～'
+            : `没能记上（${err.message}），稍后再试试，或告诉护工。`;
+        return false;
     }
 }
-medPills.forEach(btn => btn.addEventListener('click', () =>
-    recordMedication(medContext, btn.dataset.result, 'button')));
-$('med-cancel').addEventListener('click', closeMedication);
 
-function onFinalAnswer(text, turnId, context) {
-    const result = medicationAnswer(text);
-    if (context && context !== medContext && result) return;
-    if (medContext && result) {
-        if (context === medContext && !context.buttonsOnly && !healthActive && turnId) {
-            recordMedication(context, result, 'voice');
+// FR-03 口语三态：先判拒服/未服再判已服，避免「还没吃」误判已服；
+// 双重否定（「我不是说不吃」）与其余未命中一律含糊 → 只澄清不写库
+function matchMedSpoken(text) {
+    const t = String(text || '');
+    if (/不是说不吃|不是不吃/.test(t)) return null;
+    if (/不想吃|不吃|别让我吃|别再让我吃/.test(t)) return 'refused';
+    if (/还没吃|没吃|一会儿吃|等会儿吃|待会儿吃|过会儿吃/.test(t)) return 'not_taken';
+    if (/吃了|吃过了|服了|服过了|已经吃|吃啦/.test(t)) return 'confirmed';
+    return null;
+}
+
+async function handleMedSpoken(clean) {
+    if (!medContext?.ready) {
+        const tip = '我还不确定您是哪位、或提醒详情还没接通，先按屏幕上的提示来，认出您之后才能帮您记录用药哦。';
+        addBubble(tip, 'avatar');
+        voice.speakReply(tip, 'turn-med-tip-' + Date.now());
+        return;
+    }
+    if (medContext.buttonsOnly) {
+        // 连着两条提醒时语音分不清说的是哪一次，只认点选
+        $('med-note').textContent = '有多条用药提醒，请看清本次药名，点选下方回答。';
+        return;
+    }
+    const hit = matchMedSpoken(clean);
+    if (hit) {
+        const ok = await submitMedResult(hit, 'voice');
+        if (!ok && !$('med-modal').hidden) {
+            voice.speakReply($('med-note').textContent, 'turn-med-err-' + Date.now());
         }
         return;
     }
-    if (medContext && /^(好的?|我记不清吃没吃|我昨天吃过了|我没说我吃了|等一下吧)[。！？]?$/u.test(text)) {
-        $('med-note').textContent = '您这一次的药吃了吗？请再告诉我一次。';
-        return;
-    }
-    handleUserInput(text, turnId);
+    const clarify = '吃没吃呀？照实告诉我就行：「吃了」「还没吃」或「不想吃」，我按您说的记。';
+    addBubble(clarify, 'avatar');
+    voice.speakReply(clarify, 'turn-med-clarify-' + Date.now());
 }
+
+medPills.forEach(btn => {
+    btn.addEventListener('click', async () => {
+        if (!medContext?.ready) return;
+        btn.disabled = true;
+        const ok = await submitMedResult(btn.dataset.result, 'button');
+        if (!ok && !$('med-modal').hidden) btn.disabled = false;
+    });
+});
+// 关掉弹窗：已认出长者且核对通过时，本机 10 分钟后再弹一次（不依赖后端推送）
+$('med-cancel').addEventListener('click', () => {
+    const ctx = medContext;
+    closeMedication();
+    if (!ctx?.ready) return;
+    cancelMedSnooze();
+    medSnoozeTimer = setTimeout(() => {
+        medSnoozeTimer = null;
+        if (state.elderId) openMedication(ctx.payload, { plan: ctx.plan }, ctx.buttonsOnly);
+    }, 10 * 60_000);
+});
 
 // ---------- 健康采集 ----------
 // 弹窗开着时小伴自动开始听：长者直接用嘴回答，「一百四」这类说法会被换算成数字；
