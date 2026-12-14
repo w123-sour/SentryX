@@ -64,6 +64,8 @@ export function renderDoctorHealth(container) {
                     { label: '主诉', render: r => el('span', { class: 'cell-ellipsis', title: r.chief_complaint || '' }, r.chief_complaint || '—') },
                     { label: '分级', render: r => badge(r.grade) },
                     { label: '复核状态', render: r => badge(r.review_state) },
+                    { label: '关联工单', render: r => r.order_id ? el('span', { class: 'mono' }, r.order_id) : '—' },
+                    { label: '模拟医院回执', render: r => r.hospital_receipt ? el('span', { class: 'mono' }, r.hospital_receipt) : '—' },
                     { label: '缺项', render: r => (r.missing_fields || []).length ? el('span', { class: 'badge badge-gray' }, `${r.missing_fields.length} 项`) : '—' },
                     { label: '操作', render: r => reviewAction(r) },
                 ],
@@ -115,11 +117,19 @@ export function renderDoctorHealth(container) {
                     if (!note) { err.textContent = '请填写复核备注'; return; }
                     btn.disabled = true;
                     try {
-                        await care.reviewHealth({ thread_id: r.thread_id, decision: decisionSel.value, note });
-                        close(); toast('复核结论已记录', 'success'); load();
+                        const res = await care.reviewHealth({ thread_id: r.thread_id, decision: decisionSel.value, note });
+                        close();
+                        // 回执只来自后端实际返回；没有回执时不得声称已发起模拟医院请求。
+                        if (res && res.hospital_receipt) {
+                            toast(`复核已记录，模拟医院回执 ${res.hospital_receipt}`, 'success');
+                        } else {
+                            toast('复核结论已记录', 'success');
+                        }
+                        load();
                     } catch (e) {
                         btn.disabled = false;
                         err.textContent = e.message || '复核失败';
+                        if (e.status === 409) load();
                     }
                 }},
             ],

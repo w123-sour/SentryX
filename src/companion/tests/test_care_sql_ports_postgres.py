@@ -231,7 +231,15 @@ async def test_care_plan_health_and_order_ports(monkeypatch: pytest.MonkeyPatch)
             {"body": HealthIn(thread_id=seed + "-t3", sleep_hours=6.5)},
         )
         assert undetermined.grade == "undetermined"
-        assert undetermined.missing_fields == ["systolic", "diastolic"]
+        assert undetermined.missing_fields == [
+            "systolic",
+            "diastolic",
+            "mood",
+            "chief_complaint",
+        ]
+        # 黄色事项必须落到内部工单，供护工复核；绿色不建单。
+        assert yellow.order_id is not None and red.order_id is not None
+        assert undetermined.order_id is None
 
         with pytest.raises(ContractError) as generic_denied:
             await ports.execute(
