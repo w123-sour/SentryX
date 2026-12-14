@@ -4,6 +4,7 @@ import math
 from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import dataclass
 from datetime import UTC, date, datetime
+from pathlib import Path
 from typing import Literal, Protocol, cast
 from uuid import uuid4
 
@@ -89,6 +90,16 @@ class MediaRepo:
                 return item
         return None
 
+    def _asset_available(self, media_id: str, asset_ref: str) -> bool:
+        """资产存在性（E18 红线：资产缺失=不可播，绝不冒充可播）。
+
+        内存字节在（测试夹具形态）或 `public/` 下真实文件在（生产形态，
+        路径锚定项目根，PR#41 教训：Path("public") 依赖 CWD 会漂移）。
+        """
+        if media_id in self._assets:
+            return True
+        return (Path(__file__).resolve().parents[3] / "public" / asset_ref).is_file()
+
     def check_playable(self, media_id: str) -> dict[str, object] | None:
         """check_playable 直调合同（platform /stream 端点消费）：None = 当前不可播（任意原因，
         含 draft/disabled/授权撤销/资产缺失），返回记录 = 当前可播。
@@ -97,7 +108,7 @@ class MediaRepo:
         """
         item = self.get_playable(media_id)
         asset_ref = self._asset_refs.get(media_id)
-        if item is None or not asset_ref:
+        if item is None or not asset_ref or not self._asset_available(media_id, asset_ref):
             return None
         return {
             "media_id": item.media_id,
