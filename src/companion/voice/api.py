@@ -209,6 +209,41 @@ async def signaling(socket: WebSocket, device_id: Id) -> None:
     await port.serve(socket, actor, candidates=candidates)
 
 
+@router.websocket("/ws/device-calls/{elder_id}")
+async def device_calls(socket: WebSocket, elder_id: Id) -> None:
+    """长者端通话事件通道：护工接听/拒接/挂断时由 care 域推事件给平板。
+
+    鉴权与 /ws/signaling 同源（device_session cookie），只允许长者本人的设备；
+    事件只读，不接受上行指令。
+    """
+    origin = socket.headers.get("origin")
+    if origin not in socket.app.state.signaling_origins:
+        await socket.close(1008)
+        return
+    provider: Authorizer | None = socket.app.state.authorizer
+    token = socket.cookies.get("device_session")
+    actor = await provider.authenticate(token) if provider and token else None
+    if provider is None or actor is None or actor.role != "device" or actor.elder_id != elder_id:
+        await socket.close(1008)
+        return
+    if not await provider.authorize(actor, "signaling", {"device_id": actor.device_id}):
+        await socket.close(1008)
+        return
+    runtime = getattr(socket.app.state, "speech_runtime", None)
+    if runtime is None:
+        await socket.close(1013)
+        return
+    await socket.accept()
+    runtime.attach_elder_socket(elder_id, socket)
+    try:
+        while True:
+            await socket.receive_text()  # 平板侧只收事件；回执走 HTTP
+    except Exception:
+        pass
+    finally:
+        runtime.detach_elder_socket(elder_id, socket)
+
+
 @router.websocket("/ws/calls/{staff_id}")
 async def staff_calls(socket: WebSocket, staff_id: Id) -> None:
     """护工真人通话通知通道：浏览器 WS 用 ?token=<JWT> 鉴权（localStorage 取不到 header）。"""
