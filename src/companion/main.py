@@ -19,6 +19,7 @@ from fastapi.responses import HTMLResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import ValidationError
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
+from starlette.types import Receive, Scope, Send
 
 # ── Monkey-patch：Starlette lifespan 在 Windows + reload=True 下被 uvicorn
 #   shutdown cancel 时会把 CancelledError 当作 error 打一长段 traceback，
@@ -29,7 +30,9 @@ from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 _original_router_lifespan = _sr.Router.lifespan
 
 
-async def _patched_router_lifespan(self: _sr.Router, scope: dict, receive: Any, send: Any) -> None:
+async def _patched_router_lifespan(
+    self: _sr.Router, scope: Scope, receive: Receive, send: Send
+) -> None:
     started = False
     app: Any = scope.get("app")
     await receive()  # 等 lifespan.startup
@@ -61,7 +64,7 @@ async def _patched_router_lifespan(self: _sr.Router, scope: dict, receive: Any, 
         await send({"type": "lifespan.shutdown.complete"})
 
 
-_sr.Router.lifespan = _patched_router_lifespan
+_sr.Router.lifespan = _patched_router_lifespan  # type: ignore[method-assign]
 
 
 #              确保它们拿到的是已被 patch 的 starlette.routing.Router.lifespan
