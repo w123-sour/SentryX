@@ -1627,6 +1627,18 @@
             "title": "Grade",
             "type": "string"
           },
+          "hospital_receipt": {
+            "anyOf": [
+              {
+                "pattern": "^[A-Za-z0-9_-]{1,64}$",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Hospital Receipt"
+          },
           "matched_rules": {
             "items": {
               "type": "string"
@@ -1653,6 +1665,18 @@
               }
             ],
             "title": "Mood"
+          },
+          "order_id": {
+            "anyOf": [
+              {
+                "pattern": "^[A-Za-z0-9_-]{1,64}$",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Order Id"
           },
           "record_id": {
             "pattern": "^[A-Za-z0-9_-]{1,64}$",
