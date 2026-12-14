@@ -501,7 +501,8 @@ export function renderDoctorChanges(container) {
                         close(); toast(decision === 'approve' ? '已批准，计划已生效' : '已驳回，原计划保持不变', 'success'); load();
                     } catch (e) {
                         btn.disabled = false;
-                        err.textContent = e.status === 409 ? '基线版本冲突：计划已变化，请驳回并让护工重新提交' : (e.message || '审批失败');
+                        // 409 有两种：基线版本过期、申请已被处理。以后端提示为准，避免把已处理误报成版本冲突。
+                        err.textContent = e.status === 409 ? `无法审批：${e.message}` : (e.message || '审批失败');
                         if (e.status === 409) load();
                     }
                 }},
