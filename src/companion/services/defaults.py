@@ -11,8 +11,8 @@ from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from companion.config import Settings
 from companion.contracts.ports import Authorizer
-from companion.infra.adapters import get_tts_adapter
-from companion.infra.adapters.base import TtsAdapter
+from companion.infra.adapters import get_embedding_adapter, get_tts_adapter
+from companion.infra.adapters.base import EmbeddingAdapter, TtsAdapter
 from companion.services.api import Media
 from companion.services.memory import SupportGateway
 from companion.services.port import ServicesPort
@@ -113,6 +113,7 @@ def build_services_port(
     care: DailyFactsGateway | None = None,
     tts: TtsAdapter | None = None,
     memory: MemoryStore | None = None,
+    embeddings: EmbeddingAdapter | None = None,
 ) -> ServicesPort:
     """生产 ServicesPort 装配（2026-12-11，成员1 main.py 装配收口用）。
 
@@ -122,6 +123,8 @@ def build_services_port(
     - TTS 缺省走 `get_tts_adapter(settings)`（config.tts_adapter mock|real 档位）。
     - 数据库模式由 main.lifespan 传入 care；空事实实现仅作无数据源时的默认值。
     - memory 显式传入优先（测试注入/替换走同一参数）；缺省随库形态自动切换。
+    - embeddings 缺省走 `get_embedding_adapter(settings)`（config.embedding_adapter
+      mock|real 档位），供记忆自动记/文本检索生成向量。
     - 音频字节仍留进程内存（无字节表、不建新表）：跨进程缺音频时按"补音频不升版"
       口径重合成恢复；模拟通知不进装配（Day09 接 MCP）。
     """
@@ -155,4 +158,5 @@ def build_services_port(
         authorizer=authorizer,
         preferences=SupportGateway(repo=preference_store),
         memory=memory_store,
+        embeddings=embeddings if embeddings is not None else get_embedding_adapter(settings),
     )

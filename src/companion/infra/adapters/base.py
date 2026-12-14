@@ -56,3 +56,14 @@ class MediaAdapter(ABC):
         era: str | None = None,
         limit: int = 5,
     ) -> list[dict[str, Any]]: ...
+
+
+class EmbeddingAdapter(ABC):
+    """文本向量化（长期记忆语义检索用）。
+
+    真实现走云端 embeddings API，进程内不起任何模型（硬规则1）；
+    1024 维与 memory_chunks 的 Vector(1024) 列对齐。
+    """
+
+    @abstractmethod
+    async def embed(self, text: str) -> list[float]: ...
