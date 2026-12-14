@@ -19,7 +19,7 @@ from companion.infra.adapters.embedding import (
 from companion.infra.adapters.his import MockHisAdapter
 from companion.infra.adapters.media import MockMediaAdapter
 from companion.infra.adapters.notification import MockNotificationAdapter
-from companion.infra.adapters.tts import MockTtsAdapter
+from companion.infra.adapters.tts import EdgeTtsAdapter, MockTtsAdapter
 
 
 def _not_implemented(name: str) -> NotImplementedError:
@@ -43,7 +43,7 @@ def get_asr_adapter(settings: Settings) -> AsrAdapter:
 def get_tts_adapter(settings: Settings) -> TtsAdapter:
     if settings.tts_adapter == "mock":
         return MockTtsAdapter()
-    raise _not_implemented("TtsAdapter")
+    return EdgeTtsAdapter()
 
 
 def get_his_adapter(settings: Settings) -> HisAdapter:

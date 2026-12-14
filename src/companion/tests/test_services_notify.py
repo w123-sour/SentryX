@@ -82,3 +82,72 @@ async def test_notify_dedup_by_version() -> None:
     assert replay == first  # 幂等返回原记录
     assert len(sender.calls) == 1  # 重放不重复发送
     assert first["status"] == "simulated_sent"
+
+
+# ---------------------------------------------------------------------------
+# Day08 红测段：SimulatedWeChatSender——模拟微信工具（Day09 真实 MCP 前置）
+# 口径：产出真实模拟回执（红线"无回执绝不 simulated_sent"的回执来源）；
+# receipt_ref 沿用冻结形态 mock_rcpt_<id>（member-01 口径 C）；错误码取冻结
+# 五类；同一发送键确定性回执（与去重键同构，重放对账稳定）；故障可注入。
+# ---------------------------------------------------------------------------
+
+import re  # noqa: E402
+
+import pytest  # noqa: E402
+
+from companion.services.notify import SimulatedWeChatSender  # noqa: E402
+from companion.tests.test_services_report import FakeAuthorizer  # noqa: E402
+
+# 跨域值域双侧守卫（守则3）：与 member-01 口径 C / 0006 DB CHECK 同一字面量组
+FROZEN_ERROR_CODES = {
+    "channel_unavailable",
+    "recipient_unreachable",
+    "rate_limited",
+    "template_mismatch",
+    "unknown",
+}
+
+
+async def test_simulated_wechat_sender_returns_real_receipt() -> None:
+    """成功回执：键封闭 {receipt_ref, error_code}、形态 mock_rcpt_<id>、同键确定性。"""
+    sender = SimulatedWeChatSender()
+    result = await sender.send(
+        channel="official_account", elder_id=ELDER_ID, business_date=DATE, report_version=1
+    )
+    assert set(result) == {"receipt_ref", "error_code"}
+    assert re.fullmatch(r"mock_rcpt_[0-9a-f]{12}", str(result["receipt_ref"]))
+    assert result["error_code"] is None
+    # 同一发送键确定性（与去重键同构，重放对账稳定）；换版本/渠道回执不同
+    again = await sender.send(
+        channel="official_account", elder_id=ELDER_ID, business_date=DATE, report_version=1
+    )
+    assert again == result
+    other = await sender.send(
+        channel="official_account", elder_id=ELDER_ID, business_date=DATE, report_version=2
+    )
+    assert other["receipt_ref"] != result["receipt_ref"]
+
+
+async def test_simulated_wechat_sender_injectable_failure() -> None:
+    """故障注入：错误码取冻结五类、回执为空（不冒充送达）；非法错误码构造即拒。"""
+    assert SimulatedWeChatSender.ERROR_CODES == FROZEN_ERROR_CODES
+    sender = SimulatedWeChatSender(fail_with="channel_unavailable")
+    result = await sender.send(
+        channel="official_account", elder_id=ELDER_ID, business_date=DATE, report_version=1
+    )
+    assert result == {"receipt_ref": None, "error_code": "channel_unavailable"}
+    with pytest.raises(ValueError):
+        SimulatedWeChatSender(fail_with="boom_not_frozen")
+
+
+async def test_notify_with_simulated_wechat_marks_sent() -> None:
+    """端到端：NotifyService + SimulatedWeChatSender → simulated_sent 落真实模拟回执。"""
+    service = NotifyService(
+        repo=NotificationRepo(),
+        sender=SimulatedWeChatSender(),
+        authorizer=FakeAuthorizer("bound"),
+    )
+    record = await service.notify_family(OPERATOR, ELDER_ID, DATE, 1, "official_account")
+    assert record["status"] == "simulated_sent"
+    assert re.fullmatch(r"mock_rcpt_[0-9a-f]{12}", str(record["receipt_ref"]))
+    assert record["error_code"] is None
