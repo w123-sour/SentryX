@@ -3,6 +3,13 @@
 from __future__ import annotations
 
 from companion.config import Settings, get_settings
+from companion.contracts.ports import DomainPort
+from companion.dialogue.memory import (
+    InMemorySupportGateway,
+    MemoryGateway,
+    PreferenceGateway,
+    ServicesSupportGateway,
+)
 from companion.dialogue.port import DialoguePort
 from companion.dialogue.rules import RuleEngine
 from companion.dialogue.s1_adapter import SystemOneAdapter
@@ -45,22 +52,29 @@ def build_dialogue_port(
     work_orders: WorkOrderTool | None = None,
     s2: S2Responder | None = None,
     settings: Settings | None = None,
+    preferences: PreferenceGateway | None = None,
+    memory: MemoryGateway | None = None,
+    services: DomainPort | None = None,
 ) -> DialoguePort:
     """Build a fail-closed dialogue port.
 
     S2 defaults to the configured provider; incomplete credentials keep it
     unavailable so complex requests return UX-04 instead of calling out.
     Tools are teaching fakes until the corresponding MCP client is signed off.
+    ``services`` 注入时偏好/记忆走真实 ServicesPort；否则退回进程内同合同 Fake。
     """
 
     actual_settings = settings or get_settings()
     actual_traces = traces or InMemoryTraceSink()
     actual_work_orders = work_orders or InMemoryWorkOrderTool()
+    support = ServicesSupportGateway(services) if services is not None else InMemorySupportGateway()
     rules = RuleEngine(
         weather=StaticWeatherTool(),
         medications=InMemoryMedicationReader(),
         media=StaticMediaCatalog(),
         work_orders=actual_work_orders,
+        preferences=preferences if preferences is not None else support,
+        memory=memory if memory is not None else support,
     )
     return DialoguePort(
         s1=SystemOneAdapter(

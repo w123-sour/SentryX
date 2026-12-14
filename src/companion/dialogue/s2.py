@@ -4,12 +4,22 @@ from __future__ import annotations
 
 import json
 import logging
-from collections.abc import AsyncIterator
+from collections.abc import AsyncIterator, Sequence
+from dataclasses import dataclass
 from typing import Protocol
 
 import httpx
 
 from companion.contracts.ports import AuthContext
+
+
+@dataclass(frozen=True)
+class ConversationTurn:
+    """多轮上下文的一问一答；只含文本，不含任何身份字段。"""
+
+    user: str
+    assistant: str
+
 
 logger = logging.getLogger(__name__)
 
@@ -26,15 +36,26 @@ SYSTEM_PROMPT = (
     "用药提醒时只说药名和时间，不说任何剂量数值，比如只说'该吃降压药啦'，"
     "不要说具体多少毫克、几片、几粒、几毫升，剂量让长者问护士。"
     "绝对不要提及手机号、身份证、住院年份等身份联系信息。"
+    "结合前文对话回答，保持称呼和话题连贯；记不清时可请长者再说一遍。"
 )
 
 
 class S2Responder(Protocol):
-    async def respond(self, text: str, auth_context: AuthContext) -> str | None: ...
+    async def respond(
+        self,
+        text: str,
+        auth_context: AuthContext,
+        history: Sequence[ConversationTurn] = (),
+    ) -> str | None: ...
 
 
 class UnavailableS2:
-    async def respond(self, text: str, auth_context: AuthContext) -> str | None:
+    async def respond(
+        self,
+        text: str,
+        auth_context: AuthContext,
+        history: Sequence[ConversationTurn] = (),
+    ) -> str | None:
         return None
 
 
@@ -42,7 +63,12 @@ class StaticS2:
     def __init__(self, reply: str = "我在听，您慢慢说。") -> None:
         self._reply = reply
 
-    async def respond(self, text: str, auth_context: AuthContext) -> str | None:
+    async def respond(
+        self,
+        text: str,
+        auth_context: AuthContext,
+        history: Sequence[ConversationTurn] = (),
+    ) -> str | None:
         return self._reply
 
 
@@ -75,13 +101,18 @@ class OpenAICompatibleS2:
         self._thinking = thinking
         self._transport = transport
 
-    def _payload(self, text: str, *, stream: bool) -> dict[str, object]:
+    def _payload(
+        self, text: str, *, stream: bool, history: Sequence[ConversationTurn] = ()
+    ) -> dict[str, object]:
+        # 多轮上下文只拼 user/assistant 文本；elder_id、device_id、trace_id 一律不出网。
+        messages: list[dict[str, str]] = [{"role": "system", "content": SYSTEM_PROMPT}]
+        for turn in history:
+            messages.append({"role": "user", "content": turn.user})
+            messages.append({"role": "assistant", "content": turn.assistant})
+        messages.append({"role": "user", "content": text})
         payload: dict[str, object] = {
             "model": self._model,
-            "messages": [
-                {"role": "system", "content": SYSTEM_PROMPT},
-                {"role": "user", "content": text},
-            ],
+            "messages": messages,
             "temperature": 0.7,
             "max_tokens": 512,
             "stream": stream,
@@ -91,14 +122,19 @@ class OpenAICompatibleS2:
             payload["thinking"] = {"type": self._thinking}
         return payload
 
-    async def respond(self, text: str, auth_context: AuthContext) -> str | None:
+    async def respond(
+        self,
+        text: str,
+        auth_context: AuthContext,
+        history: Sequence[ConversationTurn] = (),
+    ) -> str | None:
         try:
             async with httpx.AsyncClient(
                 timeout=self._timeout_seconds, transport=self._transport
             ) as client:
                 response = await client.post(
                     self._url,
-                    json=self._payload(text, stream=False),
+                    json=self._payload(text, stream=False, history=history),
                     headers={"Authorization": f"Bearer {self._api_key}"},
                 )
                 response.raise_for_status()
@@ -112,7 +148,12 @@ class OpenAICompatibleS2:
             logger.warning("S2 provider failure: %s", type(error).__name__)
             return None
 
-    async def stream_respond(self, text: str, auth_context: AuthContext) -> AsyncIterator[str]:
+    async def stream_respond(
+        self,
+        text: str,
+        auth_context: AuthContext,
+        history: Sequence[ConversationTurn] = (),
+    ) -> AsyncIterator[str]:
         """按 ``data: {...}`` 增量帧逐段产出回复文本。
 
         传输或协议失败只记异常类型后结束迭代；调用方按"已产出多少"决定
@@ -126,7 +167,7 @@ class OpenAICompatibleS2:
                 client.stream(
                     "POST",
                     self._url,
-                    json=self._payload(text, stream=True),
+                    json=self._payload(text, stream=True, history=history),
                     headers={"Authorization": f"Bearer {self._api_key}"},
                 ) as response,
             ):

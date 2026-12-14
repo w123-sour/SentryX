@@ -724,12 +724,16 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
         # services 域重建（与 platform db 形态同步）：
         # authorizer 已替换为 Sql 版 PlatformAuthorizer，session_factory 已就绪；
         # 偏好仓储随 session_factory 自动切 SqlPreferenceRepo（services/defaults.py 工厂口径）。
-        app.state.domain_ports["services"] = build_services_port(
+        services_port = build_services_port(
             settings,
             authorizer=app.state.authorizer,
             session_factory=app.state.session_factory,
             care=SqlDailyFactsGateway(app.state.session_factory),
         )
+        app.state.domain_ports["services"] = services_port
+        # 对话域必须跟着换到同一实例：否则真库模式下偏好/记忆仍写内存版仓储
+        if settings.dialogue_port == "real":
+            app.state.domain_ports["dialogue"] = build_dialogue_port(services=services_port)
     try:
         async with AsyncExitStack() as stack:
             if app.state.care_reminder_job is not None:
@@ -978,9 +982,20 @@ _default_authorizer = PlatformAuthorizer(
     _default_store, voiceprint_ref_secret=_settings.voiceprint_ref_secret
 )
 
+# 生产 ServicesPort（成员5 Day06 装配工厂）：模块加载时 session_factory 尚未就绪，
+# 先以 session_factory=None 建内存版（演示形态）；lifespan db 模式下重建。
+_services_port = build_services_port(
+    _settings, authorizer=_default_authorizer, session_factory=None
+)
+
 # Dialogue Port 按 settings 切换：real=Day02 完整链路（默认），mock=无依赖演示
-# 成员 2 Day03 E05 入口测试需要 real 模式，所以默认 real
-_dialogue_port = build_dialogue_port() if _settings.dialogue_port == "real" else _MockDialoguePort()
+# 成员 2 Day03 E05 入口测试需要 real 模式，所以默认 real。
+# 注入 services 后偏好/记忆走真实直调合同，与 pad /services 读到的同一份数据。
+_dialogue_port = (
+    build_dialogue_port(services=_services_port)
+    if _settings.dialogue_port == "real"
+    else _MockDialoguePort()
+)
 
 # 语音证据（M-02 复算）：转写/播放回执落 JSONL，目录为空时整体关闭
 _evidence = SpeechEvidenceWriter(_settings.speech_evidence_dir)
@@ -1141,11 +1156,7 @@ _domain_ports: dict[str, DomainPort] = {
         _default_store, on_binding_revoked=_on_binding_revoked, voiceprints=_voiceprints
     ),
     "care": _MockCarePort(),
-    # 生产 ServicesPort（成员5 Day06 装配工厂）：模块加载时 session_factory 尚未就绪，
-    # 先以 session_factory=None 建内存版（演示形态）；lifespan db 模式下重建。
-    "services": build_services_port(
-        _settings, authorizer=_default_authorizer, session_factory=None
-    ),
+    "services": _services_port,
     "dialogue": _dialogue_port,
 }
 if _speech is not None:
