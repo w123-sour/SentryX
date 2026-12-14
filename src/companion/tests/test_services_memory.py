@@ -356,39 +356,19 @@ def test_build_port_explicit_memory_wins() -> None:
 
 
 # ---------------------------------------------------------------------------
-# 记忆 operation 红测段（2026-12-13，缺口1 本域挂起）：ServicesPort
+# 记忆 operation 红测段（2026-12-13，缺口1 本域）：ServicesPort
 # add_memory / search_memory 分发 + HTTP 面。红线：跨人二次校验（E20）、
-# generic 拒绝、1024 维转 422、未装配 503。HTTP 用挂起期授权缝（FakeAuth
-# 子类放行待登记操作）；authorizer 白名单（platform/authorizer.py
-# _SERVICES_OPS）回签后换真实 Authorizer 全链路，openapi 快照随合同 PR 回签。
+# generic 拒绝、1024 维转 422、未装配 503。
+# HTTP 授权用例走真实 Authorizer 全链路（2026-12-14 裁决清单③收口，挂起期
+# FakeAuth 授权缝已删）：device 本人读写、跨人 403、generic 403、
+# operator/staff/family/医生 403——裁决 A 严格模式（family 即使 verified
+# 且带绑定 elder_id 也不得穿透，正是该裁决拒绝「照抄偏好」的核心关切）。
 # ---------------------------------------------------------------------------
 
 from typing import cast  # noqa: E402
 
 from companion.platform.http import ContractError  # noqa: E402
 from companion.services.api import Memory, MemorySearch, MemoryWrite  # noqa: E402
-from companion.tests.platform_fakes import FakeAuth  # noqa: E402
-
-ALLOWED_MEMORY_OPS = frozenset({"add_memory", "search_memory"})
-
-
-class _VerifiedFakeAuth(FakeAuth):
-    """挂起期授权缝：放行记忆操作，认证出 verified 设备身份（基类 FakeAuth 只出 generic）。"""
-
-    def __init__(self, elder_id: str, allow: frozenset[str]) -> None:
-        super().__init__(role="device", allow=allow)
-        self._elder_id = elder_id
-
-    async def authenticate(self, token: str) -> AuthContext | None:
-        if not token:
-            return None
-        return AuthContext(
-            actor_id="fake",
-            role="device",
-            device_id="pad_fake",
-            elder_id=self._elder_id,
-            identity_mode="verified",
-        )
 
 
 async def test_port_add_and_search_memory() -> None:
@@ -520,14 +500,23 @@ async def test_port_memory_unavailable_without_store() -> None:
     assert failure.value.status_code == 503 and failure.value.code == "DEPENDENCY_UNAVAILABLE"
 
 
-async def test_http_memory_write_then_search() -> None:
-    """HTTP 全链路（挂起期授权缝）：写入 → 检索，形状封闭五键、trace 对齐。"""
+async def test_http_memory_device_owner_write_then_search() -> None:
+    """真实 Authorizer 全链路·device 本人（verified）：写入→检索 200，五键形状、trace 对齐。"""
+    _, authorizer, platform_port = memory_platform()
     app = create_app(
-        authorizer=_VerifiedFakeAuth("elder_demo_a", ALLOWED_MEMORY_OPS),
-        domain_ports={"services": ServicesPort(repo=MediaRepo(), memory=MemoryRepo())},
+        authorizer=authorizer,
+        domain_ports={
+            "platform": platform_port,
+            "services": ServicesPort(repo=MediaRepo(), memory=MemoryRepo()),
+        },
     )
     async with AsyncClient(transport=ASGITransport(app=app), base_url="https://test") as client:
-        headers = {"Authorization": "Bearer fake-token"}
+        login = await client.post(
+            "/api/v1/auth/device",
+            json={"device_id": "pad_demo_01", "registration_token": "reg-pad-01"},
+        )
+        assert login.status_code == 200, login.text
+        headers = {"Authorization": f"Bearer {login.json()['data']['access_token']}"}
         written = await client.post(
             "/api/v1/elders/elder_demo_a/memories",
             headers=headers,
@@ -551,16 +540,91 @@ async def test_http_memory_write_then_search() -> None:
 
 
 async def test_http_memory_cross_person_403() -> None:
-    """HTTP 跨人 403：路径 elder_id 与设备绑定不一致，业务层二次校验拒绝（E20 教训）。"""
+    """真实 Authorizer 全链路·跨人：pad_demo_01（elder_demo_a）请求 elder_demo_b → 403。"""
+    _, authorizer, platform_port = memory_platform()
     app = create_app(
-        authorizer=_VerifiedFakeAuth("elder_demo_a", ALLOWED_MEMORY_OPS),
-        domain_ports={"services": ServicesPort(repo=MediaRepo(), memory=MemoryRepo())},
+        authorizer=authorizer,
+        domain_ports={
+            "platform": platform_port,
+            "services": ServicesPort(repo=MediaRepo(), memory=MemoryRepo()),
+        },
     )
     async with AsyncClient(transport=ASGITransport(app=app), base_url="https://test") as client:
+        login = await client.post(
+            "/api/v1/auth/device",
+            json={"device_id": "pad_demo_01", "registration_token": "reg-pad-01"},
+        )
+        assert login.status_code == 200, login.text
         response = await client.post(
             "/api/v1/elders/elder_demo_b/memories",
-            headers={"Authorization": "Bearer fake-token"},
+            headers={"Authorization": f"Bearer {login.json()['data']['access_token']}"},
             json={"content": "别人家的记忆", "embedding": E1},
         )
     assert response.status_code == 403
     assert response.json()["error"]["code"] == "FORBIDDEN"
+
+
+async def test_http_memory_generic_device_403() -> None:
+    """真实 Authorizer 全链路·generic：pad_demo_02（双人间未锁定）→ 403（裁决 A 要求 verified）。"""
+    _, authorizer, platform_port = memory_platform()
+    app = create_app(
+        authorizer=authorizer,
+        domain_ports={
+            "platform": platform_port,
+            "services": ServicesPort(repo=MediaRepo(), memory=MemoryRepo()),
+        },
+    )
+    async with AsyncClient(transport=ASGITransport(app=app), base_url="https://test") as client:
+        login = await client.post(
+            "/api/v1/auth/device",
+            json={"device_id": "pad_demo_02", "registration_token": "reg-pad-02"},
+        )
+        assert login.status_code == 200, login.text
+        response = await client.post(
+            "/api/v1/elders/elder_demo_a/memories",
+            headers={"Authorization": f"Bearer {login.json()['data']['access_token']}"},
+            json={"content": "generic 越权写入", "embedding": E1},
+        )
+    assert response.status_code == 403
+    assert response.json()["error"]["code"] == "FORBIDDEN"
+
+
+async def test_http_memory_personnel_roles_403() -> None:
+    """真实 Authorizer 全链路·人员角色：operator/staff/family/医生一律 403（裁决 A）。
+
+    family 用 /auth/me 取自己绑定的 elder_id 发起请求——verified + 绑定 elder_id
+    的家属同样不得穿透，正是裁决拒绝「照抄偏好」的核心关切。
+    """
+    _, authorizer, platform_port = memory_platform()
+    app = create_app(
+        authorizer=authorizer,
+        domain_ports={
+            "platform": platform_port,
+            "services": ServicesPort(repo=MediaRepo(), memory=MemoryRepo()),
+        },
+    )
+    accounts = [
+        ("operator_demo_a", "teach-operator"),
+        ("staff_demo_a", "teach-staff-a"),
+        ("family_demo_a", "teach-family"),
+        ("doctor_demo_a", "teach-doctor"),
+    ]
+    async with AsyncClient(transport=ASGITransport(app=app), base_url="https://test") as client:
+        for username, password in accounts:
+            login = await client.post(
+                "/api/v1/auth/login", json={"username": username, "password": password}
+            )
+            assert login.status_code == 200, f"{username} 登录失败：{login.text}"
+            headers = {"Authorization": f"Bearer {login.json()['data']['access_token']}"}
+            target = "elder_demo_a"
+            if username == "family_demo_a":
+                me = await client.get("/api/v1/auth/me", headers=headers)
+                assert me.status_code == 200, me.text
+                target = me.json()["data"]["elder_id"] or "elder_demo_a"
+            response = await client.post(
+                f"/api/v1/elders/{target}/memories",
+                headers=headers,
+                json={"content": "越权写入", "embedding": E1},
+            )
+            assert response.status_code == 403, f"{username} 应被拒绝：{response.text}"
+            assert response.json()["error"]["code"] == "FORBIDDEN"
