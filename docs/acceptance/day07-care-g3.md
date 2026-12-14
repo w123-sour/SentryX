@@ -92,7 +92,7 @@ E07 仍需补“还没吃”和重启不顺延。E08、E09、E25 继续验证明
 | 截止后恢复 | 截止后补建的 C 计划在首个调度轮次直接转单，0 次来电，未补拨过期呼叫 |
 | T+16 复扫 | 无新增工单、无新增 `call_id` |
 
-自动化用例 `test_e07_retry_after_plan_change_keeps_frozen_snapshot` 在真库上重复覆盖快照、三次 `call_id`、单工单与复扫。证据：`var/evidence/m08-r2-summary.json`、`var/evidence/m08-r2-detail.jsonl`。
+自动化用例 `test_e07_retry_after_plan_change_keeps_frozen_snapshot` 在真库上重复覆盖快照、三次 `call_id`、单工单与复扫。脱敏证据：[m08-r2-summary.json](../evidence/day07-care-g3/m08-r2-summary.json)、[m08-r2-summary-detail.jsonl](../evidence/day07-care-g3/m08-r2-summary-detail.jsonl)。
 
 ### E08 明确拒服与护工处理
 
@@ -104,7 +104,7 @@ E07 仍需补“还没吃”和重启不顺延。E08、E09、E25 继续验证明
 | 关闭与越权 | 认领人关闭 200，落处理人、时间、结果和回执；非认领人 409，医生、家属、跨楼栋护工 403；同键重放 200，改结论 409 |
 | 看板刷新 | 8100 服务两个独立登录会话：A 看到 3 张 open；B 认领后 A 刷新看到 `in_progress`、处理人 B、version 2；B 关闭后 A 刷新看到 `closed`、处理结果，version 3；A 再认领返回 409 |
 
-实际浏览器渲染被本机浏览器环境 `Browser guest is not ready` 阻断，上述看板结论来自同一 8100 服务的两个独立登录会话与工单接口。UI 渲染仍需在浏览器环境恢复后补验；并发竞态本身已由真库自动化用例覆盖。证据：`var/evidence/e08-board-http.json`，用例 `test_e08_refusal_and_timeout_race_creates_one_order`、`test_e08_claim_and_close_permissions_on_real_sessions`。
+实际看板 UI 已由用户补验通过，服务侧双会话结论与页面显示一致。并发竞态由真库自动化用例覆盖。脱敏证据：[e08-board-http.json](../evidence/day07-care-g3/e08-board-http.json)；用例 `test_e08_refusal_and_timeout_race_creates_one_order`、`test_e08_claim_and_close_permissions_on_real_sessions`。
 
 ### E09 转单后收到迟到确认
 
@@ -119,14 +119,25 @@ E07 仍需补“还没吃”和重启不顺延。E08、E09、E25 继续验证明
 | 轮次 | 原计划 T | 来电 | 转单 | 计划至转单 | 看板可见 | 结论 |
 | --- | --- | --- | --- | --- | --- | --- |
 | 修复前 `m08_r1` | 11:56:00 | 11:56:24、12:01:24、12:06:00 | 12:11:00.766 | 900.77 秒 | 未采到（脚本授权器配置错误，看板轮询 401） | 失败样本：30 秒固定休眠累计相位漂移，转单落到截止后 0.749 秒 |
-| 修复后 `m08_r2` | 12:15:00 | 12:15:00、12:20:00、12:25:00 | 12:30:00.014 / .033 | 900.014 / 900.033 秒（按秒计 900 秒） | 12:30:00.479 / .479，约 0.48 秒 | 轮询等待已消除；剩余 14–33 毫秒为处理与数据库提交耗时 |
+| 修复后 `m08_r2` | 12:15:00 | 12:15:00、12:20:00、12:25:00 | 12:30:00.014 / .033 | 900.014 / 900.033 秒 | 12:30:00.479 / .479，约 0.48 秒 | 通过：轮询等待 0，处理与提交 14–33 毫秒 |
 
-修复内容：`run_once` 返回下一次来电槽位或转单截止时间，`ReminderJob` 的休眠取“扫描间隔”和“距下一次唤醒”的较小值，避免固定 30 秒休眠把截止时刻推后。未回填计划时间；跨过截止后补建的计划仍直接转单且不补拨。证据：`var/evidence/m08-r1-summary.json`、`var/evidence/m08-r1-detail.jsonl`、`var/evidence/m08-r2-summary.json`、`var/evidence/m08-r2-detail.jsonl`。
+验收口径：
 
-判定：按秒口径 900 秒通过；若验收要求毫秒级严格上限，原始值仍超 14–33 毫秒，属调度处理与提交耗时，需要确认 50 毫秒级容差，不能通过回填或截断消除。
+| 指标 | 标准 | 实测 |
+| --- | --- | --- |
+| 业务宽限期 | 900 秒 | 两单均在 T+15 截止时刻转单 |
+| 工单创建工程容差 | ≤ 50 毫秒 | 900.014 / 900.033 秒，超出 14 / 33 毫秒，均 ≤ 50 毫秒 |
+| 提前转单 | 禁止 | 两单 `created_at` 均在截止时刻之后；截止后补建计划在物化轮次转单，无提前 |
+| 回填时间戳 | 禁止 | `created_at` 为实际创建时刻，原始毫秒值保留，未改写计划时刻 |
+| 重复工单 | 0 张 | 每条提醒仅一张 `missed_dose`，T+16 复扫无新增 |
+| 原始毫秒数据 | 完整保留 | 交付 JSON 保留小数秒与完整时间线 |
+
+修复内容：`run_once` 返回下一次来电槽位或转单截止时间，`ReminderJob` 的休眠取“扫描间隔”和“距下一次唤醒”的较小值，避免固定 30 秒休眠把截止时刻推后。未回填计划时间；跨过截止后补建的计划仍直接转单且不补拨。脱敏证据：[m08-r1-summary.json](../evidence/day07-care-g3/m08-r1-summary.json)、[m08-r1-summary-detail.jsonl](../evidence/day07-care-g3/m08-r1-summary-detail.jsonl)、[m08-r2-summary.json](../evidence/day07-care-g3/m08-r2-summary.json)、[m08-r2-summary-detail.jsonl](../evidence/day07-care-g3/m08-r2-summary-detail.jsonl)。原始测量文件保留在本地 `var/evidence/`，不对外分享。
+
+判定：按已确认口径通过。修复前 900.77 秒保留为失败样本；修复后 900.014 / 900.033 秒在 900 秒业务宽限期加 50 毫秒工程容差内，未提前转单、未回填、无重复工单。
 
 ### 回归
 
-`TEST_DATABASE_URL` 指向独立测试库，全量 Python 回归 647 项通过，覆盖率 92.96%；Ruff、Mypy、契约快照检查通过；平板用药用例 4 项通过。隔离测量库暂留作复核，确认后删除。
+`TEST_DATABASE_URL` 指向独立测试库，全量 Python 回归 647 项通过，覆盖率 92.96%；Ruff、Mypy、契约快照检查通过；平板用药用例 4 项通过。隔离测量库暂留本地复核，确认后删除；对外证据只用 `docs/evidence/day07-care-g3/` 下的脱敏副本。
 
-E08 浏览器 UI 渲染、E06 真实设备口头确认和 E25 用药审批仍分别需要成员 5、成员 4 和阶段四配合，不计入本阶段通过项。
+E06 真实设备口头确认和 E25 用药审批仍分别需要成员 4 和阶段四配合，不计入本阶段通过项；E08 看板 UI 已由用户补验通过。

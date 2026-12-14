@@ -1,0 +1,64 @@
+{
+  "before": {
+    "total": 3,
+    "first": {
+      "order_id": "b8f1858ec3c845488ac2d703cad0ddef",
+      "kind": "missed_dose",
+      "status": "open",
+      "assignee_id": null
+    }
+  },
+  "claim_b": {
+    "status": 200,
+    "data": {
+      "source_event_id": "d6c58cb42833460fb0989a95fc2a7561",
+      "kind": "missed_dose",
+      "detail": "2026-12-14 11:56 开始提醒，至 2026-12-14 12:11 未收到服药确认。",
+      "order_id": "b8f1858ec3c845488ac2d703cad0ddef",
+      "elder_id": "m08_9b278d2c_elder",
+      "building_id": "m08_9b278d2c_building",
+      "status": "in_progress",
+      "assignee_id": "staff_ui_b",
+      "closed_at": null,
+      "resolution": null,
+      "created_at": "2026-12-14T04:12:00.871092Z",
+      "version": 2
+    }
+  },
+  "a_refresh_after_claim": {
+    "status": "in_progress",
+    "assignee_id": "staff_ui_b",
+    "version": 2
+  },
+  "close_b": {
+    "status": 200,
+    "data": {
+      "source_event_id": "d6c58cb42833460fb0989a95fc2a7561",
+      "kind": "missed_dose",
+      "detail": "2026-12-14 11:56 开始提醒，至 2026-12-14 12:11 未收到服药确认。",
+      "order_id": "b8f1858ec3c845488ac2d703cad0ddef",
+      "elder_id": "m08_9b278d2c_elder",
+      "building_id": "m08_9b278d2c_building",
+      "status": "closed",
+      "assignee_id": "staff_ui_b",
+      "closed_at": "2026-12-14T04:20:31.164509Z",
+      "resolution": "已电话确认并补服",
+      "created_at": "2026-12-14T04:12:00.871092Z",
+      "version": 3
+    }
+  },
+  "a_refresh_after_close": {
+    "status": "closed",
+    "assignee_id": "staff_ui_b",
+    "resolution": "已电话确认并补服",
+    "closed_at": "2026-12-14T04:20:31.164509Z",
+    "version": 3
+  },
+  "a_claim_again": {
+    "status": 409,
+    "error": {
+      "code": "STATE_CONFLICT",
+      "message": "工单状态或版本已变化，请刷新后重试。"
+    }
+  }
+}
