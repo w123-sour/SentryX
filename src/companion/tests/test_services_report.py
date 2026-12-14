@@ -571,6 +571,22 @@ def test_ready_with_audio_sample_has_frozen_url_shape() -> None:
 
 
 # ---------------------------------------------------------------------------
+# PR#132 评审尾巴守护（2026-12-14）：build_summary 超限降级两分支
+# 背景：接真实事实后摘要可撞 DailyReport.summary 1000 字上限；PR#132 为
+# build_summary 加"同类计数聚合 → 仍超则只留条数"两级降级（Day04 确定性拼接口径的扩展，
+# 消费方回签=PR#132 评审）。聚合分支守护在 test_care_daily_facts.py，本段补 prefix 降级分支。
+# ---------------------------------------------------------------------------
+
+
+def test_summary_falls_back_to_count_when_grouping_still_too_long() -> None:
+    """分组后仍超 1000 → 只留条数前缀：内容全量脱敏降级，绝不截半句泄露残片。"""
+    facts = [{"summary_fragment": f"跟进事项{i}。"} for i in range(200)]
+    summary = build_summary(facts)
+    assert summary == "今日有 200 条生活记录。"
+    assert len(summary) <= 1000  # DailyReport.summary 的 Text 上限红线
+
+
+# ---------------------------------------------------------------------------
 # F6 成员5部分（2026-12-11 裁决 A）：/report-audio 验签端点的直调合同
 # 端点侧（成员1）验签 + 每请求重查绑定；services 侧只按 (elder_id, business_date) 出字节
 # ---------------------------------------------------------------------------
