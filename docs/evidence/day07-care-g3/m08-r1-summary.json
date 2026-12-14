@@ -1,0 +1,133 @@
+{
+  "scheduled_at": "2026-12-14T03:56:00+00:00",
+  "slot": "11:56",
+  "poll_seconds": 30,
+  "restart_at": "2026-12-14T04:02:00.020213+00:00",
+  "plans": {
+    "a": "plan_bbe87fa6853546ffb4d3d6520784567b",
+    "b": "plan_5e0646c488e34010b295501d0951fad9",
+    "c": "plan_64f710092dbe48cabad6982b56d35f20"
+  },
+  "plan_labels": {
+    "plan_bbe87fa6853546ffb4d3d6520784567b": [
+      "离线药A",
+      1
+    ],
+    "plan_5e0646c488e34010b295501d0951fad9": [
+      "改版后药B",
+      2
+    ],
+    "plan_64f710092dbe48cabad6982b56d35f20": [
+      "截止后补建药C",
+      1
+    ]
+  },
+  "reminders": [
+    {
+      "reminder_id": "8ee648dc03744b66a9fbf0b5ce66fad9",
+      "plan_id": "plan_5e0646c488e34010b295501d0951fad9",
+      "scheduled_at": "2026-12-14T03:56:00+00:00",
+      "state": "escalated",
+      "last_outcome": null,
+      "materialized_at": "2026-12-14T04:11:00.766739+00:00",
+      "plan_version": 1,
+      "snapshot_label": "未服反馈药B",
+      "attempts": [
+        {
+          "attempt_no": 1,
+          "call_id": "5800df4ec7fb40a0ad5f252b12beb81b",
+          "due_at": "2026-12-14T03:56:00+00:00",
+          "expires_at": "2026-12-14T04:01:00+00:00",
+          "delivery_status": null,
+          "payload_label": "未服反馈药B"
+        },
+        {
+          "attempt_no": 2,
+          "call_id": "e1282cbfa83940f5b9f7a91bfe672a27",
+          "due_at": "2026-12-14T04:01:00+00:00",
+          "expires_at": "2026-12-14T04:06:00+00:00",
+          "delivery_status": null,
+          "payload_label": "未服反馈药B"
+        },
+        {
+          "attempt_no": 3,
+          "call_id": "03e7ce3f2a664e8a988fd8d5863fbc55",
+          "due_at": "2026-12-14T04:06:00+00:00",
+          "expires_at": "2026-12-14T04:11:00+00:00",
+          "delivery_status": null,
+          "payload_label": "未服反馈药B"
+        }
+      ],
+      "order": {
+        "order_id": "e5e145fe962f46d580c2011b8b4b2cf3",
+        "created_at": "2026-12-14T04:11:00.766739+00:00",
+        "detail": "2026-12-14 11:56 开始提醒，至 2026-12-14 12:11 未收到服药确认。",
+        "status": "open"
+      },
+      "visible_at": null
+    },
+    {
+      "reminder_id": "f97dace4bf3c426e81a1297c0c17ecfd",
+      "plan_id": "plan_bbe87fa6853546ffb4d3d6520784567b",
+      "scheduled_at": "2026-12-14T03:56:00+00:00",
+      "state": "escalated",
+      "last_outcome": null,
+      "materialized_at": "2026-12-14T04:11:00.784111+00:00",
+      "plan_version": 1,
+      "snapshot_label": "离线药A",
+      "attempts": [
+        {
+          "attempt_no": 1,
+          "call_id": "06aaff4263f14be687f79049d6793956",
+          "due_at": "2026-12-14T03:56:00+00:00",
+          "expires_at": "2026-12-14T04:01:00+00:00",
+          "delivery_status": null,
+          "payload_label": "离线药A"
+        },
+        {
+          "attempt_no": 2,
+          "call_id": "24d0aaceb1d54357a6a7f1807df5e747",
+          "due_at": "2026-12-14T04:01:00+00:00",
+          "expires_at": "2026-12-14T04:06:00+00:00",
+          "delivery_status": null,
+          "payload_label": "离线药A"
+        },
+        {
+          "attempt_no": 3,
+          "call_id": "812590e93afa48e69b5058a91e08be98",
+          "due_at": "2026-12-14T04:06:00+00:00",
+          "expires_at": "2026-12-14T04:11:00+00:00",
+          "delivery_status": null,
+          "payload_label": "离线药A"
+        }
+      ],
+      "order": {
+        "order_id": "88e6c1094b104a638680661fdc313931",
+        "created_at": "2026-12-14T04:11:00.784111+00:00",
+        "detail": "2026-12-14 11:56 开始提醒，至 2026-12-14 12:11 未收到服药确认。",
+        "status": "open"
+      },
+      "visible_at": null
+    },
+    {
+      "reminder_id": "d6c58cb42833460fb0989a95fc2a7561",
+      "plan_id": "plan_64f710092dbe48cabad6982b56d35f20",
+      "scheduled_at": "2026-12-14T03:56:00+00:00",
+      "state": "escalated",
+      "last_outcome": null,
+      "materialized_at": "2026-12-14T04:12:00.871092+00:00",
+      "plan_version": 1,
+      "snapshot_label": "截止后补建药C",
+      "attempts": [],
+      "order": {
+        "order_id": "b8f1858ec3c845488ac2d703cad0ddef",
+        "created_at": "2026-12-14T04:12:00.871092+00:00",
+        "detail": "2026-12-14 11:56 开始提醒，至 2026-12-14 12:11 未收到服药确认。",
+        "status": "open"
+      },
+      "visible_at": null
+    }
+  ],
+  "orders": [],
+  "database": "isolated PostgreSQL (credentials redacted)"
+}

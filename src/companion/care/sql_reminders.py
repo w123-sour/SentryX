@@ -5,7 +5,7 @@ from contextlib import asynccontextmanager
 from datetime import date
 
 from pydantic import TypeAdapter, ValidationError
-from sqlalchemy import func, or_, select, update
+from sqlalchemy import func, literal, or_, select, update
 from sqlalchemy.dialects.postgresql import insert
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
@@ -137,6 +137,23 @@ class PostgresReminderRepository:
                 )
             )
             await session.flush()
+            # The first scheduled call can precede any dialogue. Only the scheduler
+            # issues this thread, in the same transaction as the bound device's call.
+            binding = models.DeviceBinding
+            await session.execute(
+                insert(models.ConversationThread).from_select(
+                    ["thread_id", "elder_id", "device_id", "identity_source"],
+                    select(
+                        literal("med-" + event.payload.call_id),
+                        binding.elder_id,
+                        binding.device_id,
+                        literal("device_binding"),
+                    ).where(
+                        binding.device_id == event.payload.device_id,
+                        binding.elder_id == reminder.elder_id,
+                    ),
+                )
+            )
             session.add(
                 models.CareCallOutbox(
                     event_id=event.event_id,

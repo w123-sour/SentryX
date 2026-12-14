@@ -10,6 +10,7 @@ from companion.care.call_dispatch import CallOutbox, CallPublisher, dispatch_rem
 from companion.care.missed_dose import MissedDoseRepository, escalate_missed_dose
 from companion.care.reminders import (
     BUSINESS_TIMEZONE,
+    CALL_INTERVAL,
     EscalationDue,
     ReminderInstance,
     ReminderRepository,
@@ -38,8 +39,13 @@ async def run_once(
     publisher: CallPublisher,
     trace_id: str,
     continue_on_reminder_error: bool = False,
-) -> None:
-    """Materialize today's due plans and process the outstanding reminders."""
+) -> datetime | None:
+    """Materialize today's due plans, process reminders, and return the next wake time.
+
+    The next wake is the earliest call slot boundary or escalation deadline that is
+    still in the future. Callers may sleep at most their own poll interval, but a
+    shorter sleep keeps a 30-second scan from missing the 15-minute deadline.
+    """
     now = clock()
     if now.utcoffset() is None:
         raise ValueError("clock must include a timezone")
@@ -50,7 +56,8 @@ async def run_once(
     for plan in await repository.list_plans_for_date(business_date):
         await ensure_due_reminders(plan, business_date, now=now, repository=repository)
 
-    for reminder in await repository.list_waiting_reminders():
+    waiting = await repository.list_waiting_reminders()
+    for reminder in waiting:
         try:
             await _process_reminder(
                 reminder,
@@ -71,6 +78,23 @@ async def run_once(
                 trace_id,
                 type(error).__name__,
             )
+
+    next_wake: datetime | None = None
+    for reminder in waiting:
+        candidates: list[datetime] = []
+        deadline = reminder.escalation_deadline
+        if deadline > now:
+            candidates.append(deadline)
+            if reminder.scheduled_at > now:
+                candidates.append(reminder.scheduled_at)
+            else:
+                elapsed = now - reminder.scheduled_at
+                slot = int(elapsed // CALL_INTERVAL)
+                candidates.append(reminder.scheduled_at + CALL_INTERVAL * (slot + 1))
+        for candidate in candidates:
+            if candidate > now and (next_wake is None or candidate < next_wake):
+                next_wake = candidate
+    return next_wake
 
 
 async def _process_reminder(

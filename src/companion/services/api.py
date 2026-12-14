@@ -141,7 +141,8 @@ class Memory(Contract):
 
 
 class MemoryWrite(Contract):
-    """写入记忆：elder_id 不由客户端传入，服务端从绑定上下文取。"""
+    """写入记忆：elder_id 不由客户端传入，服务端从绑定上下文取。
+    embedding 可省略——由服务端经 EmbeddingAdapter 自动生成（Day07 接入）。"""
 
     content: Text
     category: Label | None = None
@@ -149,11 +150,19 @@ class MemoryWrite(Contract):
 
 
 class MemorySearch(Contract):
-    """检索记忆：query 向量由调用方提供（embedding 生成属 adapter 侧，Day07 接入）。"""
+    """检索记忆：query 文本由服务端经 EmbeddingAdapter 转向量，或直接传 embedding——
+    二选一，都给/都不给拒绝（422）。"""
 
-    embedding: list[float]
+    query: Text | None = None
+    embedding: list[float] | None = None
     limit: int = Field(default=5, strict=True, gt=0)
     category: Label | None = None
+
+    @model_validator(mode="after")
+    def check_query_or_embedding(self) -> "MemorySearch":
+        if (self.query is None) == (self.embedding is None):
+            raise ValueError("query 与 embedding 必须且只能提供一个")
+        return self
 
 
 router = APIRouter(prefix="/api/v1", tags=["services"])

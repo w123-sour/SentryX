@@ -142,22 +142,25 @@ export function createVoice({ avatar, callbacks, idleTimeoutSec = 10 }) {
             return;
         }
         const turnId = p.turn_id || null;
+        if (turnId !== st.turnId) {
+            if (st.pendingFinal) flushFinal();
+            st.turnId = turnId;
+            st.partialText = '';
+            st.inputContext = cb.inputContext?.();
+        }
         if (kind === 'partial') {
-            if (st.pendingFinal && turnId && turnId !== st.turnId) flushFinal();
-            if (!turnId || turnId !== st.turnId) { st.turnId = turnId; st.partialText = ''; }
             if (text) st.partialText = text.startsWith(st.partialText) ? text : st.partialText + text;
             cb.onPartial?.(st.partialText);
             return;
         }
-        if (kind === 'final') {
+        if (kind === 'final' && turnId && text) {
             clearIdleTimer();
-            queueFinal(turnId, text || st.partialText);
+            queueFinal(turnId, text);
         }
     }
     function queueFinal(turnId, text) {
         const clean = String(text || '').trim();
         if (!clean) return;
-        if (st.pendingFinal && turnId && st.turnId && turnId !== st.turnId) flushFinal();
         st.pendingFinal = st.pendingFinal ? `${st.pendingFinal}，${clean}` : clean;
         st.turnId = turnId || st.turnId;
         st.partialText = '';
@@ -171,7 +174,7 @@ export function createVoice({ avatar, callbacks, idleTimeoutSec = 10 }) {
         const turnId = st.turnId;
         st.pendingFinal = '';
         st.partialText = '';
-        if (text) cb.onUserText(text, turnId);
+        if (text) cb.onUserText(text, turnId, st.inputContext);
     }
 
     // ---------- 唤醒 ----------
