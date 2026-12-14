@@ -104,6 +104,12 @@ class Settings(BaseSettings):
     notification_adapter: Literal["mock", "real"] = "mock"
     his_adapter: Literal["mock", "real"] = "mock"
     media_adapter: Literal["mock", "real"] = "mock"
+    # 向量生成（长期记忆语义检索）：real=OpenAI 兼容 embeddings 接口，须 1024 维模型
+    embedding_adapter: Literal["mock", "real"] = "mock"
+    embedding_api_key: str = ""
+    embedding_base_url: str = ""
+    embedding_model: str = ""
+    embedding_timeout_ms: int = Field(default=20000, ge=1)
 
     # 微信推送：公众号模板消息（默认形态，预留 channel 字段便于切换）
     wechat_channel: Literal["official_account"] = "official_account"

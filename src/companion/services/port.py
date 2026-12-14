@@ -9,6 +9,8 @@ from fastapi import Response
 from companion.config import Settings
 from companion.contracts.models import Page
 from companion.contracts.ports import AuthContext, Authorizer
+from companion.infra.adapters.base import EmbeddingAdapter
+from companion.infra.adapters.embedding import EmbeddingError
 from companion.platform.api import Listing
 from companion.platform.http import ContractError
 from companion.platform.stream import issue_stream_token
@@ -43,6 +45,7 @@ class ServicesPort:
         authorizer: Authorizer | None = None,
         preferences: SupportGateway | None = None,
         memory: MemoryStore | None = None,
+        embeddings: EmbeddingAdapter | None = None,
     ) -> None:
         self._repo = repo
         self._progress = progress if progress is not None else ProgressRepo()
@@ -51,6 +54,7 @@ class ServicesPort:
         self._authorizer = authorizer
         self._preferences = preferences
         self._memory = memory
+        self._embeddings = embeddings
 
     async def execute(
         self, operation: str, actor: AuthContext, arguments: dict[str, object]
@@ -175,9 +179,18 @@ class ServicesPort:
             raise ContractError(503, "DEPENDENCY_UNAVAILABLE", "该功能的服务尚未接入。")
         body = arguments["body"]
         assert isinstance(body, MemoryWrite)
+        embedding = body.embedding
+        if embedding is None and self._embeddings is not None:
+            # 自动记：未带向量时服务端经 EmbeddingAdapter 生成（Day07 接入）
+            try:
+                embedding = await self._embeddings.embed(body.content)
+            except EmbeddingError:
+                raise ContractError(
+                    503, "DEPENDENCY_UNAVAILABLE", "记忆向量服务暂时不可用。"
+                ) from None
         try:
             record = await self._memory.add(
-                elder_id, body.content, category=body.category, embedding=body.embedding
+                elder_id, body.content, category=body.category, embedding=embedding
             )
         except ValueError:
             raise ContractError(422, "VALIDATION_ERROR", "embedding 维度无效。") from None
@@ -191,9 +204,21 @@ class ServicesPort:
             raise ContractError(503, "DEPENDENCY_UNAVAILABLE", "该功能的服务尚未接入。")
         body = arguments["body"]
         assert isinstance(body, MemorySearch)
+        query_vector = body.embedding
+        if query_vector is None:
+            # 文本检索（自动回忆）：query/embedding 二选一由 MemorySearch 校验保证
+            assert body.query is not None
+            if self._embeddings is None:
+                raise ContractError(503, "DEPENDENCY_UNAVAILABLE", "该功能的服务尚未接入。")
+            try:
+                query_vector = await self._embeddings.embed(body.query)
+            except EmbeddingError:
+                raise ContractError(
+                    503, "DEPENDENCY_UNAVAILABLE", "记忆向量服务暂时不可用。"
+                ) from None
         try:
             records = await self._memory.search(
-                elder_id, body.embedding, limit=body.limit, category=body.category
+                elder_id, query_vector, limit=body.limit, category=body.category
             )
         except ValueError:
             raise ContractError(422, "VALIDATION_ERROR", "embedding 维度无效。") from None

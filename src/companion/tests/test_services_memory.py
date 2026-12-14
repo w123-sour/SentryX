@@ -628,3 +628,188 @@ async def test_http_memory_personnel_roles_403() -> None:
             )
             assert response.status_code == 403, f"{username} 应被拒绝：{response.text}"
             assert response.json()["error"]["code"] == "FORBIDDEN"
+
+
+# ---------------------------------------------------------------------------
+# embedding 红测段（2026-12-14，Day07 adapter 档位）：EmbeddingAdapter 双实现
+# + port 自动记/文本检索。口径：mock=SHAKE-256 确定性向量（仅测试/演示，
+# 真实语义检索须 real 档位）；real=OpenAI 兼容云端 API（transport 可注入，
+# 进程内不起模型——硬规则1）；add_memory 未带向量时自动 embed content；
+# search 的 query/embedding 二选一（都给/都不给 422）。
+# 1024 维用本段字面量双侧守卫（守则3）。
+# ---------------------------------------------------------------------------
+
+import json  # noqa: E402
+
+import httpx  # noqa: E402
+from pydantic import ValidationError  # noqa: E402
+
+from companion.infra.adapters.base import EmbeddingAdapter  # noqa: E402
+from companion.infra.adapters.embedding import (  # noqa: E402
+    EmbeddingError,
+    MockEmbeddingAdapter,
+    OpenAICompatibleEmbeddingAdapter,
+)
+
+
+class _FailingEmbeddings(EmbeddingAdapter):
+    """上游不可用的捕获型假实现：验证 embed 失败转 503，不吞错。"""
+
+    async def embed(self, text: str) -> list[float]:
+        raise EmbeddingError("upstream down")
+
+
+async def test_mock_embedding_deterministic_shape() -> None:
+    """mock 向量：1024 维、单位范数、同文本同向量、异文本异向量（确定性）。"""
+    adapter = MockEmbeddingAdapter()
+    first = await adapter.embed("王阿姨喜欢越剧")
+    again = await adapter.embed("王阿姨喜欢越剧")
+    other = await adapter.embed("李爷爷喜欢散步")
+    assert len(first) == 1024
+    assert sum(v * v for v in first) == pytest.approx(1.0, abs=1e-6)
+    assert first == again
+    assert first != other
+
+
+async def test_openai_compatible_embedding_request_shape() -> None:
+    """real 档位：POST {base}/embeddings 携带 model+input，解析 data[0].embedding。"""
+    seen: list[httpx.Request] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        seen.append(request)
+        return httpx.Response(200, json={"data": [{"embedding": [0.1, 0.2]}]})
+
+    adapter = OpenAICompatibleEmbeddingAdapter(
+        base_url="https://embed.example.com/v1",
+        api_key="sk-test",
+        model="test-embedding",
+        timeout_ms=5000,
+        transport=httpx.MockTransport(handler),
+    )
+    vector = await adapter.embed("喜欢越剧")
+    assert vector == [0.1, 0.2]
+    assert seen[0].url.path.endswith("/embeddings")
+    assert json.loads(seen[0].content) == {"model": "test-embedding", "input": ["喜欢越剧"]}
+    assert seen[0].headers["Authorization"] == "Bearer sk-test"
+
+
+async def test_openai_compatible_embedding_failure() -> None:
+    """real 档位：HTTP 错误与坏响应形状都抛 EmbeddingError，不吞错不假造向量。"""
+    failing = OpenAICompatibleEmbeddingAdapter(
+        base_url="https://embed.example.com/v1",
+        api_key="",
+        model="m",
+        timeout_ms=5000,
+        transport=httpx.MockTransport(lambda _request: httpx.Response(500, json={"error": "boom"})),
+    )
+    with pytest.raises(EmbeddingError):
+        await failing.embed("x")
+    broken = OpenAICompatibleEmbeddingAdapter(
+        base_url="https://embed.example.com/v1",
+        api_key="",
+        model="m",
+        timeout_ms=5000,
+        transport=httpx.MockTransport(lambda _request: httpx.Response(200, json={"data": []})),
+    )
+    with pytest.raises(EmbeddingError):
+        await broken.embed("x")
+
+
+async def test_port_add_memory_auto_embeds() -> None:
+    """自动记：add_memory 未带向量时服务端经 adapter embed content，检索可命中。"""
+    port = ServicesPort(repo=MediaRepo(), memory=MemoryRepo(), embeddings=MockEmbeddingAdapter())
+    written = cast(
+        Memory,
+        await port.execute(
+            "add_memory",
+            VERIFIED,
+            {
+                "elder_id": "elder_demo_a",
+                "body": MemoryWrite(content="王阿姨喜欢越剧《红楼梦》选段"),
+            },
+        ),
+    )
+    found = cast(
+        list[Memory],
+        await port.execute(
+            "search_memory",
+            VERIFIED,
+            {
+                "elder_id": "elder_demo_a",
+                "body": MemorySearch(query="王阿姨喜欢越剧《红楼梦》选段"),
+            },
+        ),
+    )
+    assert [item.chunk_id for item in found] == [written.chunk_id]
+
+
+async def test_port_search_by_query_text() -> None:
+    """文本检索（自动回忆）：query 命中 top-1，与显式向量路径结果一致（旧口径不回归）。"""
+    adapter = MockEmbeddingAdapter()
+    port = ServicesPort(repo=MediaRepo(), memory=MemoryRepo(), embeddings=adapter)
+    top = cast(
+        Memory,
+        await port.execute(
+            "add_memory",
+            VERIFIED,
+            {"elder_id": "elder_demo_a", "body": MemoryWrite(content="喜欢越剧", embedding=E1)},
+        ),
+    )
+    await port.execute(
+        "add_memory",
+        VERIFIED,
+        {"elder_id": "elder_demo_a", "body": MemoryWrite(content="喜欢散步", embedding=E3)},
+    )
+    by_query = cast(
+        list[Memory],
+        await port.execute(
+            "search_memory",
+            VERIFIED,
+            {"elder_id": "elder_demo_a", "body": MemorySearch(query="喜欢越剧")},
+        ),
+    )
+    assert next(item.chunk_id for item in by_query) == top.chunk_id
+    by_vector = cast(
+        list[Memory],
+        await port.execute(
+            "search_memory",
+            VERIFIED,
+            {
+                "elder_id": "elder_demo_a",
+                "body": MemorySearch(embedding=await adapter.embed("喜欢越剧")),
+            },
+        ),
+    )
+    assert by_vector == by_query
+
+
+def test_memory_search_requires_query_or_embedding() -> None:
+    """二选一红线：query 与 embedding 都给或都不给，DTO 层直接拒绝（HTTP 层 422）。"""
+    with pytest.raises(ValidationError):
+        MemorySearch(query="x", embedding=E1)
+    with pytest.raises(ValidationError):
+        MemorySearch()
+
+
+async def test_port_search_query_without_adapter_503() -> None:
+    """query 检索但 embedding 服务未接入：503 DEPENDENCY_UNAVAILABLE，不冒充可用。"""
+    port = ServicesPort(repo=MediaRepo(), memory=MemoryRepo())
+    with pytest.raises(ContractError) as failure:
+        await port.execute(
+            "search_memory",
+            VERIFIED,
+            {"elder_id": "elder_demo_a", "body": MemorySearch(query="喜欢越剧")},
+        )
+    assert failure.value.status_code == 503 and failure.value.code == "DEPENDENCY_UNAVAILABLE"
+
+
+async def test_port_auto_embed_failure_503() -> None:
+    """自动记时上游 embedding 失败：转 503 不吞错、不落假向量。"""
+    port = ServicesPort(repo=MediaRepo(), memory=MemoryRepo(), embeddings=_FailingEmbeddings())
+    with pytest.raises(ContractError) as failure:
+        await port.execute(
+            "add_memory",
+            VERIFIED,
+            {"elder_id": "elder_demo_a", "body": MemoryWrite(content="x")},
+        )
+    assert failure.value.status_code == 503 and failure.value.code == "DEPENDENCY_UNAVAILABLE"
