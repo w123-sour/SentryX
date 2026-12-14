@@ -187,9 +187,7 @@ class SqlCallRecords:
             elif payload.status == "accepted":
                 values["connected_at"] = payload.connected_at or now
             await session.execute(
-                update(CallRecord)
-                .where(CallRecord.call_id == payload.call_id)
-                .values(**values)
+                update(CallRecord).where(CallRecord.call_id == payload.call_id).values(**values)
             )
             await session.commit()
         return CallFinishOut(

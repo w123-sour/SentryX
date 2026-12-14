@@ -641,12 +641,8 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
             work_order_scope=repo.active_work_order_scope,
             elder_scope=repo.active_elder_scope,
             building_of_room=repo.building_of_room,
-            push_staff_call=(
-                _speech.push_staff_event if _speech is not None else None
-            ),
-            online_staff=(
-                _speech.online_staff_ids if _speech is not None else None
-            ),
+            push_staff_call=(_speech.push_staff_event if _speech is not None else None),
+            online_staff=(_speech.online_staff_ids if _speech is not None else None),
         )
         app.state.domain_ports["platform"] = PlatformPort(
             repo,

@@ -797,9 +797,7 @@ class SpeechRuntime:
         finally:
             channel.closed = True
 
-    async def bridge_offer(
-        self, role: str, actor_id: str, room_id: str, sdp: str
-    ) -> str:
+    async def bridge_offer(self, role: str, actor_id: str, room_id: str, sdp: str) -> str:
         """把真人通话 offer 转到 8765；8765 按 room_id 建桥接 leg，不接 ASR。"""
         if role not in ("device", "staff"):
             raise SpeechError("SPEECH_FORBIDDEN", "真人通话仅支持 device/staff 角色")

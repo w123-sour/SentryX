@@ -115,15 +115,32 @@ class BridgeCloseOut(Contract):
 
 
 expose(
-    router, "voice", "POST", "/rtc/bridge/offer", "bridge_offer", BridgeOfferOut,
-    body=BridgeOfferIn, roles=HUMAN_CALLERS,
+    router,
+    "voice",
+    "POST",
+    "/rtc/bridge/offer",
+    "bridge_offer",
+    BridgeOfferOut,
+    body=BridgeOfferIn,
+    roles=HUMAN_CALLERS,
 )
 expose(
-    router, "voice", "POST", "/rtc/bridge/ice", "bridge_ice", BridgeIceOut,
-    body=BridgeIceIn, roles=HUMAN_CALLERS,
+    router,
+    "voice",
+    "POST",
+    "/rtc/bridge/ice",
+    "bridge_ice",
+    BridgeIceOut,
+    body=BridgeIceIn,
+    roles=HUMAN_CALLERS,
 )
 expose(
-    router, "voice", "DELETE", "/rtc/bridge/{room_id}", "bridge_close", BridgeCloseOut,
+    router,
+    "voice",
+    "DELETE",
+    "/rtc/bridge/{room_id}",
+    "bridge_close",
+    BridgeCloseOut,
     roles=HUMAN_CALLERS,
 )
 

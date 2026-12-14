@@ -130,15 +130,11 @@ def test_call_metadata_events() -> None:
 
 
 class _FakeBridgeRuntime:
-    async def bridge_offer(
-        self, role: str, actor_id: str, room_id: str, sdp: str
-    ) -> str:
+    async def bridge_offer(self, role: str, actor_id: str, room_id: str, sdp: str) -> str:
         assert role in ("device", "staff")
         return f"answer-for-{room_id}"
 
-    async def bridge_ice(
-        self, role: str, actor_id: str, room_id: str, candidate: object
-    ) -> None:
+    async def bridge_ice(self, role: str, actor_id: str, room_id: str, candidate: object) -> None:
         return None
 
     async def bridge_close(self, role: str, actor_id: str, room_id: str) -> None:
@@ -150,23 +146,17 @@ class _FakeBridgeRuntime:
 
 @pytest.mark.asyncio
 async def test_staff_without_device_id_can_use_bridge_operations() -> None:
-    staff = AuthContext(
-        actor_id="staff_demo_a", role="staff", identity_mode="generic"
-    )
+    staff = AuthContext(actor_id="staff_demo_a", role="staff", identity_mode="generic")
     port = VoiceDomainPort(_FakeBridgeRuntime())  # type: ignore[arg-type]
     body = SimpleNamespace(room_id="room_abc", sdp="v=0", model_dump=lambda: {})
-    out = cast(
-        dict[str, object], await port.execute("bridge_offer", staff, {"body": body})
-    )
+    out = cast(dict[str, object], await port.execute("bridge_offer", staff, {"body": body}))
     assert out["room_id"] == "room_abc"
     assert out["sdp"] == "answer-for-room_abc"
 
 
 @pytest.mark.asyncio
 async def test_non_bridge_still_requires_device_identity() -> None:
-    staff = AuthContext(
-        actor_id="staff_demo_a", role="staff", identity_mode="generic"
-    )
+    staff = AuthContext(actor_id="staff_demo_a", role="staff", identity_mode="generic")
     port = VoiceDomainPort(_FakeBridgeRuntime())  # type: ignore[arg-type]
     with pytest.raises(ContractError) as exc:
         await port.execute("rtc_offer", staff, {"body": SimpleNamespace()})
