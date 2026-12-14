@@ -676,6 +676,7 @@ async def test_report_audio_seam_matches_endpoint_consumption() -> None:
 # ---------------------------------------------------------------------------
 
 import asyncio  # noqa: E402
+import importlib.util  # noqa: E402
 
 from companion.config import Settings  # noqa: E402
 from companion.infra.adapters import get_tts_adapter  # noqa: E402
@@ -727,10 +728,22 @@ async def test_edge_tts_adapter_failure_or_empty_raises_tts_error() -> None:
             await EdgeTtsAdapter(synthesizer=bad).synthesize("x", voice_id="v")
 
 
-def test_tts_factory_switches_mock_and_real() -> None:
-    """工厂档位：mock=MockTtsAdapter、real=EdgeTtsAdapter，业务调用面零改动。"""
+def test_tts_factory_switches_mock_and_real(monkeypatch: pytest.MonkeyPatch) -> None:
+    """工厂档位：mock=MockTtsAdapter、real=EdgeTtsAdapter，业务调用面零改动。
+
+    CI 只装 --extra dev（edge-tts 不在），真实构造探测会拒——档位切换本身
+    与依赖有无无关，用 find_spec 注入双向模拟，别信本地 venv 装没装。
+    """
+    monkeypatch.setattr(importlib.util, "find_spec", lambda name: object())
     assert isinstance(get_tts_adapter(Settings(tts_adapter="mock")), MockTtsAdapter)
     assert isinstance(get_tts_adapter(Settings(tts_adapter="real")), EdgeTtsAdapter)
+
+
+def test_tts_real_missing_dependency_rejected(monkeypatch: pytest.MonkeyPatch) -> None:
+    """fail-closed 红线：real 档缺 edge-tts 依赖构造即拒（防 S2 式静默失效）。"""
+    monkeypatch.setattr(importlib.util, "find_spec", lambda name: None)
+    with pytest.raises(ValueError, match="edge-tts"):
+        get_tts_adapter(Settings(tts_adapter="real"))
 
 
 async def test_report_synthesizes_via_edge_tts_adapter() -> None:
