@@ -22,7 +22,7 @@ import pytest
 # 8765 信令服务是 scripts/ 下的独立进程，不在 companion 包内；为测桥接逻辑临时入 path
 sys.path.insert(0, str(Path(__file__).resolve().parents[3] / "scripts"))
 
-from companion.care.sql_calls import CallStartOut
+from companion.care.sql_calls import CallFinish, CallStartOut, SqlCallRecords
 from companion.contracts.events import (
     CallConnected,
     CallConnectedPayload,
@@ -345,3 +345,155 @@ async def test_bridge_offer_rebuilds_stale_room_channel(monkeypatch: pytest.Monk
     task.cancel()
     with pytest.raises(asyncio.CancelledError):
         await task
+
+
+# ---------- 服务端收口：终态通知两端 + 销毁桥接房间 ----------
+
+
+def _notify_records(
+    staff_events: list[dict[str, object]],
+    elder_events: list[dict[str, object]],
+    closed: list[str],
+) -> SqlCallRecords:
+    async def push_staff(_target: str, event: dict[str, object]) -> bool:
+        staff_events.append(event)
+        return True
+
+    async def push_elder(_target: str, event: dict[str, object]) -> bool:
+        elder_events.append(event)
+        return True
+
+    async def close_room(room_id: str) -> int:
+        closed.append(room_id)
+        return 2
+
+    return SqlCallRecords(
+        lambda: None,  # type: ignore[arg-type]
+        clock=lambda: NOW,
+        resolve_building=lambda _e: asyncio.sleep(0, result="b1"),
+        push_staff=push_staff,
+        push_elder=push_elder,
+        close_room=close_room,
+    )
+
+
+@pytest.mark.asyncio
+async def test_finish_ended_notifies_both_sides_and_closes_room() -> None:
+    """长者挂断：两端都收到 call.ended.v1，8765 房间由服务端收口。
+
+    回归"长者端挂断后护工端还显示通话中"——之前 finish 只改库，不通知对端。
+    """
+    staff_events: list[dict[str, object]] = []
+    elder_events: list[dict[str, object]] = []
+    closed: list[str] = []
+    records = _notify_records(staff_events, elder_events, closed)
+    elder = AuthContext(
+        actor_id="pad_demo_01", role="device", device_id="pad_demo_01", identity_mode="generic"
+    )
+
+    await records._notify_finish(
+        elder,
+        CallFinish(call_id="call_1", status="ended", end_reason="hangup_elder"),
+        staff_id="staff_demo_a",
+        elder_id="elder_demo_a",
+        room_id="room_1",
+        duration_ms=1200,
+        now=NOW,
+    )
+
+    assert closed == ["room_1"]
+    assert [e["event_type"] for e in elder_events] == ["call.ended.v1"]
+    assert [e["event_type"] for e in staff_events] == ["call.ended.v1"]
+    payload = cast(dict[str, object], staff_events[0]["payload"])
+    assert payload["end_reason"] == "hangup_elder"
+    assert payload["duration_ms"] == 1200
+
+
+@pytest.mark.asyncio
+async def test_staff_decline_tells_elder_and_closes_room() -> None:
+    """护工拒接：长者端收到 call.response.v1(declined) + call.ended.v1，不再干等。"""
+    staff_events: list[dict[str, object]] = []
+    elder_events: list[dict[str, object]] = []
+    closed: list[str] = []
+    records = _notify_records(staff_events, elder_events, closed)
+    staff = AuthContext(actor_id="staff_demo_a", role="staff", identity_mode="generic")
+
+    await records._notify_finish(
+        staff,
+        CallFinish(call_id="call_2", status="declined", end_reason="user_declined"),
+        staff_id="staff_demo_a",
+        elder_id="elder_demo_a",
+        room_id="room_2",
+        duration_ms=0,
+        now=NOW,
+    )
+
+    assert closed == ["room_2"]
+    assert [e["event_type"] for e in elder_events] == ["call.response.v1", "call.ended.v1"]
+    response = cast(dict[str, object], elder_events[0]["payload"])
+    assert response["status"] == "declined"
+    # user_declined 不在契约枚举里，按发起方角色归一成 hangup_staff
+    ended = cast(dict[str, object], elder_events[1]["payload"])
+    assert ended["end_reason"] == "hangup_staff"
+
+
+@pytest.mark.asyncio
+async def test_accepted_keeps_room_open() -> None:
+    """接听成功：只告诉长者"已接听"，房间必须留着，否则通话刚通就被拆。"""
+    staff_events: list[dict[str, object]] = []
+    elder_events: list[dict[str, object]] = []
+    closed: list[str] = []
+    records = _notify_records(staff_events, elder_events, closed)
+    staff = AuthContext(actor_id="staff_demo_a", role="staff", identity_mode="generic")
+
+    await records._notify_finish(
+        staff,
+        CallFinish(call_id="call_3", status="accepted"),
+        staff_id="staff_demo_a",
+        elder_id="elder_demo_a",
+        room_id="room_3",
+        duration_ms=0,
+        now=NOW,
+    )
+
+    assert closed == []
+    assert staff_events == []
+    assert [e["event_type"] for e in elder_events] == ["call.response.v1"]
+    payload = cast(dict[str, object], elder_events[0]["payload"])
+    assert payload["status"] == "accepted"
+
+
+@pytest.mark.asyncio
+async def test_close_bridge_room_closes_only_matching_legs() -> None:
+    """按 room_id 收口只关该房间的两条腿，别把别的通话一起拆了。"""
+    from companion.voice import runtime as runtime_mod
+
+    rt = runtime_mod.SpeechRuntime(
+        runtime_mod.SpeechConfig(signaling_url="ws://127.0.0.1:1", internal_token="test")
+    )
+
+    class _FakeWS:
+        def __init__(self) -> None:
+            self.sent: list[str] = []
+
+        async def send(self, text: str) -> None:
+            self.sent.append(text)
+
+        async def close(self) -> None:
+            return None
+
+    def _channel(role: str, actor_id: str, room_id: str) -> object:
+        return runtime_mod.BridgeChannel(
+            role=role, actor_id=actor_id, room_id=room_id, uid=f"{role}-{actor_id}", ws=_FakeWS()
+        )
+
+    rt._bridge_channels[("device", "pad_demo_01")] = _channel("device", "pad_demo_01", "room_x")
+    rt._bridge_channels[("staff", "staff_demo_a")] = _channel("staff", "staff_demo_a", "room_x")
+    rt._bridge_channels[("staff", "staff_other")] = _channel("staff", "staff_other", "room_y")
+
+    closed = await rt.close_bridge_room("room_x")
+
+    assert closed == 2
+    assert ("device", "pad_demo_01") not in rt._bridge_channels
+    assert ("staff", "staff_demo_a") not in rt._bridge_channels
+    assert ("staff", "staff_other") in rt._bridge_channels

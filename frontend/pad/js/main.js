@@ -9,7 +9,7 @@ import {
     confirmMedication, listPlans, submitHealth,
     createHelpOrder, getPreferences, setDeviceToken, getDeviceToken, clearDeviceToken,
     newKey, rtcClose, claimOptions, claimIdentity,
-    startHumanCall, bridgeOffer, bridgeIce, bridgeClose, finishHumanCall,
+    startHumanCall, bridgeOffer, bridgeIce, bridgeClose, finishHumanCall, openCallEvents,
 } from './api.js';
 import { createVoice } from './voice.js';
 import { createPlayer } from './player.js';
@@ -944,9 +944,72 @@ function closeHumanCall(reason = 'hangup_elder') {
     addBubble('已经挂断啦。', 'avatar');
 }
 
+// ---------- 通话事件（服务端主动推：护工接听 / 拒接 / 挂断） ----------
+// 没有这条通道时，长者端只能等 WebRTC 连接状态慢慢超时才知道对端挂了，
+// 表现为"护工已挂断但平板还停在正在接通"。
+let callEvents = null;
+
+function ensureCallEvents() {
+    if (!state.elderId) return;
+    if (callEvents && callEvents.readyState <= WebSocket.OPEN) return;
+    try {
+        callEvents = openCallEvents(state.elderId);
+    } catch { callEvents = null; return; }
+    callEvents.onmessage = ev => {
+        let msg;
+        try { msg = JSON.parse(ev.data); } catch { return; }
+        onCallEvent(msg);
+    };
+    callEvents.onclose = () => {
+        callEvents = null;
+        setTimeout(ensureCallEvents, 3000);
+    };
+}
+
+function onCallEvent(msg) {
+    const p = msg?.payload || {};
+    if (!humanCall || p.call_id !== humanCall.callId) return;
+    if (msg.event_type === 'call.response.v1') {
+        if (p.status === 'accepted') {
+            const st = $('sos-status');
+            if (st) st.textContent = '护工已接听，请直接说话…（说完点「挂断」）';
+            return;
+        }
+        // declined / busy / no_answer：护工接不了，不能让长者一直停在"正在接通"
+        endHumanCallByPeer('护工暂时无法接听，已经帮您通知工作人员。');
+        return;
+    }
+    if (msg.event_type === 'call.ended.v1') {
+        endHumanCallByPeer('护工已挂断通话。');
+    }
+}
+
+// 对端收尾：只拆本地资源 + 提示，不再补发 finish（服务端已把记录与房间收口）。
+function endHumanCallByPeer(message) {
+    const call = humanCall;
+    humanCall = null;
+    if (call) {
+        try {
+            call.stream?.getTracks().forEach(t => t.stop());
+            call.pc?.close();
+            const audio = document.getElementById('human-call-audio');
+            if (audio) { audio.pause(); audio.srcObject = null; audio.remove(); }
+        } catch { /* 已关闭 */ }
+    }
+    $('sos-modal').hidden = true;
+    const btn = $('sos-confirm');
+    if (btn) { btn.textContent = '是的，请人过来'; btn.disabled = false; }
+    const status = $('sos-status');
+    if (status) status.hidden = true;
+    sosDone = false;
+    addBubble(message, 'avatar');
+}
+
 async function startHumanCallFlow(status) {
     if (!state.elderId) throw new Error('身份未识别，暂时无法拨打');
     status.textContent = '正在呼叫值班护工…';
+    // 先把事件通道建好：护工秒拒/秒挂时事件可能比通话建立还早到
+    ensureCallEvents();
     const started = await startHumanCall(state.elderId, null, sosKey);
     // api() 已解包 envelope：started 就是 {call_id, room_id, status}，不要再取 .data
     const { call_id: callId, room_id: roomId, status: callStatus } = started;
@@ -1027,6 +1090,7 @@ async function startHumanCallFlow(status) {
 $('btn-sos').addEventListener('click', () => {
     sosKey = newKey('sos');
     sosDone = false;
+    ensureCallEvents();
     $('sos-status').hidden = true;
     $('sos-confirm').disabled = false;
     $('sos-confirm').textContent = humanCall ? '挂断通话' : '是的，请人过来';

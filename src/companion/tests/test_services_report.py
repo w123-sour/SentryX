@@ -664,3 +664,166 @@ async def test_report_audio_seam_matches_endpoint_consumption() -> None:
     )
     await empty_service.get_report(ELDER_ID, DATE_WITH_FACTS)
     assert empty_service.audio_bytes(ELDER_ID, DATE_WITH_FACTS) is None
+
+
+# ---------------------------------------------------------------------------
+# Day08 红测段：TTS real 档位——EdgeTtsAdapter（Edge-TTS 云端合成，进程内不起
+# 语音模型，硬规则1 合规）+ 工厂档位切换。口径：synthesizer 可注入供测试（缺省
+# 走 edge-tts 云端）；云端失败/超时/空音频一律 TtsError，由日报 _synthesize 降级
+# 纯文字（不虚假完成）；缺 edge-tts 依赖时 real 档构造即拒（防 S2 式静默失效）；
+# CI 只装 --extra dev，edge_tts 懒导入不进模块顶（测试注入缝不碰云端）。
+# 接真零调用面改动：日报合成送入的只有脱敏摘要 + DEFAULT_VOICE_ID。
+# ---------------------------------------------------------------------------
+
+import asyncio  # noqa: E402
+import importlib.util  # noqa: E402
+
+from companion.config import Settings  # noqa: E402
+from companion.infra.adapters import get_tts_adapter  # noqa: E402
+from companion.infra.adapters.tts import (  # noqa: E402
+    EdgeTtsAdapter,
+    MockTtsAdapter,
+    TtsError,
+)
+from companion.services.report import DEFAULT_VOICE_ID  # noqa: E402
+
+
+async def test_edge_tts_adapter_returns_audio_and_passes_voice() -> None:
+    """合成面：text + voice_id 原样送入云端缝，返回音频字节。"""
+    seen: list[tuple[str, str]] = []
+
+    async def synth(text: str, voice_id: str) -> bytes:
+        seen.append((text, voice_id))
+        return b"ID3-mp3-bytes"
+
+    audio = await EdgeTtsAdapter(synthesizer=synth).synthesize(
+        "今日有 3 条生活记录。", voice_id=DEFAULT_VOICE_ID
+    )
+    assert audio == b"ID3-mp3-bytes"
+    assert seen == [("今日有 3 条生活记录。", DEFAULT_VOICE_ID)]
+
+
+async def test_edge_tts_adapter_timeout_raises_tts_error() -> None:
+    """超时口径：云端挂起 → wait_for 截断抛 TtsError（消费方降级纯文字）。"""
+
+    async def hang(text: str, voice_id: str) -> bytes:
+        await asyncio.Event().wait()
+        return b""
+
+    with pytest.raises(TtsError):
+        await EdgeTtsAdapter(timeout_ms=1, synthesizer=hang).synthesize("x", voice_id="v")
+
+
+async def test_edge_tts_adapter_failure_or_empty_raises_tts_error() -> None:
+    """云端异常与空音频都 TtsError，不吞错、不假造音频。"""
+
+    async def boom(text: str, voice_id: str) -> bytes:
+        raise RuntimeError("edge-tts 云端不可达")
+
+    async def blank(text: str, voice_id: str) -> bytes:
+        return b""
+
+    for bad in (boom, blank):
+        with pytest.raises(TtsError):
+            await EdgeTtsAdapter(synthesizer=bad).synthesize("x", voice_id="v")
+
+
+def test_tts_factory_switches_mock_and_real(monkeypatch: pytest.MonkeyPatch) -> None:
+    """工厂档位：mock=MockTtsAdapter、real=EdgeTtsAdapter，业务调用面零改动。
+
+    CI 只装 --extra dev（edge-tts 不在），真实构造探测会拒——档位切换本身
+    与依赖有无无关，用 find_spec 注入双向模拟，别信本地 venv 装没装。
+    """
+    monkeypatch.setattr(importlib.util, "find_spec", lambda name: object())
+    assert isinstance(get_tts_adapter(Settings(tts_adapter="mock")), MockTtsAdapter)
+    assert isinstance(get_tts_adapter(Settings(tts_adapter="real")), EdgeTtsAdapter)
+
+
+def test_tts_real_missing_dependency_rejected(monkeypatch: pytest.MonkeyPatch) -> None:
+    """fail-closed 红线：real 档缺 edge-tts 依赖构造即拒（防 S2 式静默失效）。"""
+    monkeypatch.setattr(importlib.util, "find_spec", lambda name: None)
+    with pytest.raises(ValueError, match="edge-tts"):
+        get_tts_adapter(Settings(tts_adapter="real"))
+
+
+async def test_report_synthesizes_via_edge_tts_adapter() -> None:
+    """接真零调用面改动取证：日报合成直连 EdgeTtsAdapter 缝，送入脱敏摘要+默认音色。"""
+    seen: list[tuple[str, str]] = []
+
+    async def synth(text: str, voice_id: str) -> bytes:
+        seen.append((text, voice_id))
+        return b"ID3-mp3-bytes"
+
+    port = make_report_port(
+        DAILY_FACTS, tts=EdgeTtsAdapter(synthesizer=synth), authorizer=FakeAuthorizer("bound")
+    )
+    report = await port.execute(
+        "get_daily_report",
+        FAMILY,
+        {"filters": ReportFilters(elder_id=ELDER_ID, business_date=DATE_WITH_FACTS)},
+    )
+    assert isinstance(report, DailyReport) and report.audio_url is not None
+    assert seen == [(report.summary, DEFAULT_VOICE_ID)]
+
+
+# ---------------------------------------------------------------------------
+# Day08 红测段二：E20 取证（Day02 裁决排期）——旧日报音频 URL 解绑后立即失效
+# 口径：token 只证身份不授内容权，/report-audio 每请求重查家属-长者绑定；
+# 解绑即 403 不出字节，旧链接绝不因"曾经有权限"残留可播。
+# 全链路走真实 create_app + 内存平台（memory_platform）+ 真实 ReportService。
+# ---------------------------------------------------------------------------
+
+from httpx import ASGITransport, AsyncClient  # noqa: E402
+
+from companion.main import create_app  # noqa: E402
+from companion.services.repos import MediaRepo  # noqa: E402
+from companion.tests.platform_fakes import memory_platform  # noqa: E402
+
+
+async def test_old_audio_url_denied_after_unbind() -> None:
+    """E20 取证：家属解绑后，解绑前拿到的日报音频 URL 立即失效（403 不出字节）。
+
+    对照组先行：绑定有效时同一 URL 可取真字节；解绑后同 URL 被每请求
+    绑定重查拒绝——"token 只证身份不授内容权"落在端点行为上。
+    """
+    store, authorizer, platform_port = memory_platform()
+    services_port = ServicesPort(
+        repo=MediaRepo(),
+        reports=ReportService(
+            repo=DailyReportRepo(), care=FakeCareGateway(DAILY_FACTS), tts=RecordingTts()
+        ),
+        authorizer=authorizer,
+    )
+    app = create_app(
+        authorizer=authorizer,
+        domain_ports={"platform": platform_port, "services": services_port},
+        # /report-audio 只在显式给密钥时注册（与 ReportService 同一 Settings 密钥事实源）
+        stream_jwt_secret=Settings().stream_jwt_secret,
+    )
+    async with AsyncClient(transport=ASGITransport(app=app), base_url="https://test") as client:
+        login_resp = await client.post(
+            "/api/v1/auth/login", json={"username": "family_demo_a", "password": "teach-family"}
+        )
+        assert login_resp.status_code == 200, login_resp.text
+        headers = {"Authorization": f"Bearer {login_resp.json()['data']['access_token']}"}
+        report_resp = await client.get(
+            "/api/v1/family/reports/daily",
+            headers=headers,
+            params={"elder_id": ELDER_ID, "business_date": DATE_WITH_FACTS.isoformat()},
+        )
+        assert report_resp.status_code == 200, report_resp.text
+        audio_url = report_resp.json()["data"]["audio_url"]
+        assert audio_url  # 有事实 + TTS 成功 → ready 带音频
+        # 对照组：绑定有效时旧 URL 可取真字节
+        ok = await client.get(audio_url)
+        assert ok.status_code == 200, f"{ok.status_code} {ok.text}"
+        assert ok.content == b"<tts-audio>"
+        # 解绑（revoke_access_binding 即时生效）
+        binding = await store.get_active_binding_for("family_demo_a")
+        assert binding is not None
+        await store.revoke_access_binding(binding["binding_id"])
+        # E20 取证：同一 URL 立即 403，不因曾有权限残留可播
+        denied = await client.get(audio_url)
+        assert denied.status_code == 403
+        error = denied.json()["error"]
+        assert error["code"] == "FORBIDDEN" and error["message"] == "NO_ACTIVE_BINDING"

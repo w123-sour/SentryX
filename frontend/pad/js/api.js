@@ -236,6 +236,12 @@ export function bridgeIce(roomId, candidate) {
 export function bridgeClose(roomId) {
     return api(`/rtc/bridge/${encodeURIComponent(roomId)}`, { method: 'DELETE' });
 }
+/** 通话事件通道：护工接听/拒接/挂断时服务端推 call.response.v1 / call.ended.v1。
+ *  鉴权同 openSignaling（device_session cookie），只收事件。 */
+export function openCallEvents(elderId) {
+    const scheme = location.protocol === 'https:' ? 'wss:' : 'ws:';
+    return new WebSocket(`${scheme}//${location.host}/ws/device-calls/${encodeURIComponent(elderId)}`);
+}
 /** 结束/回执：CallFinishIn {call_id, status, end_reason?} */
 export function finishHumanCall(callId, status, key, extra = {}) {
     return api(`/api/v1/calls/${encodeURIComponent(callId)}/finish`, {

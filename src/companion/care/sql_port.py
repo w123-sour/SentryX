@@ -46,6 +46,8 @@ class PostgresCareWrites:
         hospital: HospitalPort | None = None,
         push_staff_call: Callable[[str, dict], Awaitable[bool]] | None = None,
         online_staff: Callable[[], list[str]] | None = None,
+        push_elder_call: Callable[[str, dict], Awaitable[bool]] | None = None,
+        close_call_room: Callable[[str], Awaitable[object]] | None = None,
     ) -> None:
         self.reminders = PostgresReminderRepository(sessions)
         self._ports: dict[str, DomainPort] = {
@@ -113,6 +115,8 @@ class PostgresCareWrites:
                 resolve_building=resolve_building,
                 push_staff=push_staff_call,
                 online_staff=online_staff,
+                push_elder=push_elder_call,
+                close_room=close_call_room,
             )
             self._ports.update(
                 start_human_call=calls,

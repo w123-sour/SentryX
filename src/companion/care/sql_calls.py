@@ -9,13 +9,16 @@ from __future__ import annotations
 
 import logging
 from collections.abc import Awaitable, Callable
+from contextlib import suppress
 from datetime import UTC, datetime
 from typing import Any
 from uuid import uuid4
 
+from pydantic import ValidationError
 from sqlalchemy import select, update
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
+from companion.contracts.events import CallEnded, CallResponse
 from companion.contracts.models import Contract, Id, Instant
 from companion.contracts.ports import AuthContext
 from companion.domain.models import CallRecord
@@ -24,6 +27,8 @@ from companion.platform.http import ContractError
 LOG = logging.getLogger(__name__)
 
 TERMINAL = frozenset({"declined", "busy", "no_answer", "ended"})
+# call.ended.v1 契约只认这四种；前端传来的其它 reason（如 user_declined）按角色归一。
+END_REASONS = frozenset({"hangup_elder", "hangup_staff", "timeout", "transport_error"})
 
 
 class CallStart(Contract):
@@ -59,12 +64,16 @@ class SqlCallRecords:
         resolve_building: Callable[[str], Awaitable[str | None]],
         push_staff: Callable[[str, dict[str, Any]], Awaitable[bool]] | None = None,
         online_staff: Callable[[], list[str]] | None = None,
+        push_elder: Callable[[str, dict[str, Any]], Awaitable[bool]] | None = None,
+        close_room: Callable[[str], Awaitable[Any]] | None = None,
     ) -> None:
         self._sessions = sessions
         self._clock = clock
         self._resolve_building = resolve_building
         self._push_staff = push_staff
         self._online_staff = online_staff
+        self._push_elder = push_elder
+        self._close_room = close_room
 
     async def execute(
         self, operation: str, actor: AuthContext, arguments: dict[str, object]
@@ -160,6 +169,7 @@ class SqlCallRecords:
         if actor.role != "staff" and payload.status != "ended":
             raise ContractError(403, "CALL_FORBIDDEN", "接听回执仅护工可提交")
         now = self._clock()
+        duration_ms = 0
         async with self._sessions() as session:
             row = (
                 await session.execute(
@@ -176,25 +186,116 @@ class SqlCallRecords:
                 # 终态幂等：迟到回执不改状态，直接回当前值
                 return CallFinishOut(call_id=payload.call_id, status=row.status)
 
+            # commit 前先把要用的字段取出来：异步 session commit 后属性会过期，
+            # 再读会触发隐式 IO（MissingGreenlet）。
+            staff_id = row.staff_id
+            elder_id = row.elder_id
+            room_id = row.room_id
             values: dict[str, object] = {"status": payload.status}
             if payload.status in TERMINAL:
                 values["end_reason"] = payload.end_reason
                 values["ended_at"] = now
                 if row.connected_at is not None:
-                    values["duration_ms"] = max(
-                        0, int((now - row.connected_at).total_seconds() * 1000)
-                    )
+                    duration_ms = max(0, int((now - row.connected_at).total_seconds() * 1000))
+                    values["duration_ms"] = duration_ms
             elif payload.status == "accepted":
                 values["connected_at"] = payload.connected_at or now
             await session.execute(
                 update(CallRecord).where(CallRecord.call_id == payload.call_id).values(**values)
             )
             await session.commit()
+        await self._notify_finish(
+            actor,
+            payload,
+            staff_id=staff_id,
+            elder_id=elder_id,
+            room_id=room_id,
+            duration_ms=duration_ms,
+            now=now,
+        )
         return CallFinishOut(
             call_id=payload.call_id,
             status=payload.status,
             duration_ms=values.get("duration_ms"),
         )
+
+    async def _notify_finish(
+        self,
+        actor: AuthContext,
+        payload: CallFinish,
+        *,
+        staff_id: str,
+        elder_id: str,
+        room_id: str,
+        duration_ms: int,
+        now: datetime,
+    ) -> None:
+        """通话状态变更后通知对端，并让 8765 房间随终态一起收口。
+
+        没有这一步，长者挂断后护工端会一直停在"通话中"、护工拒接后长者端一直
+        停在"正在接通"，对端只能等 WebRTC 连接状态慢慢超时才知道。
+        """
+        trace_id = getattr(actor, "trace_id", None) or uuid4().hex
+        envelope: dict[str, Any] = {
+            "event_id": uuid4().hex,
+            "version": 1,
+            "occurred_at": now.isoformat(),
+            "trace_id": trace_id,
+        }
+        if payload.status in {"accepted", "declined", "busy", "no_answer"} and self._push_elder:
+            event = {
+                **envelope,
+                "event_type": "call.response.v1",
+                "payload": {
+                    "call_id": payload.call_id,
+                    "status": payload.status,
+                    "answered_by": staff_id if payload.status == "accepted" else None,
+                    "room_id": room_id,
+                },
+            }
+            await self._push_event(self._push_elder, elder_id, event, CallResponse)
+        if payload.status not in TERMINAL:
+            return
+        if self._close_room is not None:
+            with suppress(Exception):
+                await self._close_room(room_id)
+        reason = (
+            payload.end_reason
+            if payload.end_reason in END_REASONS
+            else ("hangup_staff" if actor.role == "staff" else "hangup_elder")
+        )
+        event = {
+            **envelope,
+            "event_id": uuid4().hex,
+            "event_type": "call.ended.v1",
+            "payload": {
+                "call_id": payload.call_id,
+                "room_id": room_id,
+                "ended_at": now.isoformat(),
+                "duration_ms": duration_ms,
+                "end_reason": reason,
+            },
+        }
+        if self._push_elder is not None:
+            await self._push_event(self._push_elder, elder_id, event, CallEnded)
+        if self._push_staff is not None:
+            await self._push_event(self._push_staff, staff_id, event, CallEnded)
+
+    @staticmethod
+    async def _push_event(
+        push: Callable[[str, dict[str, Any]], Awaitable[bool]],
+        target: str,
+        event: dict[str, Any],
+        model: type[CallResponse] | type[CallEnded],
+    ) -> None:
+        """推之前按契约校验一次：不合规宁可不推，也不在前端炸出难查的异常。"""
+        try:
+            model.model_validate(event)
+        except ValidationError:
+            LOG.warning("通话事件不符合契约，已跳过 event=%s", event.get("event_type"))
+            return
+        with suppress(Exception):
+            await push(target, event)
 
     async def _list(self, actor: AuthContext) -> dict[str, object]:
         """看板按楼栋授权：staff 只看本楼栋，doctor/operator 全量。"""

@@ -44,7 +44,8 @@ audio = [
     "numpy>=1.26",
     "psutil>=5.9",
 ]
-# 云端 TTS：只在 8765 语音进程使用；未安装时 TTS 自动降级，不影响 ASR
+# 云端 TTS（edge-tts）：8765 语音进程与 services 日报 real 档共用；不进主依赖，
+# 未安装时 8765 TTS 自动降级、services real 档构造即拒（fail-closed）
 tts = [
     "edge-tts>=6.1,<8",
 ]
@@ -108,6 +109,8 @@ plugins = ["pydantic.mypy"]
 module = [
     "aiortc",
     "aiortc.*",
+    "edge_tts",
+    "edge_tts.*",
     "pgvector",
     "pgvector.*",
     "redis",

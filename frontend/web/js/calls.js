@@ -56,6 +56,18 @@ function onPeerHangup() {
     showPeerEnded('长者已挂断通话');
 }
 
+// 服务端主动推 call.ended.v1（长者挂断 / 取消呼叫时 care 域统一推两端）。
+// 比等浏览器 pc 状态变化可靠得多：实测对端断开要十几秒才感知，期间护工端
+// 一直停在"通话中"，看起来就是"长者挂了但没人告诉我"。
+function onServerCallEnded(payload) {
+    const call = active || pending;
+    if (!call || call.callId !== payload?.call_id) return;
+    const wasActive = !!active;
+    const reason = payload?.end_reason === 'hangup_staff' ? 'hangup_staff' : 'hangup_elder';
+    closeActive('ended', reason);
+    showPeerEnded(wasActive ? '长者已挂断通话' : '长者已取消呼叫');
+}
+
 function showPeerEnded(message) {
     removeRing();
     const box = el('div', { id: 'incoming-call', class: 'incoming-call' },
@@ -208,6 +220,10 @@ export function startCallListener({ actorId, onRing: ringCb }) {
         try { msg = JSON.parse(ev.data); } catch { return; }
         if (msg.event_type === 'call.requested.v1' && msg.payload?.purpose === 'human_staff') {
             renderRing(msg.payload);
+            return;
+        }
+        if (msg.event_type === 'call.ended.v1') {
+            onServerCallEnded(msg.payload);
         }
     };
     ws.onclose = () => {

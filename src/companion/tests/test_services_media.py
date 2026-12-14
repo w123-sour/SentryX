@@ -650,3 +650,82 @@ async def test_create_media_http_end_to_end() -> None:
         )
         assert denied.status_code == 403
         assert denied.json()["error"]["code"] == "FORBIDDEN"
+
+
+# ---------------------------------------------------------------------------
+# Day08 红测段：/stream 旧授权 URL——素材停用/授权撤销后立即失效（播放授权红线）
+# 红线："旧授权URL随素材停用或授权撤销立即失效"。此前只有"不发新授权"用例
+# （test_playback_rejects_draft），本段补端点级取证：已发出的 URL 在每请求
+# 重查 check_playable 下立即失效——token 不含状态，只证身份不授内容权。
+# /stream 从 public/ 读真实文件（生产语义），对照组用授权素材清单真实教学素材。
+# ---------------------------------------------------------------------------
+
+from companion.services.port import ServicesPort  # noqa: E402
+from companion.services.repos import MediaRepo  # noqa: E402
+from companion.tests.platform_fakes import memory_platform  # noqa: E402
+
+# TEACHING_ASSET_FILES 值之一（public/ 真实文件，check_playable 资产存在性锚定项目根）
+REAL_ASSET_FILE = "01_京剧武生亮相_16x9_10s.mp4"
+
+
+def stream_app() -> tuple[FastAPI, MediaRepo]:
+    """/stream 端点装配：真实 platform（设备绑定重查）+ 内存 MediaRepo（真实文件映射）。"""
+    _, _, platform_port = memory_platform()
+    repo = MediaRepo(
+        [
+            Media(
+                media_id="media_opera_01",
+                media_type="opera",
+                title="天仙配",
+                genre="黄梅戏",
+                duration_seconds=5400,
+                license_ref="lic_demo_01",
+                status="published",
+                version=1,
+            )
+        ],
+        asset_refs={"media_opera_01": REAL_ASSET_FILE},
+    )
+    app = create_app(
+        authorizer=FakeAuth(),
+        domain_ports={"platform": platform_port, "services": ServicesPort(repo=repo)},
+        stream_jwt_secret=Settings().stream_jwt_secret,
+    )
+    return app, repo
+
+
+async def test_old_stream_url_denied_after_media_disabled() -> None:
+    """素材停用后旧 URL 立即失效：真实更新路径停用 → 同一 URL 403，不出字节。"""
+    app, repo = stream_app()
+    async with AsyncClient(transport=ASGITransport(app=app), base_url="https://test") as client:
+        grant = await client.get("/api/v1/media/media_opera_01/playback", headers=GENERIC_HEADERS)
+        assert grant.status_code == 200, grant.text
+        url = grant.json()["data"]["playback_url"]
+        ok = await client.get(url)
+        assert ok.status_code == 200 and ok.content  # 对照：停用前可播（public/ 真实文件）
+        updated, result = repo.update(
+            "media_opera_01", MediaPatch(status="disabled", expected_version=1)
+        )
+        assert updated is not None and result == "stored"
+        denied = await client.get(url)
+        assert denied.status_code == 403
+        assert denied.json()["error"]["message"] == "MEDIA_UNPLAYABLE"
+
+
+async def test_old_stream_url_denied_after_license_revoked() -> None:
+    """授权撤销后旧 URL 立即失效：撤销簿登记生效后同一 URL 403——旧授权URL绝不残留可播。"""
+    app, repo = stream_app()
+    async with AsyncClient(transport=ASGITransport(app=app), base_url="https://test") as client:
+        grant = await client.get("/api/v1/media/media_opera_01/playback", headers=GENERIC_HEADERS)
+        assert grant.status_code == 200, grant.text
+        url = grant.json()["data"]["playback_url"]
+        ok = await client.get(url)
+        assert ok.status_code == 200 and ok.content  # 对照：撤销前可播
+        # 授权撤销=撤销簿登记事件（MediaRepo 以 revoked_licenses 建模撤销/过期，无业务 API）；
+        # 撤销即时生效：check_playable 每请求都读撤销簿
+        repo._revoked.add("lic_demo_01")
+        denied = await client.get(url)
+        assert denied.status_code == 403
+        assert denied.json()["error"]["message"] == "MEDIA_UNPLAYABLE"
+        # 同时过检索与新授权面（发布+授权双重过滤，缺一不可）
+        assert repo.check_playable("media_opera_01") is None
