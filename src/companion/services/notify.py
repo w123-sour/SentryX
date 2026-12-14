@@ -5,6 +5,7 @@ queued 全空 / simulated_sent 回执非空 / failed 错误码非空，无回执
 """
 
 from datetime import date
+from hashlib import sha256
 from typing import Protocol
 
 from companion.contracts.ports import AuthContext, Authorizer
@@ -17,6 +18,42 @@ class SimulatedSender(Protocol):
     async def send(
         self, *, channel: str, elder_id: str, business_date: date, report_version: int
     ) -> dict[str, object]: ...
+
+
+class SimulatedWeChatSender:
+    """模拟微信推送工具（Day08 备 Day09 真实 MCP）：产出真实模拟回执。
+
+    红线"无回执绝不 simulated_sent"的回执来源：成功回执沿用冻结形态
+    `mock_rcpt_<id>`（member-01 口径 C：渠道回执号 mock `mock_rcpt_<id>` / 微信 msgid）；
+    同一发送键（与去重键同构）确定性回执，重放对账稳定。故障注入 fail_with
+    取冻结五类错误码、回执为空走 failed 态，不冒充送达。
+    """
+
+    ERROR_CODES = frozenset(
+        {
+            "channel_unavailable",
+            "recipient_unreachable",
+            "rate_limited",
+            "template_mismatch",
+            "unknown",
+        }
+    )
+
+    def __init__(self, *, fail_with: str | None = None) -> None:
+        if fail_with is not None and fail_with not in self.ERROR_CODES:
+            raise ValueError(f"error_code 必须取冻结五类：{sorted(self.ERROR_CODES)}")
+        self._fail_with = fail_with
+        self.sent: list[tuple[str, str, date, int]] = []
+
+    async def send(
+        self, *, channel: str, elder_id: str, business_date: date, report_version: int
+    ) -> dict[str, object]:
+        self.sent.append((channel, elder_id, business_date, report_version))
+        if self._fail_with is not None:
+            return {"receipt_ref": None, "error_code": self._fail_with}
+        key = f"{elder_id}|{business_date.isoformat()}|{report_version}|{channel}"
+        digest = sha256(key.encode("utf-8")).hexdigest()[:12]
+        return {"receipt_ref": f"mock_rcpt_{digest}", "error_code": None}
 
 
 class NotificationRepo:
