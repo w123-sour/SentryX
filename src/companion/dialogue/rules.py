@@ -25,6 +25,8 @@ WEATHER_KEYWORDS: tuple[str, ...] = ("天气", "下雨", "气温", "冷不冷", 
 MEDIA_KEYWORDS: tuple[str, ...] = (
     "听戏",
     "戏曲",
+    "唱戏",
+    "看戏",
     "越剧",
     "京剧",
     "黄梅戏",
@@ -34,7 +36,45 @@ MEDIA_KEYWORDS: tuple[str, ...] = (
     "看片",
     "放一个",
     "放个",
+    "放歌",
+    "听歌",
+    "唱歌",
+    "唱个歌",
+    "歌曲",
+    "首歌",
+    "音乐",
+    "唱段",
 )
+# 播放中的语音控制：pad 播放器已支持这些 client_action，后端只补意图识别
+MEDIA_PAUSE_KEYWORDS: tuple[str, ...] = ("暂停", "先停一下", "停一下播放", "别放了")
+MEDIA_RESUME_KEYWORDS: tuple[str, ...] = ("继续播放", "继续放", "继续看", "接着放", "接着看")
+MEDIA_NEXT_KEYWORDS: tuple[str, ...] = (
+    "换一个",
+    "换一段",
+    "换一首",
+    "换片",
+    "下一个",
+    "下一段",
+    "下一首",
+)
+MEDIA_VOLUME_UP_KEYWORDS: tuple[str, ...] = (
+    "声音大一点",
+    "声音大点",
+    "大声一点",
+    "大声点",
+    "音量调大",
+    "调大音量",
+)
+MEDIA_VOLUME_DOWN_KEYWORDS: tuple[str, ...] = (
+    "声音小一点",
+    "声音小点",
+    "小声一点",
+    "小声点",
+    "音量调小",
+    "调小音量",
+)
+# 片库没有的剧种：诚实告知并推荐现有素材，绝不拿其他剧种冒充
+UNAVAILABLE_MEDIA_GENRES: tuple[str, ...] = ("越剧", "黄梅戏", "评剧", "豫剧", "川剧", "粤剧")
 HELP_KEYWORDS: tuple[str, ...] = ("快来帮我", "来人", "求助", "帮我一下", "帮帮我", "需要帮助")
 # 待机/关闭类指令：直接回 client_action.standby，让前端切回待机
 STANDBY_KEYWORDS: tuple[str, ...] = (
@@ -90,6 +130,9 @@ class RuleEngine:
             return await self._weather_rule(actor)
         if any(keyword in normalized for keyword in STANDBY_KEYWORDS):
             return self._standby_rule()
+        control = self._media_control_rule(normalized)
+        if control is not None:
+            return control
         if actor.elder_id is not None and any(
             keyword in normalized for keyword in ("药", "吃药", "用药")
         ):
@@ -156,13 +199,62 @@ class RuleEngine:
             personal_data_used=True,
         )
 
+    @staticmethod
+    def _media_control_rule(normalized: str) -> RuleOutcome | None:
+        """播放中的语音控制；pad 播放器按 client_action 执行，无副作用。"""
+        if any(keyword in normalized for keyword in MEDIA_PAUSE_KEYWORDS):
+            return RuleOutcome(
+                rule_id="media.pause",
+                route="direct",
+                reply_text="好的，先暂停～",
+                client_action=MediaAction(type="pause"),
+            )
+        if any(keyword in normalized for keyword in MEDIA_RESUME_KEYWORDS):
+            return RuleOutcome(
+                rule_id="media.resume",
+                route="direct",
+                reply_text="好的，继续播放～",
+                client_action=MediaAction(type="resume"),
+            )
+        if any(keyword in normalized for keyword in MEDIA_NEXT_KEYWORDS):
+            # next 由 pad 按当前播放项推进，后端不需要预知 media_id
+            return RuleOutcome(
+                rule_id="media.next",
+                route="direct",
+                reply_text="好的，换一个～",
+                client_action=MediaAction(type="next"),
+            )
+        if any(keyword in normalized for keyword in MEDIA_VOLUME_UP_KEYWORDS):
+            return RuleOutcome(
+                rule_id="media.volume_up",
+                route="direct",
+                reply_text="好的，声音大一点。",
+                client_action=MediaAction(type="set_volume", volume=1.0),
+            )
+        if any(keyword in normalized for keyword in MEDIA_VOLUME_DOWN_KEYWORDS):
+            return RuleOutcome(
+                rule_id="media.volume_down",
+                route="direct",
+                reply_text="好的，声音小一点。",
+                client_action=MediaAction(type="set_volume", volume=0.5),
+            )
+        return None
+
     async def _media_rule(self, normalized: str) -> RuleOutcome:
         choice = await self._media.resolve(normalized)
         if choice is None:
+            missing = next(
+                (genre for genre in UNAVAILABLE_MEDIA_GENRES if genre in normalized), None
+            )
+            reply = (
+                f"现在没有{missing}的节目，咱们有京剧、昆曲和老电影，您想听哪一个？"
+                if missing is not None
+                else "您想听什么剧种，或者想看什么电影？现在有京剧、昆曲和老电影。"
+            )
             return RuleOutcome(
                 rule_id="media.clarify",
                 route="clarify",
-                reply_text="您想听什么剧种，或者想看什么电影？",
+                reply_text=reply,
                 needs_clarification=True,
             )
         return RuleOutcome(

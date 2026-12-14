@@ -41,7 +41,9 @@ class MediaAction(Contract):
 
     @model_validator(mode="after")
     def required_argument(self) -> "MediaAction":
-        if self.type in {"play", "next"} and self.media_id is None:
+        # next 由 pad 依据当前播放项推进，不需要后端预知 media_id；
+        # play 必须带服务端核验过的 media_id。
+        if self.type == "play" and self.media_id is None:
             raise ValueError("this action requires a media ID")
         if self.type == "set_volume" and self.volume is None:
             raise ValueError("this action requires a volume")

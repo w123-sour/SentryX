@@ -176,6 +176,26 @@ async def test_deterministic_route_is_single_delta() -> None:
     assert traces.records[-1].s2_called is False
 
 
+async def test_media_play_action_reaches_sse_done_event() -> None:
+    """pad 实际走 SSE：done 事件必须带 client_action，播放器才能自动打开。"""
+    port, traces = make_port(StreamingS2(("不该出现的模型文本",)))
+    events = [event async for event in port.stream(make_body("我想听京剧"), VERIFIED)]
+    assert [event.event for event in events] == ["delta", "done"]
+    assert events[-1].data["client_action"] == {
+        "type": "play",
+        "media_id": "media_opera_beijing_01",
+        "volume": None,
+    }
+    assert traces.records[-1].rule_id == "media.play"
+    assert traces.records[-1].s2_called is False
+
+
+async def test_media_control_action_reaches_sse_done_event() -> None:
+    port, _ = make_port(StreamingS2(("不该出现的模型文本",)))
+    events = [event async for event in port.stream(make_body("换一个"), VERIFIED)]
+    assert events[-1].data["client_action"] == {"type": "next", "media_id": None, "volume": None}
+
+
 async def test_provider_without_stream_support_uses_single_delta() -> None:
     port, traces = make_port(StaticS2("我在听，您慢慢说。"))
     events = [event async for event in port.stream(make_body("我想说说以前的事"), VERIFIED)]
