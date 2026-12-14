@@ -128,6 +128,8 @@ _SERVICES_OPS = frozenset(
         "get_daily_report",
         "get_preferences",
         "remember_preference",
+        "add_memory",
+        "search_memory",
     }
 )
 
@@ -312,6 +314,17 @@ class PlatformAuthorizer:
                     else:
                         elder_id = getattr(actor, "elder_id", None)
                 return await self._can_read_elder(actor, elder_id)
+            if operation in ("add_memory", "search_memory"):
+                # ★ 长期记忆（2026-12-13 成员1裁决 A 严格模式）：只放行本人 device。
+                # 有意不复用 _can_read_elder——它会放行 operator（恒 True）与有绑定的
+                # 家属/医生（has_access），而 memory_chunks 含病史/家庭/主诉类高敏内容，
+                # 权限矩阵 6.2「个性化对话（带记忆）」对家属/管理员均为 ❌。
+                # elder_id 取路径参数（expose 注入），不信 body/模型值。
+                return (
+                    actor.role == "device"
+                    and actor.identity_mode == "verified"
+                    and actor.elder_id == arguments.get("elder_id")
+                )
             if operation in ("get_preferences", "remember_preference"):
                 # 偏好是 elder 级数据：路径 elder_id 必须与本设备绑定一致，跨人 403。
                 # 复用 _can_read_elder：device 必须 verified，
