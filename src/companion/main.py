@@ -4,12 +4,17 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import os
 import socket
+import subprocess
+import sys
+import time
 from collections.abc import AsyncIterator, Callable, Mapping
 from contextlib import AsyncExitStack, asynccontextmanager
 from datetime import UTC, date, datetime, timedelta
 from pathlib import Path
 from typing import Any
+from urllib.parse import urlparse
 
 import uvicorn
 from fastapi import FastAPI, HTTPException, Request, Response
@@ -26,7 +31,7 @@ from companion.care.reminders import CALL_INTERVAL
 from companion.care.signaling_publisher import OfflineCallPublisher, SignalingCallPublisher
 from companion.care.sql_port import PostgresCareWrites
 from companion.care.sql_reminders import PostgresReminderRepository
-from companion.config import get_settings
+from companion.config import Settings, get_settings
 from companion.contracts.events import CallDelivery, CallDeliveryPayload, CallResponse
 from companion.contracts.ports import AuthContext, Authorizer, DomainPort
 from companion.dialogue.api import router as dialogue_router
@@ -1099,6 +1104,112 @@ app = create_app(
 )
 
 
+def _project_root() -> Path:
+    """仓库根（src/companion/main.py → 上三级）。抽成函数便于测试替换日志落点。"""
+    return Path(__file__).resolve().parents[2]
+
+
+def _signaling_port_open(host: str, port: int, timeout: float = 0.3) -> bool:
+    """TCP 探测信令端口是否已有服务监听（不发 WS 消息，不污染上游会话表）。"""
+    try:
+        with socket.create_connection((host, port), timeout=timeout):
+            return True
+    except OSError:
+        return False
+
+
+def _signaling_launch_args(settings: Settings, host: str, port: int, root: Path) -> list[str]:
+    """拼出自建语音信令的启动参数，与 scripts/dev.ps1 段②逐条对齐。
+
+    用 sys.executable（companion 所在 venv 的 python）而非 `uv run python`：
+    用户从 IDE 直接跑 companion.exe 时 PATH 里未必有 uv，但解释器一定装齐了 aiortc。
+    证书路径按项目根解析为绝对路径，避免 IDE 从不同 CWD 启动时加载不到。
+    """
+    script = root / "scripts" / "voice_signaling_service.py"
+    args = [
+        sys.executable,
+        str(script),
+        "--host",
+        host,
+        "--port",
+        str(port),
+        "--funasr-url",
+        f"wss://127.0.0.1:{os.getenv('FUNASR_PORT', '10096')}",
+        "--funasr-insecure",
+        "--token",
+        settings.speech_internal_token,
+    ]
+    # 8765 必须 wss：companion 侧 SPEECH_SIGNALING_URL 是 wss://，证书缺失会握手失败。
+    # 路径与 dev.ps1 同一套（TLS_CERTFILE/TLS_KEYFILE，缺则回落 deploy/dev-tls）。
+    cert = Path(settings.tls_certfile or "deploy/dev-tls/cert.pem")
+    key = Path(settings.tls_keyfile or "deploy/dev-tls/key.pem")
+    cert_path = cert if cert.is_absolute() else root / cert
+    key_path = key if key.is_absolute() else root / key
+    if cert_path.is_file() and key_path.is_file():
+        args += ["--certfile", str(cert_path), "--keyfile", str(key_path)]
+    # 少了这两个参数，8765 的 _maybe_match 会在入口直接 return，声纹永远不比对
+    if settings.voiceprint_internal_token:
+        args += [
+            "--voiceprint-url",
+            settings.voiceprint_base_url,
+            "--voiceprint-token",
+            settings.voiceprint_internal_token,
+        ]
+    return args
+
+
+def _ensure_signaling_service(settings: Settings) -> str | None:
+    """companion 启动前确保 8765 信令在跑；没跑就按 dev.ps1 同款参数拉起。
+
+    根治"用户在 IDE 里直接启动 companion、不走 dev.ps1 → 8765 无人拉起 →
+    /rtc/offer 持续 503 → 前端无限『语音断开了，2 秒后自动重连』"。
+    语音显式关闭（无 token）或信令指向远端时不托管，返回 None 不打印。
+    拉起失败不阻塞 companion：HTTP/工单等能力照常可用，失败原因写进横幅与日志。
+    """
+    if not settings.speech_internal_token:
+        return None
+
+    parsed = urlparse(settings.speech_signaling_url)
+    host = parsed.hostname or "127.0.0.1"
+    port = parsed.port or 8765
+    if host not in {"127.0.0.1", "localhost", "::1"}:
+        return f"🎤 信令：远端地址 {host}:{port}，不自动拉起"
+
+    if _signaling_port_open(host, port):
+        return f"🎤 信令：复用已运行的服务 {host}:{port}"
+
+    root = _project_root()
+    args = _signaling_launch_args(settings, host, port, root)
+    log_path = root / "logs" / "voice_signaling.log"
+    log_path.parent.mkdir(parents=True, exist_ok=True)
+    try:
+        with log_path.open("a", encoding="utf-8") as log_file:
+            flags = (
+                getattr(subprocess, "DETACHED_PROCESS", 0)
+                | getattr(subprocess, "CREATE_NEW_PROCESS_GROUP", 0)
+                if sys.platform == "win32"
+                else 0
+            )
+            # args 全部由本地配置拼装，无 shell、无外部输入拼接
+            subprocess.Popen(
+                args,
+                cwd=str(root),
+                stdin=subprocess.DEVNULL,
+                stdout=log_file,
+                stderr=subprocess.STDOUT,
+                creationflags=flags,
+            )
+    except OSError as exc:
+        return f"🎤 信令：自启失败——{type(exc).__name__}: {exc}"
+
+    deadline = time.monotonic() + 30
+    while time.monotonic() < deadline:
+        if _signaling_port_open(host, port):
+            return f"🎤 信令：已自动拉起 {host}:{port}（日志 logs/voice_signaling.log）"
+        time.sleep(0.25)
+    return f"🎤 信令：自启超时——30s 内未监听 {host}:{port}，详见 logs/voice_signaling.log"
+
+
 def _probe_line_sync() -> str:
     """同步跑一次语音探测，返回一行 banner 字符串。
 
@@ -1142,6 +1253,11 @@ def run() -> None:
     _proto = "https" if _tls_ready else "http"
     _ips = ["127.0.0.1", *_local_ipv4()]
 
+    # ★ 先确保 8765 在跑再探测：用户从 IDE 直接跑 companion 时不会经过 dev.ps1，
+    # 没有这段就会因为 8765 没人拉起而持续 503（前端无限"语音断开了，2 秒后重连"）。
+    # 端口已有服务则复用，不重复拉起；失败/远端/语音关闭都不阻塞 companion 启动。
+    _signaling_line = _ensure_signaling_service(_settings)
+
     # ★ 语音同步探测（方案 A 增强）：在 print banner 里同步跑 probe，
     # 这样 dev.ps1（reload=True）和手动 uvicorn（不带 reload）都能直接看到结果。
     # asyncio.create_task(lifespan) 里那条保留做运行时自动探测。
@@ -1149,6 +1265,8 @@ def run() -> None:
 
     print(f"\n{'=' * 56}")
     print(f"  companion 启动中（{_proto}://0.0.0.0:8000）")
+    if _signaling_line:
+        print(f"  {_signaling_line}")
     print(f"  {_voice_line}")
     print("  👉 浏览器请访问：")
     for _ip in _ips:
