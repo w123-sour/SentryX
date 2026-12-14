@@ -9,6 +9,7 @@ import {
     confirmMedication, listPlans, submitHealth,
     createHelpOrder, getPreferences, setDeviceToken, getDeviceToken, clearDeviceToken,
     newKey, rtcClose, claimOptions, claimIdentity,
+    startHumanCall, bridgeOffer, bridgeIce, bridgeClose, finishHumanCall,
 } from './api.js';
 import { createVoice } from './voice.js';
 import { createPlayer } from './player.js';
@@ -878,44 +879,132 @@ async function finishHealth() {
     }
 }
 
-// ---------- 呼叫帮助（真实工单，绝不虚假声称已送达） ----------
+// ---------- 呼叫帮助（真人通话：长者 ↔ 值班护工） ----------
 let sosKey = null;
 let sosDone = false;
-$('btn-sos').addEventListener('click', () => {
-    sosKey = newKey('sos'); // 同一次求助重试复用幂等键，不重复建单
-    sosDone = false;
-    $('sos-status').hidden = true;
-    $('sos-confirm').disabled = false;
-    $('sos-confirm').textContent = '是的，请人过来';
-    $('sos-modal').hidden = false;
-});
-$('sos-cancel').addEventListener('click', () => { $('sos-modal').hidden = true; });
-$('sos-confirm').addEventListener('click', async () => {
-    const btn = $('sos-confirm');
-    const status = $('sos-status');
-    if (sosDone) { $('sos-modal').hidden = true; return; } // 已成功：仅关闭，不重复建单
-    btn.disabled = true;
-    status.hidden = false;
-    status.className = 'sos-status';
-    status.textContent = '正在通知工作人员…';
+let humanCall = null; // { pc, callId, roomId, stream, startedAt }
+
+function closeHumanCall(reason = 'hangup_elder') {
+    if (!humanCall) return;
+    const call = humanCall;
+    humanCall = null;
     try {
+        call.stream?.getTracks().forEach(t => t.stop());
+        call.pc?.getSenders().forEach(s => s.track?.stop());
+        call.pc?.close();
+        // 远端音轨的 <audio> 也要停，否则挂断后还在外放
+        const audio = document.getElementById('human-call-audio');
+        if (audio) { audio.pause(); audio.srcObject = null; audio.remove(); }
+    } catch { /* 已关闭 */ }
+    bridgeClose(call.roomId).catch(() => {});
+    finishHumanCall(call.callId, 'ended', newKey('call-end'), { end_reason: reason }).catch(() => {});
+    addBubble('已经挂断啦。', 'avatar');
+}
+
+async function startHumanCallFlow(status) {
+    if (!state.elderId) throw new Error('身份未识别，暂时无法拨打');
+    status.textContent = '正在呼叫值班护工…';
+    const started = await startHumanCall(state.elderId, null, sosKey);
+    // api() 已解包 envelope：started 就是 {call_id, room_id, status}，不要再取 .data
+    const { call_id: callId, room_id: roomId, status: callStatus } = started;
+
+    // 无护工在线 / 来电推送失败：后端回退成 work_order，这里改建求助工单兜底，
+    // 不再建 WebRTC（否则又是一条假"接通"）。复用 sosKey 保证同一次求助幂等。
+    if (callStatus === 'work_order') {
         await createHelpOrder(
-            `长者在平板上按下呼叫帮助${state.elderName ? `（${state.elderName}）` : ''}`,
-            'sos-' + crypto.randomUUID(),
+            `长者请求紧急通话，当前无护工在线，已自动留言${state.elderName ? `（${state.elderName}）` : ''}`,
+            'sos-' + callId,
             sosKey,
         );
         status.className = 'sos-status ok';
-        status.textContent = '✅ 已提交给工作人员跟进。如需立即帮助，请同时按社区床头呼叫按钮。';
+        status.textContent = '✅ 已给工作人员留言，他们会尽快过来。着急的话请同时按床头呼叫按钮。';
         sosDone = true;
-        btn.textContent = '好的';
+        addBubble('已经帮您留言给工作人员了，他们会尽快过来。', 'avatar');
+        return false; // 未进入实时通话：调用方按钮文案不切成"挂断通话"
+    }
+
+    const stream = await navigator.mediaDevices.getUserMedia({
+        audio: { channelCount: 1, echoCancellation: true, noiseSuppression: true },
+    });
+    const pc = new RTCPeerConnection({ iceServers: [] });
+    stream.getTracks().forEach(t => pc.addTrack(t, stream));
+    // 候选排队后再发：offer 在途时 companion 还没建好 8765 通道，提前发的会被丢弃。
+    // 另外浏览器 toJSON() 带 usernameFragment，后端 Candidate 是 extra="forbid"，必须剔掉。
+    const queuedIce = [];
+    let iceReady = false;
+    const sendIce = candidate => bridgeIce(roomId, candidate).catch(() => {});
+    pc.onicecandidate = ev => {
+        if (!ev.candidate) return;
+        const { usernameFragment, ...clean } = ev.candidate.toJSON();
+        if (iceReady) sendIce(clean); else queuedIce.push(clean);
+    };
+    // 接对端（护工）音轨并外放：streams[0] 可能为空，用 ev.track 兜底组流。
+    pc.ontrack = ev => {
+        const remote = ev.streams?.[0] || new MediaStream([ev.track]);
+        let audio = document.getElementById('human-call-audio');
+        if (!audio) {
+            audio = document.createElement('audio');
+            audio.id = 'human-call-audio';
+            audio.autoplay = true;
+            document.body.appendChild(audio);
+        }
+        audio.srcObject = remote;
+        audio.play().catch(() => {});
+    };
+    humanCall = { pc, callId, roomId, stream, startedAt: Date.now() };
+
+    const offer = await pc.createOffer();
+    await pc.setLocalDescription(offer);
+    const answer = await bridgeOffer(pc.localDescription.sdp, roomId);
+    // 通道已建好：把排队期间攒下的候选按序补发
+    iceReady = true;
+    queuedIce.splice(0).forEach(sendIce);
+    // 同上：answer 已解包，就是 {sdp, room_id, type}，不要 .data
+    await pc.setRemoteDescription({ type: 'answer', sdp: answer.sdp });
+
+    // 接听回执由护工端提交；这里只等待通话建立，超时视为无人接听。
+    status.className = 'sos-status ok';
+    status.textContent = '正在接通，请对着平板说话…（说完点「挂断」）';
+    sosDone = true;
+    addBubble('正在为您接通护工，请稍等。', 'avatar');
+    return true; // 已进入实时通话
+}
+
+$('btn-sos').addEventListener('click', () => {
+    sosKey = newKey('sos');
+    sosDone = false;
+    $('sos-status').hidden = true;
+    $('sos-confirm').disabled = false;
+    $('sos-confirm').textContent = humanCall ? '挂断通话' : '是的，请人过来';
+    $('sos-modal').hidden = false;
+});
+$('sos-cancel').addEventListener('click', () => {
+    if (humanCall) closeHumanCall();
+    $('sos-modal').hidden = true;
+});
+$('sos-confirm').addEventListener('click', async () => {
+    const btn = $('sos-confirm');
+    const status = $('sos-status');
+    if (humanCall) {
+        closeHumanCall();
+        btn.textContent = '是的，请人过来';
+        $('sos-modal').hidden = true;
+        return;
+    }
+    if (sosDone) { $('sos-modal').hidden = true; return; }
+    btn.disabled = true;
+    status.hidden = false;
+    status.className = 'sos-status';
+    try {
+        const inCall = await startHumanCallFlow(status);
+        btn.textContent = inCall ? '挂断通话' : '好的';
         btn.disabled = false;
-        addBubble('已经帮您通知工作人员了，他们会尽快过来。着急的话请同时按床头呼叫按钮哦。', 'avatar');
-        voice.speakReply('已经帮您通知工作人员了，他们会尽快过来。', 'turn-sos-' + Date.now());
     } catch (err) {
         status.className = 'sos-status fail';
-        status.textContent = '⚠️ 暂时没能提交，请使用社区床头呼叫按钮，或直接喊工作人员。';
+        status.textContent = '⚠️ 暂时没能接通，请使用社区床头呼叫按钮，或直接喊工作人员。';
         btn.disabled = false;
         btn.textContent = '再试一次';
+        if (humanCall) { closeHumanCall('transport_error'); }
     }
 });
 

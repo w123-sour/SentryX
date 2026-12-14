@@ -286,9 +286,26 @@ class PlatformAuthorizer:
             return actor.role in ("staff", "doctor", "device")
         if operation in _DIALOGUE_OPS:
             return actor.role in ("device", "staff")
+        if operation in ("bridge_offer", "bridge_ice", "bridge_close"):
+            # 真人通话 SDP 协商：角色已在 expose 层限定 device/staff；
+            # 房间归属在 SpeechRuntime 按 (role, actor_id, room_id) 校验，这里只卡角色。
+            return actor.role in ("device", "staff")
+        if operation == "start_human_call":
+            # 只有长者本人设备可发起；elder_id 归属在 care 域 _start 里按 actor.elder_id 校验
+            return actor.role == "device"
+        if operation == "finish_human_call":
+            # 接听回执 staff、挂断 device 都可；call_id 归属在 care 域按 staff_id/elder_id 校验
+            return actor.role in ("device", "staff")
+        if operation == "list_human_calls":
+            return actor.role in ("staff", "doctor", "operator")
         if operation == "signaling":
-            # 语音信令只允许设备本人：device_id 取自服务端会话，不采信路径参数
-            return actor.role == "device" and arguments.get("device_id") == actor.device_id
+            # 设备语音信令：只允许设备本人，device_id 取自服务端会话，不采信路径参数
+            if actor.role == "device":
+                return arguments.get("device_id") == actor.device_id
+            # 真人通话：护工只接自己的来电通知 WS，staff_id 必须等于 JWT 主体
+            if actor.role == "staff":
+                return arguments.get("staff_id") == actor.actor_id
+            return False
         if operation in _VOICE_OPS:
             return actor.role == "device"
         if operation in _VOICEPRINT_OPS:

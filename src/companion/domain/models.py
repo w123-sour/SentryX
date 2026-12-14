@@ -740,6 +740,42 @@ class CareCallOutbox(Base):
     __table_args__ = (UniqueConstraint("call_id", name="uq_care_outbox_call"),)
 
 
+class CallRecord(Base):
+    """真人通话（长者↔护工）元数据：只记事实，不存任何音频。
+
+    一条 call_id 一行：发起时创建 ringing，接听时补 answered_at，
+    结束时写 ended_at / duration_ms（服务端计时）。楼栋从 elder 反查，
+    用于看板按楼栋授权过滤。
+    """
+
+    __tablename__ = "call_records"
+
+    call_id: Mapped[str] = mapped_column(String(64), primary_key=True)
+    room_id: Mapped[str] = mapped_column(String(64), nullable=False, index=True)
+    elder_id: Mapped[str] = mapped_column(
+        String(64), ForeignKey("elders.elder_id"), nullable=False, index=True
+    )
+    # staff_id 来自 platform_accounts.actor_id（护工 JWT 主体）；不做外键，
+    # 因为账号可能由外部身份源同步，且通话记录要在账号之后仍可审计保留。
+    staff_id: Mapped[str] = mapped_column(String(64), nullable=False, index=True)
+    building_id: Mapped[str] = mapped_column(String(64), nullable=False, index=True)
+    status: Mapped[str] = mapped_column(String(16), nullable=False, default="ringing")
+    end_reason: Mapped[str | None] = mapped_column(String(32), nullable=True)
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), server_default=func.now(), nullable=False
+    )
+    connected_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    ended_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    duration_ms: Mapped[int | None] = mapped_column(Integer, nullable=True)
+
+    __table_args__ = (
+        CheckConstraint(
+            "status IN ('ringing','accepted','declined','busy','no_answer','connected','ended')",
+            name="ck_call_record_status",
+        ),
+    )
+
+
 class MedicationPlanChange(Base):
     """E25 用药变更申请；changes 保留显式 null 与省略字段的差别。"""
 

@@ -62,3 +62,6 @@ var/
 # 本机设备凭证（set_pad_device.ps1 生成，随设备分发，不入库）
 frontend/pad/device-cred.json
 frontend/pad/dist/device-cred.json
+
+# 本地运行日志（8765 / companion 后台输出，排障用，不入库）
+logs/
