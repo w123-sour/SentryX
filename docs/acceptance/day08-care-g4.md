@@ -2,7 +2,7 @@
 
 ## 起点与环境
 
-本地分支 `codex/care-day07-g4-e25`，基线 `7e6ce1a`（第四阶段 E25 收尾）。计划书写的是 `7e6ce1a`；`origin/dev` 本地引用仍为 `eb490f1`（#143 已合入后的最新提交）。执行期间 GitHub 两次连接失败，未能刷新远端，也未能确认 [PR #150](https://github.com/w123-sour/SentryX/pull/150) 的合入状态，因此本阶段改动与 E25 继续放在同一分支追加，PR 合入前需按最新 `origin/dev` 复核。
+本地分支 `codex/care-day07-g4-e25`，基线 `7e6ce1a`（第四阶段 E25 收尾）。执行期间 GitHub 连接多次中断，恢复后确认 [PR #150](https://github.com/w123-sour/SentryX/pull/150) 已于 2026-12-14 合入，`origin/dev` 前进到 `d8cb651`；本分支已合并最新 `dev`。[PR #154](https://github.com/w123-sour/SentryX/pull/154) 为阶段五草稿 PR，同时带入未随 #150 合入的 E25 收尾提交 `7e6ce1a`。
 
 | 检查 | 本机结果 |
 | --- | --- |
@@ -34,7 +34,7 @@ node --test scripts/test_pad_medication.mjs scripts/test_web_plan_retry.mjs
 ```
 
 - 新增真库用例 [test_care_day08_phase5_postgres.py](../../src/companion/tests/test_care_day08_phase5_postgres.py) 通过：E15 十组边界、E11 角色/状态/幂等/并发/失败恢复、E10 求助建单与去重。
-- Care 与授权范围相关 164 项通过；全量 Python 678 项收集，运行退出码 0。Ruff、Mypy（195 个源文件）、契约快照检查通过；Node 6 项通过。
+- Care 与授权范围相关 164 项通过；合并最新 `dev`（`d8cb651`）后全量 Python 700 项收集，运行退出码 0。Ruff、Mypy（196 个源文件）、契约快照检查通过；Node 6 项通过。
 
 ### E15 分级边界（实际代码计算，非夹具预设）
 
