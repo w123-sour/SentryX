@@ -1,0 +1,50 @@
+{"ts": "2026-12-14T03:54:23.946780+00:00", "kind": "plans_created", "scheduled_at": "2026-12-14T03:56:00+00:00", "slot": "11:56", "plan_a": "plan_bbe87fa6853546ffb4d3d6520784567b", "plan_b": "plan_5e0646c488e34010b295501d0951fad9", "poll_seconds": 30}
+{"ts": "2026-12-14T03:54:23.999314+00:00", "kind": "scheduler_start", "name": "first"}
+{"ts": "2026-12-14T03:54:24.071220+00:00", "kind": "pass", "name": "first", "pass_no": 1, "started_at": "2026-12-14T03:54:23.999314+00:00", "finished_at": "2026-12-14T03:54:24.071220+00:00", "duration_ms": 71}
+{"ts": "2026-12-14T03:54:54.090595+00:00", "kind": "pass", "name": "first", "pass_no": 2, "started_at": "2026-12-14T03:54:54.082425+00:00", "finished_at": "2026-12-14T03:54:54.090595+00:00", "duration_ms": 8}
+{"ts": "2026-12-14T03:55:24.112953+00:00", "kind": "pass", "name": "first", "pass_no": 3, "started_at": "2026-12-14T03:55:24.106242+00:00", "finished_at": "2026-12-14T03:55:24.112953+00:00", "duration_ms": 6}
+{"ts": "2026-12-14T03:55:54.111839+00:00", "kind": "pass", "name": "first", "pass_no": 4, "started_at": "2026-12-14T03:55:54.103906+00:00", "finished_at": "2026-12-14T03:55:54.111839+00:00", "duration_ms": 7}
+{"ts": "2026-12-14T03:56:24.176719+00:00", "kind": "pass", "name": "first", "pass_no": 5, "started_at": "2026-12-14T03:56:24.122118+00:00", "finished_at": "2026-12-14T03:56:24.176719+00:00", "duration_ms": 54}
+{"ts": "2026-12-14T03:56:54.219734+00:00", "kind": "pass", "name": "first", "pass_no": 6, "started_at": "2026-12-14T03:56:54.176928+00:00", "finished_at": "2026-12-14T03:56:54.219734+00:00", "duration_ms": 42}
+{"ts": "2026-12-14T03:57:00.024103+00:00", "kind": "first_call_b", "reminder_id": "8ee648dc03744b66a9fbf0b5ce66fad9", "call_id": "5800df4ec7fb40a0ad5f252b12beb81b"}
+{"ts": "2026-12-14T03:57:00.026642+00:00", "kind": "not_taken_submitted", "status_code": 401, "body": {"data": null, "error": {"code": "UNAUTHENTICATED", "message": "凭证无效或已过期。"}, "trace_id": "62172d56b04b4015b65a75bdde9c8d72"}}
+{"ts": "2026-12-14T03:57:24.265862+00:00", "kind": "pass", "name": "first", "pass_no": 7, "started_at": "2026-12-14T03:57:24.236295+00:00", "finished_at": "2026-12-14T03:57:24.265862+00:00", "duration_ms": 29}
+{"ts": "2026-12-14T03:57:30.038608+00:00", "kind": "plan_b_changed", "medication_label": "改版后药B", "version": 2}
+{"ts": "2026-12-14T03:57:54.322662+00:00", "kind": "pass", "name": "first", "pass_no": 8, "started_at": "2026-12-14T03:57:54.278722+00:00", "finished_at": "2026-12-14T03:57:54.322662+00:00", "duration_ms": 43}
+{"ts": "2026-12-14T03:58:24.366773+00:00", "kind": "pass", "name": "first", "pass_no": 9, "started_at": "2026-12-14T03:58:24.331256+00:00", "finished_at": "2026-12-14T03:58:24.366773+00:00", "duration_ms": 35}
+{"ts": "2026-12-14T03:58:54.423256+00:00", "kind": "pass", "name": "first", "pass_no": 10, "started_at": "2026-12-14T03:58:54.391014+00:00", "finished_at": "2026-12-14T03:58:54.423256+00:00", "duration_ms": 32}
+{"ts": "2026-12-14T03:59:24.471835+00:00", "kind": "pass", "name": "first", "pass_no": 11, "started_at": "2026-12-14T03:59:24.433486+00:00", "finished_at": "2026-12-14T03:59:24.471835+00:00", "duration_ms": 38}
+{"ts": "2026-12-14T03:59:54.513004+00:00", "kind": "pass", "name": "first", "pass_no": 12, "started_at": "2026-12-14T03:59:54.477956+00:00", "finished_at": "2026-12-14T03:59:54.513004+00:00", "duration_ms": 35}
+{"ts": "2026-12-14T04:00:24.562753+00:00", "kind": "pass", "name": "first", "pass_no": 13, "started_at": "2026-12-14T04:00:24.525077+00:00", "finished_at": "2026-12-14T04:00:24.562753+00:00", "duration_ms": 37}
+{"ts": "2026-12-14T04:00:54.604195+00:00", "kind": "pass", "name": "first", "pass_no": 14, "started_at": "2026-12-14T04:00:54.577062+00:00", "finished_at": "2026-12-14T04:00:54.604195+00:00", "duration_ms": 27}
+{"ts": "2026-12-14T04:01:24.659767+00:00", "kind": "pass", "name": "first", "pass_no": 15, "started_at": "2026-12-14T04:01:24.623246+00:00", "finished_at": "2026-12-14T04:01:24.659767+00:00", "duration_ms": 36}
+{"ts": "2026-12-14T04:01:54.695874+00:00", "kind": "pass", "name": "first", "pass_no": 16, "started_at": "2026-12-14T04:01:54.668311+00:00", "finished_at": "2026-12-14T04:01:54.695874+00:00", "duration_ms": 27}
+{"ts": "2026-12-14T04:02:00.020213+00:00", "kind": "scheduler_stop_requested", "at": "2026-12-14T04:02:00.020213+00:00"}
+{"ts": "2026-12-14T04:02:00.020213+00:00", "kind": "scheduler_stop", "name": "first"}
+{"ts": "2026-12-14T04:02:00.020213+00:00", "kind": "scheduler_restart", "at": "2026-12-14T04:02:00.020213+00:00"}
+{"ts": "2026-12-14T04:02:00.020213+00:00", "kind": "scheduler_start", "name": "second"}
+{"ts": "2026-12-14T04:02:00.047816+00:00", "kind": "pass", "name": "second", "pass_no": 1, "started_at": "2026-12-14T04:02:00.020213+00:00", "finished_at": "2026-12-14T04:02:00.047816+00:00", "duration_ms": 27}
+{"ts": "2026-12-14T04:02:30.083637+00:00", "kind": "pass", "name": "second", "pass_no": 2, "started_at": "2026-12-14T04:02:30.050971+00:00", "finished_at": "2026-12-14T04:02:30.083637+00:00", "duration_ms": 32}
+{"ts": "2026-12-14T04:03:00.122627+00:00", "kind": "pass", "name": "second", "pass_no": 3, "started_at": "2026-12-14T04:03:00.089527+00:00", "finished_at": "2026-12-14T04:03:00.122627+00:00", "duration_ms": 33}
+{"ts": "2026-12-14T04:03:30.171006+00:00", "kind": "pass", "name": "second", "pass_no": 4, "started_at": "2026-12-14T04:03:30.140616+00:00", "finished_at": "2026-12-14T04:03:30.171006+00:00", "duration_ms": 30}
+{"ts": "2026-12-14T04:04:00.214414+00:00", "kind": "pass", "name": "second", "pass_no": 5, "started_at": "2026-12-14T04:04:00.179849+00:00", "finished_at": "2026-12-14T04:04:00.214414+00:00", "duration_ms": 34}
+{"ts": "2026-12-14T04:04:30.250147+00:00", "kind": "pass", "name": "second", "pass_no": 6, "started_at": "2026-12-14T04:04:30.219662+00:00", "finished_at": "2026-12-14T04:04:30.250147+00:00", "duration_ms": 30}
+{"ts": "2026-12-14T04:05:00.286094+00:00", "kind": "pass", "name": "second", "pass_no": 7, "started_at": "2026-12-14T04:05:00.255853+00:00", "finished_at": "2026-12-14T04:05:00.286094+00:00", "duration_ms": 30}
+{"ts": "2026-12-14T04:05:30.320004+00:00", "kind": "pass", "name": "second", "pass_no": 8, "started_at": "2026-12-14T04:05:30.288596+00:00", "finished_at": "2026-12-14T04:05:30.320004+00:00", "duration_ms": 31}
+{"ts": "2026-12-14T04:06:00.373887+00:00", "kind": "pass", "name": "second", "pass_no": 9, "started_at": "2026-12-14T04:06:00.334706+00:00", "finished_at": "2026-12-14T04:06:00.373887+00:00", "duration_ms": 39}
+{"ts": "2026-12-14T04:06:30.411902+00:00", "kind": "pass", "name": "second", "pass_no": 10, "started_at": "2026-12-14T04:06:30.382562+00:00", "finished_at": "2026-12-14T04:06:30.411902+00:00", "duration_ms": 29}
+{"ts": "2026-12-14T04:07:00.453642+00:00", "kind": "pass", "name": "second", "pass_no": 11, "started_at": "2026-12-14T04:07:00.418198+00:00", "finished_at": "2026-12-14T04:07:00.453121+00:00", "duration_ms": 34}
+{"ts": "2026-12-14T04:07:30.491573+00:00", "kind": "pass", "name": "second", "pass_no": 12, "started_at": "2026-12-14T04:07:30.461602+00:00", "finished_at": "2026-12-14T04:07:30.491573+00:00", "duration_ms": 29}
+{"ts": "2026-12-14T04:08:00.540706+00:00", "kind": "pass", "name": "second", "pass_no": 13, "started_at": "2026-12-14T04:08:00.512957+00:00", "finished_at": "2026-12-14T04:08:00.540706+00:00", "duration_ms": 27}
+{"ts": "2026-12-14T04:08:30.582405+00:00", "kind": "pass", "name": "second", "pass_no": 14, "started_at": "2026-12-14T04:08:30.554439+00:00", "finished_at": "2026-12-14T04:08:30.582405+00:00", "duration_ms": 27}
+{"ts": "2026-12-14T04:09:00.600087+00:00", "kind": "pass", "name": "second", "pass_no": 15, "started_at": "2026-12-14T04:09:00.570845+00:00", "finished_at": "2026-12-14T04:09:00.600087+00:00", "duration_ms": 29}
+{"ts": "2026-12-14T04:09:30.652021+00:00", "kind": "pass", "name": "second", "pass_no": 16, "started_at": "2026-12-14T04:09:30.613690+00:00", "finished_at": "2026-12-14T04:09:30.652021+00:00", "duration_ms": 38}
+{"ts": "2026-12-14T04:10:00.690567+00:00", "kind": "pass", "name": "second", "pass_no": 17, "started_at": "2026-12-14T04:10:00.662881+00:00", "finished_at": "2026-12-14T04:10:00.690567+00:00", "duration_ms": 27}
+{"ts": "2026-12-14T04:10:30.725904+00:00", "kind": "pass", "name": "second", "pass_no": 18, "started_at": "2026-12-14T04:10:30.698072+00:00", "finished_at": "2026-12-14T04:10:30.725904+00:00", "duration_ms": 27}
+{"ts": "2026-12-14T04:11:00.792935+00:00", "kind": "pass", "name": "second", "pass_no": 19, "started_at": "2026-12-14T04:11:00.749928+00:00", "finished_at": "2026-12-14T04:11:00.792935+00:00", "duration_ms": 43}
+{"ts": "2026-12-14T04:11:30.826634+00:00", "kind": "pass", "name": "second", "pass_no": 20, "started_at": "2026-12-14T04:11:30.813185+00:00", "finished_at": "2026-12-14T04:11:30.826634+00:00", "duration_ms": 13}
+{"ts": "2026-12-14T04:11:40.021596+00:00", "kind": "plan_c_created", "plan_c": "plan_64f710092dbe48cabad6982b56d35f20", "scheduled_at": "2026-12-14T03:56:00+00:00"}
+{"ts": "2026-12-14T04:12:00.881158+00:00", "kind": "pass", "name": "second", "pass_no": 21, "started_at": "2026-12-14T04:12:00.843886+00:00", "finished_at": "2026-12-14T04:12:00.881158+00:00", "duration_ms": 37}
+{"ts": "2026-12-14T04:12:30.911674+00:00", "kind": "pass", "name": "second", "pass_no": 22, "started_at": "2026-12-14T04:12:30.892096+00:00", "finished_at": "2026-12-14T04:12:30.911674+00:00", "duration_ms": 19}
+{"ts": "2026-12-14T04:13:00.015480+00:00", "kind": "scheduler_stop", "name": "second"}
+{"ts": "2026-12-14T04:13:00.907286+00:00", "kind": "summary_written", "path": "var\\evidence\\m08-r1-summary.json"}
