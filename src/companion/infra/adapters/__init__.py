@@ -6,10 +6,15 @@ from companion.config import Settings
 from companion.infra.adapters.asr import MockAsrAdapter
 from companion.infra.adapters.base import (
     AsrAdapter,
+    EmbeddingAdapter,
     HisAdapter,
     MediaAdapter,
     NotificationAdapter,
     TtsAdapter,
+)
+from companion.infra.adapters.embedding import (
+    MockEmbeddingAdapter,
+    OpenAICompatibleEmbeddingAdapter,
 )
 from companion.infra.adapters.his import MockHisAdapter
 from companion.infra.adapters.media import MockMediaAdapter
@@ -53,13 +58,26 @@ def get_media_adapter(settings: Settings) -> MediaAdapter:
     raise _not_implemented("MediaAdapter")
 
 
+def get_embedding_adapter(settings: Settings) -> EmbeddingAdapter:
+    if settings.embedding_adapter == "mock":
+        return MockEmbeddingAdapter()
+    return OpenAICompatibleEmbeddingAdapter(
+        base_url=settings.embedding_base_url,
+        api_key=settings.embedding_api_key,
+        model=settings.embedding_model,
+        timeout_ms=settings.embedding_timeout_ms,
+    )
+
+
 __all__ = [
     "AsrAdapter",
+    "EmbeddingAdapter",
     "HisAdapter",
     "MediaAdapter",
     "NotificationAdapter",
     "TtsAdapter",
     "get_asr_adapter",
+    "get_embedding_adapter",
     "get_his_adapter",
     "get_media_adapter",
     "get_notification_adapter",
