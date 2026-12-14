@@ -47,8 +47,11 @@ def script() -> ScriptDirectory:
 
 
 def test_revision_chain_is_single_head(script: ScriptDirectory) -> None:
-    """版本链必须是 0001 → … → 0012 → 0013 单 head。"""
-    assert script.get_heads() == ["0013_health_records_care_columns"]
+    """版本链必须是 0001 → … → 0013 → 0014 单 head。"""
+    assert script.get_heads() == ["0014_call_records"]
+    assert script.get_revision("0014_call_records").down_revision == (
+        "0013_health_records_care_columns"
+    )
     assert script.get_revision("0002_add_room_no").down_revision == "0001_initial"
     assert script.get_revision("0003_platform_contract").down_revision == "0002_add_room_no"
     rev4 = script.get_revision("0004_platform_legacy_relax")

@@ -96,6 +96,20 @@ class DeviceChannel:
     cancelled: set[str] = field(default_factory=set)
 
 
+@dataclass
+class BridgeChannel:
+    """真人通话的一路信令通道：到 8765 的 WS，login 用 (role, actor_id)。"""
+
+    role: str
+    actor_id: str
+    room_id: str
+    uid: str
+    ws: Any
+    answer: asyncio.Future[str] | None = None
+    reader: asyncio.Task[None] | None = None
+    closed: bool = False
+
+
 class SpeechRuntime:
     """实现 SignalingPort，并提供 RTC 协商与信令代理所需的底层能力。"""
 
@@ -118,6 +132,19 @@ class SpeechRuntime:
         self.on_call_response = on_call_response
         self._channels: dict[str, DeviceChannel] = {}
         self._owners: dict[str, str] = {}
+        # 真人通话桥接通道：key=(role, actor_id)，与设备 ASR 通道完全隔离。
+        # 一条到 8765 的 WS，每条独立 login（role=device/staff），offer 带 room_id。
+        self._bridge_channels: dict[tuple[str, str], Any] = {}
+        self._bridge_lock = asyncio.Lock()
+        # 真人通话 ICE 候选暂存：浏览器 setLocalDescription 后几毫秒就吐首批 candidate，
+        # 而 /rtc/bridge/offer 还要连 8765 并 login 才能建好通道。这段时间到达的
+        # candidate 若直接 404 丢弃，对端 ICE 永远配不上（实测护工腿 19 秒后
+        # transport_error 掉线）。先存这里，通道建好、发完 offer 后按序补发。
+        self._pending_bridge_ice: dict[
+            tuple[str, str], list[tuple[str, dict[str, Any], float]]
+        ] = {}
+        # 护工来电通知 WS：staff_id → WebSocket。真人通话用，与设备通道隔离。
+        self._staff_sockets: dict[str, Any] = {}
         # G3：每设备最后一条未终态来电（call.requested.v1 信封）。
         # 响铃中断线重连后按原 call_id 回放；回执/过期/换绑/撤销时清除。
         self._pending_calls: dict[str, dict[str, Any]] = {}
@@ -712,6 +739,196 @@ class SpeechRuntime:
             return True
         return False
 
+    # ---------- 真人通话桥接（human_staff） ----------
+
+    def online_staff_ids(self) -> list[str]:
+        return list(self._staff_sockets)
+
+    def attach_staff_socket(self, staff_id: str, socket: Any) -> None:
+        self._staff_sockets[staff_id] = socket
+
+    def detach_staff_socket(self, staff_id: str, socket: Any) -> None:
+        if self._staff_sockets.get(staff_id) is socket:
+            self._staff_sockets.pop(staff_id, None)
+
+    async def push_staff_event(self, staff_id: str, event: dict[str, Any]) -> bool:
+        """把真人通话来电推给在线护工；离线返回 False 由 care 侧决定转单。"""
+        socket = self._staff_sockets.get(staff_id)
+        if socket is None:
+            LOG.info("护工来电跳过——staff 离线 staff_id=%s", staff_id)
+            return False
+        with suppress(Exception):
+            await socket.send_text(json.dumps(event, ensure_ascii=False))
+            LOG.info("护工来电推送成功 staff_id=%s event=%s", staff_id, event.get("event_type"))
+            return True
+        LOG.warning("护工来电推送失败 staff_id=%s", staff_id)
+        return False
+
+    async def _bridge_login(self, ws: Any, uid: str, role: str) -> None:
+        await ws.send(json.dumps({"type": "login", "device_code": uid, "role": role}))
+        deadline = time.monotonic() + self.config.connect_timeout_s
+        while (remaining := deadline - time.monotonic()) > 0:
+            try:
+                raw = await asyncio.wait_for(ws.recv(), timeout=remaining)
+            except TimeoutError as exc:
+                raise SpeechError("SPEECH_UNAVAILABLE", "课堂信令登录超时") from exc
+            msg = json.loads(raw)
+            if msg.get("type") == "login_ok":
+                return
+            if msg.get("type") == "error":
+                raise SpeechError("SPEECH_LOGIN", f"课堂拒绝登录：{msg.get('reason')}")
+        raise SpeechError("SPEECH_LOGIN", "课堂信令登录超时")
+
+    async def _bridge_read(self, channel: BridgeChannel) -> None:
+        """读 8765 的 answer/candidate：answer 回填 future，candidate 透传给前端。"""
+        try:
+            async for raw in channel.ws:
+                msg = json.loads(raw)
+                if msg.get("type") == "answer" and channel.answer and not channel.answer.done():
+                    channel.answer.set_result(str(msg.get("sdp") or ""))
+                    continue
+                if msg.get("type") == "error" and channel.answer and not channel.answer.done():
+                    channel.answer.set_exception(self._classify_error(msg))
+                    continue
+                # 真人通话没有业务回执钩子：candidate 等控制帧原样透传给前端 WS（若有）
+        except Exception:
+            if channel.answer and not channel.answer.done():
+                channel.answer.set_exception(SpeechError("SPEECH_UNAVAILABLE", "课堂信令连接断开"))
+        finally:
+            channel.closed = True
+
+    async def bridge_offer(self, role: str, actor_id: str, room_id: str, sdp: str) -> str:
+        """把真人通话 offer 转到 8765；8765 按 room_id 建桥接 leg，不接 ASR。"""
+        if role not in ("device", "staff"):
+            raise SpeechError("SPEECH_FORBIDDEN", "真人通话仅支持 device/staff 角色")
+        key = (role, actor_id)
+        async with self._bridge_lock:
+            if self._closed:
+                raise SpeechError("SPEECH_UNAVAILABLE", "语音运行时已关闭")
+            channel = self._bridge_channels.get(key)
+            if channel is None or channel.closed:
+                uid = f"{role}-{actor_id}"
+                ws = await self._connect(self.config.signaling_url)
+                await self._bridge_login(ws, uid, role)
+                channel = BridgeChannel(
+                    role=role, actor_id=actor_id, room_id=room_id, uid=uid, ws=ws
+                )
+                channel.reader = asyncio.create_task(self._bridge_read(channel))
+                self._bridge_channels[key] = channel
+            elif channel.room_id != room_id:
+                raise SpeechError("SESSION_FORBIDDEN", "同一身份不能在两个通话房间里")
+        if channel.answer is not None and not channel.answer.done():
+            raise SpeechError("RTC_BUSY", "该身份已有待完成的协商")
+        channel.answer = asyncio.get_running_loop().create_future()
+        await channel.ws.send(
+            json.dumps(
+                {
+                    "type": "offer",
+                    "from": channel.uid,
+                    "to": room_id,
+                    "room_id": room_id,
+                    "role": role,
+                    "sdp": sdp,
+                }
+            )
+        )
+        try:
+            # 补发 offer 在途期间暂存的 candidate。必须排在 offer 之后：
+            # 8765 按到达顺序处理，offer 处理完才把 bridge 赋值，提前到的会被丢弃。
+            await self._flush_bridge_ice(key, room_id, channel)
+            return await asyncio.wait_for(channel.answer, timeout=self.config.request_timeout_s)
+        except TimeoutError as exc:
+            raise SpeechError("RTC_TIMEOUT", "课堂 8 秒内未返回 answer") from exc
+        finally:
+            channel.answer = None
+
+    async def bridge_ice(
+        self, role: str, actor_id: str, room_id: str, candidate: dict[str, Any]
+    ) -> None:
+        key = (role, actor_id)
+        channel = self._bridge_channels.get(key)
+        if channel is None or channel.closed:
+            # 通道还没建好（offer 在途）：暂存，等 bridge_offer 建好后补发。
+            # 不能直接 404——首批 candidate 丢了 ICE 就永远配不上对端。
+            self._stash_bridge_ice(key, room_id, candidate)
+            return
+        if channel.room_id != room_id:
+            raise SpeechError("SESSION_NOT_FOUND", "通话房间不存在或已结束")
+        await channel.ws.send(
+            json.dumps(
+                {
+                    "type": "candidate",
+                    "from": channel.uid,
+                    "to": room_id,
+                    "candidate": candidate,
+                }
+            )
+        )
+
+    def _stash_bridge_ice(
+        self, key: tuple[str, str], room_id: str, candidate: dict[str, Any]
+    ) -> None:
+        """offer 尚未建好通道时先存 candidate；每身份最多留 16 条，避免无人接听时堆积。"""
+        bucket = self._pending_bridge_ice.setdefault(key, [])
+        bucket.append((room_id, candidate, asyncio.get_running_loop().time()))
+        if len(bucket) > 16:
+            del bucket[: len(bucket) - 16]
+
+    async def _flush_bridge_ice(
+        self, key: tuple[str, str], room_id: str, channel: BridgeChannel
+    ) -> None:
+        """通道建好后补发暂存的 candidate；跨房间与超过 30 秒的旧候选直接丢弃。"""
+        bucket = self._pending_bridge_ice.pop(key, [])
+        now = asyncio.get_running_loop().time()
+        for rid, candidate, ts in bucket:
+            if rid != room_id or now - ts > 30.0:
+                continue
+            with suppress(Exception):
+                await channel.ws.send(
+                    json.dumps(
+                        {
+                            "type": "candidate",
+                            "from": channel.uid,
+                            "to": room_id,
+                            "candidate": candidate,
+                        }
+                    )
+                )
+
+    async def bridge_close(self, role: str, actor_id: str, room_id: str) -> None:
+        key = (role, actor_id)
+        self._pending_bridge_ice.pop(key, None)
+        channel = self._bridge_channels.pop(key, None)
+        if channel is None:
+            return
+        with suppress(Exception):
+            await channel.ws.send(
+                json.dumps(
+                    {"type": "hangup", "from": channel.uid, "to": room_id, "room_id": room_id}
+                )
+            )
+        await self._close_bridge_channel(channel)
+
+    async def _close_bridge_channel(self, channel: BridgeChannel) -> None:
+        if channel.closed:
+            return
+        channel.closed = True
+        if channel.reader is not None:
+            channel.reader.cancel()
+        with suppress(Exception):
+            await channel.ws.send(
+                json.dumps(
+                    {
+                        "type": "hangup",
+                        "from": channel.uid,
+                        "to": channel.room_id,
+                        "room_id": channel.room_id,
+                    }
+                )
+            )
+        with suppress(Exception):
+            await channel.ws.close()
+
     async def aclose(self) -> None:
         """幂等关闭；构造后从未建连时也必须安全返回。"""
         if self._closed:
@@ -720,6 +937,9 @@ class SpeechRuntime:
         for channel in list(self._channels.values()):
             with suppress(Exception):
                 await self._close_channel(channel, "shutdown")
+        for channel in list(self._bridge_channels.values()):
+            await self._close_bridge_channel(channel)
+        self._pending_bridge_ice.clear()
         # E13：等待撤销触发的后台重试任务收尾，避免遗留任务回调已释放的资源
         if self._close_retries:
             await asyncio.gather(*list(self._close_retries), return_exceptions=True)

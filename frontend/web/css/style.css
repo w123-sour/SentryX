@@ -358,3 +358,9 @@ a { color: var(--brand-strong); }
     .order-cards { display: flex; }
     .order-table { display: none; }
 }
+/* ---------- 真人来电（紧急帮助） ---------- */
+.incoming-call { position: fixed; inset: 0; z-index: 1000; display: flex; align-items: center; justify-content: center; background: rgba(0,0,0,.35); }
+.incoming-call-card { background: var(--surface); border: 1px solid var(--line-strong); border-radius: 16px; padding: 28px 32px; min-width: 320px; text-align: center; box-shadow: 0 12px 40px rgba(0,0,0,.2); }
+.incoming-call-title { font-size: 20px; font-weight: 600; color: var(--ink); margin-bottom: 8px; }
+.incoming-call-sub { font-size: 14px; color: var(--ink-2); margin-bottom: 22px; }
+.incoming-call-actions { display: flex; gap: 12px; justify-content: center; }

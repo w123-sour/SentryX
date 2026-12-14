@@ -5,7 +5,9 @@ import json
 from pathlib import Path
 
 from companion.contracts.events import (
+    CallConnected,
     CallDelivery,
+    CallEnded,
     CallRequested,
     CallResponse,
     SpeechCancel,
@@ -25,6 +27,8 @@ def main() -> None:
         CallRequested,
         CallResponse,
         CallDelivery,
+        CallConnected,
+        CallEnded,
         SpeechTranscript,
         SpeechCancel,
         SpeechPlayback,
