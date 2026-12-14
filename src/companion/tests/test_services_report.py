@@ -751,3 +751,66 @@ async def test_report_synthesizes_via_edge_tts_adapter() -> None:
     )
     assert isinstance(report, DailyReport) and report.audio_url is not None
     assert seen == [(report.summary, DEFAULT_VOICE_ID)]
+
+
+# ---------------------------------------------------------------------------
+# Day08 红测段二：E20 取证（Day02 裁决排期）——旧日报音频 URL 解绑后立即失效
+# 口径：token 只证身份不授内容权，/report-audio 每请求重查家属-长者绑定；
+# 解绑即 403 不出字节，旧链接绝不因"曾经有权限"残留可播。
+# 全链路走真实 create_app + 内存平台（memory_platform）+ 真实 ReportService。
+# ---------------------------------------------------------------------------
+
+from httpx import ASGITransport, AsyncClient  # noqa: E402
+
+from companion.main import create_app  # noqa: E402
+from companion.services.repos import MediaRepo  # noqa: E402
+from companion.tests.platform_fakes import memory_platform  # noqa: E402
+
+
+async def test_old_audio_url_denied_after_unbind() -> None:
+    """E20 取证：家属解绑后，解绑前拿到的日报音频 URL 立即失效（403 不出字节）。
+
+    对照组先行：绑定有效时同一 URL 可取真字节；解绑后同 URL 被每请求
+    绑定重查拒绝——"token 只证身份不授内容权"落在端点行为上。
+    """
+    store, authorizer, platform_port = memory_platform()
+    services_port = ServicesPort(
+        repo=MediaRepo(),
+        reports=ReportService(
+            repo=DailyReportRepo(), care=FakeCareGateway(DAILY_FACTS), tts=RecordingTts()
+        ),
+        authorizer=authorizer,
+    )
+    app = create_app(
+        authorizer=authorizer,
+        domain_ports={"platform": platform_port, "services": services_port},
+        # /report-audio 只在显式给密钥时注册（与 ReportService 同一 Settings 密钥事实源）
+        stream_jwt_secret=Settings().stream_jwt_secret,
+    )
+    async with AsyncClient(transport=ASGITransport(app=app), base_url="https://test") as client:
+        login_resp = await client.post(
+            "/api/v1/auth/login", json={"username": "family_demo_a", "password": "teach-family"}
+        )
+        assert login_resp.status_code == 200, login_resp.text
+        headers = {"Authorization": f"Bearer {login_resp.json()['data']['access_token']}"}
+        report_resp = await client.get(
+            "/api/v1/family/reports/daily",
+            headers=headers,
+            params={"elder_id": ELDER_ID, "business_date": DATE_WITH_FACTS.isoformat()},
+        )
+        assert report_resp.status_code == 200, report_resp.text
+        audio_url = report_resp.json()["data"]["audio_url"]
+        assert audio_url  # 有事实 + TTS 成功 → ready 带音频
+        # 对照组：绑定有效时旧 URL 可取真字节
+        ok = await client.get(audio_url)
+        assert ok.status_code == 200, f"{ok.status_code} {ok.text}"
+        assert ok.content == b"<tts-audio>"
+        # 解绑（revoke_access_binding 即时生效）
+        binding = await store.get_active_binding_for("family_demo_a")
+        assert binding is not None
+        await store.revoke_access_binding(binding["binding_id"])
+        # E20 取证：同一 URL 立即 403，不因曾有权限残留可播
+        denied = await client.get(audio_url)
+        assert denied.status_code == 403
+        error = denied.json()["error"]
+        assert error["code"] == "FORBIDDEN" and error["message"] == "NO_ACTIVE_BINDING"
