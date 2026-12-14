@@ -1,0 +1,176 @@
+/**
+ * 护工真人通话：来电 WS 监听 + 响铃 + 接听（WebRTC）/ 拒接 / 挂断。
+ *
+ * 与长者端对称：SDP 走 /rtc/bridge/*，音频走 WebRTC 直连同套 8765 桥接房间。
+ * 接听/拒接回执走 POST /api/v1/calls/{call_id}/finish（staff 角色）。
+ * 本模块只处理 staff 角色；登录态由 app.js 的 state 提供。
+ */
+import { getToken, newIdempotencyKey } from './api.js';
+import { el } from './ui.js';
+
+let ws = null;
+let active = null; // { callId, roomId, elderId, pc, stream }
+let onRing = null;
+
+function closeActive(status, reason) {
+    if (!active) return;
+    const call = active;
+    active = null;
+    try {
+        call.stream?.getTracks().forEach(t => t.stop());
+        call.pc?.getSenders().forEach(s => s.track?.stop());
+        call.pc?.close();
+        // 远端音轨的 <audio> 也要停，否则挂断后还在外放
+        const audio = document.getElementById('call-remote-audio');
+        if (audio) { audio.pause(); audio.srcObject = null; audio.remove(); }
+    } catch { /* 已关闭 */ }
+    const body = { call_id: call.callId, status, end_reason: reason };
+    // request 会按端点自动带幂等键；这里显式给一个，保证重试不重复落档
+    import('./api.js').then(({ request }) => {
+        request(`/api/v1/calls/${encodeURIComponent(call.callId)}/finish`, {
+            method: 'POST',
+            body,
+            idempotencyKey: newIdempotencyKey('call-finish'),
+        }).catch(() => {});
+    });
+    removeRing();
+}
+
+function removeRing() {
+    document.getElementById('incoming-call')?.remove();
+}
+
+function renderRing(payload) {
+    removeRing();
+    const box = el('div', { id: 'incoming-call', class: 'incoming-call' },
+        el('div', { class: 'incoming-call-card' },
+            el('div', { class: 'incoming-call-title' }, '紧急通话'),
+            el('div', { class: 'incoming-call-sub' },
+                '长者请求通话',
+                payload.caller_id ? ` · ${payload.caller_id}` : '',
+            ),
+            el('div', { class: 'incoming-call-actions' },
+                el('button', { class: 'btn btn-primary', id: 'call-answer' }, '接听'),
+                el('button', { class: 'btn', id: 'call-decline' }, '拒接'),
+            ),
+        ),
+    );
+    document.body.append(box);
+    box.querySelector('#call-decline').onclick = () => {
+        closeActive('declined', 'user_declined');
+    };
+    box.querySelector('#call-answer').onclick = () => answer(payload);
+    onRing?.();
+}
+
+async function answer(payload) {
+    const callId = payload.call_id;
+    const roomId = payload.room_id;
+    try {
+        const stream = await navigator.mediaDevices.getUserMedia({
+            audio: { channelCount: 1, echoCancellation: true, noiseSuppression: true },
+        });
+        const pc = new RTCPeerConnection({ iceServers: [] });
+        stream.getTracks().forEach(t => pc.addTrack(t, stream));
+        const { request } = await import('./api.js');
+        // 候选排队后再发：offer 在途时 companion 还没建好 8765 通道，提前发的会被 404 丢弃
+        // （首批候选丢了 ICE 就永远配不上对端，表现为"接通了但没声音"）。
+        const queuedIce = [];
+        let iceReady = false;
+        const sendIce = candidate => request('/rtc/bridge/ice', {
+            method: 'POST',
+            body: { room_id: roomId, candidate },
+        }).catch(() => {});
+        pc.onicecandidate = ev => {
+            if (!ev.candidate) return;
+            // 浏览器 toJSON() 带 usernameFragment，后端 Candidate extra=forbid，先剔掉
+            const { usernameFragment, ...clean } = ev.candidate.toJSON();
+            if (iceReady) sendIce(clean); else queuedIce.push(clean);
+        };
+        // 接对端（长者）音轨并外放：streams[0] 可能为空，用 ev.track 兜底组流。
+        pc.ontrack = ev => {
+            const remote = ev.streams?.[0] || new MediaStream([ev.track]);
+            let audio = document.getElementById('call-remote-audio');
+            if (!audio) {
+                audio = document.createElement('audio');
+                audio.id = 'call-remote-audio';
+                audio.autoplay = true;
+                document.body.appendChild(audio);
+            }
+            audio.srcObject = remote;
+            audio.play().catch(() => {});
+        };
+        active = { callId, roomId, elderId: payload.caller_id, pc, stream };
+        const offer = await pc.createOffer();
+        await pc.setLocalDescription(offer);
+        const ans = await request('/rtc/bridge/offer', {
+            method: 'POST',
+            body: { sdp: pc.localDescription.sdp, room_id: roomId, type: 'offer' },
+        });
+        // 通道已建好：把排队期间攒下的候选按序补发
+        iceReady = true;
+        queuedIce.splice(0).forEach(sendIce);
+        await pc.setRemoteDescription({ type: 'answer', sdp: ans.sdp });
+        // 回执只负责落档：失败不该拆掉已经连通的通话（通话可用优先于记录完整）。
+        await request(`/api/v1/calls/${encodeURIComponent(callId)}/finish`, {
+            method: 'POST',
+            body: { call_id: callId, status: 'accepted' },
+            idempotencyKey: newIdempotencyKey('call-answer'),
+        }).catch(err => console.warn('[call] 接听回执提交失败（通话继续）', err));
+        removeRing();
+        showTalking(callId);
+    } catch (err) {
+        // 失败必须看得见：静默 catch 会让「点接听没反应」无从排查
+        console.error('[call] 接听失败', err);
+        closeActive('busy', 'transport_error');
+        showCallError(err);
+    }
+}
+
+function showCallError(err) {
+    removeRing();
+    const box = el('div', { id: 'incoming-call', class: 'incoming-call' },
+        el('div', { class: 'incoming-call-card' },
+            el('div', { class: 'incoming-call-title' }, '接听失败'),
+            el('div', { class: 'incoming-call-sub' }, err?.message || String(err)),
+        ),
+    );
+    document.body.append(box);
+    setTimeout(removeRing, 8000);
+}
+
+function showTalking(callId) {
+    removeRing();
+    const box = el('div', { id: 'incoming-call', class: 'incoming-call' },
+        el('div', { class: 'incoming-call-card' },
+            el('div', { class: 'incoming-call-title' }, '通话中'),
+            el('div', { class: 'incoming-call-sub' }, callId),
+            el('div', { class: 'incoming-call-actions' },
+                el('button', { class: 'btn', id: 'call-hangup' }, '挂断'),
+            ),
+        ),
+    );
+    document.body.append(box);
+    box.querySelector('#call-hangup').onclick = () => closeActive('ended', 'hangup_staff');
+}
+
+export function startCallListener({ actorId, onRing: ringCb }) {
+    if (!actorId) return;
+    onRing = ringCb || null;
+    if (ws && ws.readyState <= WebSocket.OPEN) return;
+    const scheme = location.protocol === 'https:' ? 'wss:' : 'ws:';
+    const token = encodeURIComponent(getToken());
+    ws = new WebSocket(`${scheme}//${location.host}/ws/calls/${encodeURIComponent(actorId)}?token=${token}`);
+    ws.onmessage = ev => {
+        let msg;
+        try { msg = JSON.parse(ev.data); } catch { return; }
+        if (msg.event_type === 'call.requested.v1' && msg.payload?.purpose === 'human_staff') {
+            renderRing(msg.payload);
+        }
+    };
+    ws.onclose = () => {
+        ws = null;
+        // 断线重连：只在仍以 staff 身份登录时重试
+        if (getToken()) setTimeout(() => startCallListener({ actorId, onRing: ringCb }), 3000);
+    };
+}

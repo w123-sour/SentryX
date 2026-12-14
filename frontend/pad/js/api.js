@@ -214,3 +214,33 @@ export function rtcIce(sessionId, candidate) {
 export function rtcClose(sessionId) {
     return api(`/rtc/session/${encodeURIComponent(sessionId)}`, { method: 'DELETE' });
 }
+
+// ---- 真人通话（紧急帮助：长者 ↔ 护工）----
+/** 发起通话：返回 {call_id, room_id, status:'ringing'} */
+export function startHumanCall(elderId, staffId, key) {
+    return api('/api/v1/calls', {
+        method: 'POST',
+        body: { elder_id: elderId, staff_id: staffId },
+        idempotencyKey: key || newKey('call'),
+    });
+}
+/** 真人通话的 SDP 协商：BridgeOfferIn {sdp, room_id, type} */
+export function bridgeOffer(sdp, roomId) {
+    return api('/rtc/bridge/offer', { method: 'POST', body: { sdp, room_id: roomId, type: 'offer' } });
+}
+export function bridgeIce(roomId, candidate) {
+    // 浏览器 toJSON() 会带 usernameFragment，契约 Candidate 是 extra=forbid，必须剔掉
+    const { usernameFragment, ...clean } = candidate || {};
+    return api('/rtc/bridge/ice', { method: 'POST', body: { room_id: roomId, candidate: clean } });
+}
+export function bridgeClose(roomId) {
+    return api(`/rtc/bridge/${encodeURIComponent(roomId)}`, { method: 'DELETE' });
+}
+/** 结束/回执：CallFinishIn {call_id, status, end_reason?} */
+export function finishHumanCall(callId, status, key, extra = {}) {
+    return api(`/api/v1/calls/${encodeURIComponent(callId)}/finish`, {
+        method: 'POST',
+        body: { call_id: callId, status, ...extra },
+        idempotencyKey: key || newKey('call-finish'),
+    });
+}
