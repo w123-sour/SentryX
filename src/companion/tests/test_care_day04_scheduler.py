@@ -4,7 +4,7 @@ import asyncio
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
 from dataclasses import dataclass
-from datetime import date, timedelta
+from datetime import date, datetime, timedelta
 from uuid import uuid4
 
 import pytest
@@ -104,8 +104,8 @@ class SchedulerSimulation:
             payload=CallDeliveryPayload(call_id=call.payload.call_id, status=status, reason=reason),
         )
 
-    async def tick(self) -> None:
-        await run_once(
+    async def tick(self) -> datetime | None:
+        return await run_once(
             clock=self.clock,
             repository=self.repository,
             resolve_device=self.resolve_device,
@@ -151,6 +151,33 @@ async def test_repeated_ticks_at_plan_time_publish_once(simulation: SchedulerSim
     assert call.payload.reference_id == reminder.reminder_id
     assert call.payload.device_id == simulation.device_id
     assert not simulation.repository.orders
+
+
+async def test_scheduler_reports_next_wake_at_call_boundary(
+    simulation: SchedulerSimulation,
+) -> None:
+    assert await simulation.tick() == T + timedelta(minutes=5)
+
+
+async def test_scheduler_wakes_at_deadline_without_poll_delay(
+    simulation: SchedulerSimulation,
+) -> None:
+    for minute in (0, 5, 10):
+        simulation.clock.now = T + timedelta(minutes=minute)
+        await simulation.tick()
+
+    simulation.clock.now = T + timedelta(minutes=14, seconds=50)
+    assert await simulation.tick() == T + timedelta(minutes=15)
+
+
+async def test_scheduler_returns_no_wake_after_escalation(
+    simulation: SchedulerSimulation,
+) -> None:
+    simulation.clock.now = T + timedelta(minutes=15)
+
+    assert await simulation.tick() is None
+    (reminder,) = simulation.repository.reminders.values()
+    assert reminder.state == "escalated"
 
 
 async def test_calls_keep_original_snapshot_after_plan_edit(

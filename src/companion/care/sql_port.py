@@ -3,8 +3,10 @@
 from collections.abc import Awaitable, Callable
 from datetime import datetime
 
+from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
+from companion.care.api import ConfirmIn, HealthIn
 from companion.care.confirmation import ReminderConfirmationPort
 from companion.care.plan_changes import PlanChangeRequestPort
 from companion.care.sql_calls import SqlCallRecords
@@ -23,7 +25,8 @@ from companion.care.work_orders import (
     WorkOrderCreatePort,
 )
 from companion.contracts.ports import AuthContext, DomainPort
-from companion.platform.http import unavailable
+from companion.domain.models import ReminderCallAttempt
+from companion.platform.http import ContractError, unavailable
 
 
 class PostgresCareWrites:
@@ -122,4 +125,19 @@ class PostgresCareWrites:
         port = self._ports.get(operation)
         if port is None:
             raise unavailable()
+        body = arguments.get("body")
+        if isinstance(body, (ConfirmIn, HealthIn)) and body.thread_id.startswith("med-"):
+            # A device can have multiple simultaneous reminders. Never use one
+            # call's thread for a different reminder or a health questionnaire.
+            if isinstance(body, HealthIn):
+                raise ContractError(403, "FORBIDDEN", "用药来电会话不能提交健康记录。")
+            async with self.reminders.sessions() as session:
+                match = await session.scalar(
+                    select(ReminderCallAttempt.call_id).where(
+                        ReminderCallAttempt.call_id == body.thread_id.removeprefix("med-"),
+                        ReminderCallAttempt.reminder_id == body.reminder_id,
+                    )
+                )
+            if match is None:
+                raise ContractError(403, "FORBIDDEN", "来电与提醒不匹配。")
         return await port.execute(operation, actor, arguments)

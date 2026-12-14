@@ -160,7 +160,9 @@ export function confirmMedication(elderId, planId, reminderId, result, threadId,
     });
 }
 /** Page[Plan]（device 可读本人计划） */
-export function listPlans(elderId) { return api(`/api/v1/elders/${elderId}/medications?limit=100`); }
+export function listPlans(elderId, offset = 0) {
+    return api(`/api/v1/elders/${elderId}/medications?limit=100&offset=${offset}`);
+}
 
 // ---- 健康自报（device）----
 /** HealthIn {thread_id, systolic?, diastolic?, sleep_hours?, mood?, chief_complaint?} → HealthRecord */

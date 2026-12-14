@@ -42,8 +42,9 @@ class ReminderJob:
     async def _run(self) -> None:
         while True:
             trace_id = uuid4().hex
+            wake: datetime | None = None
             try:
-                await run_once(
+                wake = await run_once(
                     clock=self.clock,
                     repository=self.repository,
                     resolve_device=self.resolve_device,
@@ -60,4 +61,9 @@ class ReminderJob:
                     trace_id,
                     type(error).__name__,
                 )
-            await asyncio.sleep(self.poll_interval.total_seconds())
+            # Never sleep past the next call slot or the escalation deadline,
+            # otherwise a 30-second scan can miss the 15-minute SLA boundary.
+            delay = self.poll_interval.total_seconds()
+            if wake is not None:
+                delay = min(delay, max(0.0, (wake - self.clock()).total_seconds()))
+            await asyncio.sleep(delay)
