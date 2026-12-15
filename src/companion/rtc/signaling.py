@@ -45,9 +45,9 @@ async def offer(
     ctx: RuntimeContext = Depends(get_runtime_context),
     manager: PeerManager = Depends(get_peer_manager),
 ) -> ApiResponse[dict]:
-    elder_id = tool_elder_id(ctx)
+    tool_elder_id(ctx)  # 身份闸门：无 elder_id 的 token 在此 403，结果不再传进日志
     try:
-        sdp_answer = await manager.create_answer(payload.session_id, payload.sdp, elder_id)
+        sdp_answer = await manager.create_answer(payload.session_id, payload.sdp)
     except Exception as exc:
         raise HTTPException(status_code=400, detail=f"SDP 协商失败: {exc}") from exc
     return ApiResponse(data={"sdp": sdp_answer, "session_id": payload.session_id})
