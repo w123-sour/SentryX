@@ -2495,6 +2495,18 @@
             "title": "Detail",
             "type": "string"
           },
+          "device_id": {
+            "anyOf": [
+              {
+                "pattern": "^[A-Za-z0-9_-]{1,64}$",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Device Id"
+          },
           "elder_id": {
             "anyOf": [
               {
@@ -2535,6 +2547,18 @@
               }
             ],
             "title": "Resolution"
+          },
+          "room_id": {
+            "anyOf": [
+              {
+                "pattern": "^[A-Za-z0-9_-]{1,64}$",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Room Id"
           },
           "source_event_id": {
             "pattern": "^[A-Za-z0-9_-]{1,64}$",
