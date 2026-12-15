@@ -18,6 +18,8 @@ import { openSignaling, rtcOffer, rtcIce, rtcClose } from './api.js';
 const FINAL_MERGE_MS = 700;      // 慢说被 VAD 切开时的合并窗口
 // 云端 TTS（edge-tts）整段合成实测约 2.5s+，1.8s 会永远超时回退本地合成（本地无口型）
 const TTS_SERVER_TIMEOUT_MS = 7000;
+// 播放期间只认唤醒词打断（2026-12-15 裁决）：新回复排队等播完，上限 3 条丢最旧
+const REPLY_QUEUE_MAX = 3;
 const RECONNECT_MAX_MS = 300000; // 重连间隔上限：5 分钟一次，一直重试，不放弃
 const RECONNECT_NOTICE_AFTER = 4; // 连续失败这么多次后改用「后台重试中」的提示
 
@@ -28,6 +30,7 @@ export function createVoice({ avatar, callbacks, idleTimeoutSec = 10 }) {
         connected: false, listening: false, mode: 'idle',
         turnId: null, partialText: '', pendingFinal: '', finalTimer: null,
         speaking: false, playback: null, ttsPending: null, idleTimer: null,
+        replyQueue: [],
         reconnectAttempts: 0, closedByUser: false, reconnectTimer: null,
     };
 
@@ -181,7 +184,7 @@ export function createVoice({ avatar, callbacks, idleTimeoutSec = 10 }) {
     function handleWake(msg) {
         clearIdleTimer();
         avatar?.unlock?.(); // 纯语音交互没有指针手势，唤醒时争取解锁口型音频上下文
-        if (st.speaking) cancelSpeech('interrupted');
+        cancelSpeech('interrupted'); // 唤醒是唯一允许播放期间打断的语音入口（含等音频中）
         st.mode = 'dialogue';
         cb.onWake?.(msg?.keyword || '小伴小伴');
         cb.onStatus('我在听，您请说', 'active');
@@ -268,6 +271,7 @@ export function createVoice({ avatar, callbacks, idleTimeoutSec = 10 }) {
     }
 
     function cancelSpeech(reason = 'interrupted') {
+        st.replyQueue.length = 0; // 打断即作废排队回复，避免播陈旧答案
         const pending = clearPendingTts();
         const pb = st.playback;
         // 当前 ASR turn 一并取消：防止用户已退出对话后，晚到的 final 仍进后端触发写操作
@@ -300,7 +304,16 @@ export function createVoice({ avatar, callbacks, idleTimeoutSec = 10 }) {
     function speakReply(text, turnId) {
         const clean = String(text || '').trim();
         if (!clean) return;
-        cancelSpeech('interrupted');
+        // 播放中或等音频中：不打断，排队等当前回复播完（仅唤醒词/手动可打断）
+        if (st.playback || st.ttsPending) {
+            if (st.replyQueue.length >= REPLY_QUEUE_MAX) st.replyQueue.shift();
+            st.replyQueue.push({ text: clean, turnId });
+            return;
+        }
+        startReply(clean, turnId);
+    }
+
+    function startReply(clean, turnId) {
         clearIdleTimer();
         cb.onSpeakState?.(true);
         if (sendRaw({ type: 'tts', turn_id: turnId, text: clean })) {
@@ -379,6 +392,12 @@ export function createVoice({ avatar, callbacks, idleTimeoutSec = 10 }) {
             started_at: pb.startedAt.toISOString(),
             played_ms: playedMs, completed,
         });
+        // 播完再答排队期间的新话语，保证每句回复完整播完
+        const next = st.replyQueue.shift();
+        if (next) {
+            startReply(next.text, next.turnId);
+            return;
+        }
         startIdleTimer();
     }
 
