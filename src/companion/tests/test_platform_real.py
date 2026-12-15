@@ -420,3 +420,57 @@ async def test_room_disabled_blocks_bind(client: AsyncClient) -> None:
         "/api/v1/rooms", headers=bearer(operator), params={"status": "inactive"}
     )
     assert listed.json()["data"]["total"] == 1
+
+
+async def test_reset_device_credential_invalidates_old(client: AsyncClient) -> None:
+    """重置凭证：旧 token 立即登不上，新 token 可登录；双夹具同合同。"""
+    operator = await login(client, "operator_demo_a", "teach-operator")
+
+    reset = await client.post(
+        "/api/v1/devices/pad_demo_01/credential",
+        headers=bearer(operator),
+        json={"registration_token": "reg-pad-01-rotated"},
+    )
+    assert reset.status_code == 200
+    assert reset.json()["data"]["reset"] is True
+    # ★ 只回执成功与否，绝不把凭证明文塞回响应（避免再次从接口泄露）
+    assert "registration_token" not in reset.json()["data"]
+
+    old = await client.post(
+        "/api/v1/auth/device",
+        json={"device_id": "pad_demo_01", "registration_token": "reg-pad-01"},
+    )
+    assert old.status_code == 401
+
+    new = await client.post(
+        "/api/v1/auth/device",
+        json={"device_id": "pad_demo_01", "registration_token": "reg-pad-01-rotated"},
+    )
+    assert new.status_code == 200
+
+
+async def test_reset_device_credential_guards(client: AsyncClient) -> None:
+    """重置凭证的边界：设备不存在 404；非 operator 403；空 token 422。"""
+    operator = await login(client, "operator_demo_a", "teach-operator")
+
+    missing = await client.post(
+        "/api/v1/devices/pad_demo_404/credential",
+        headers=bearer(operator),
+        json={"registration_token": "whatever"},
+    )
+    assert missing.status_code == 404
+
+    staff = await login(client, "staff_demo_a", "teach-staff-a")
+    forbidden = await client.post(
+        "/api/v1/devices/pad_demo_01/credential",
+        headers=bearer(staff),
+        json={"registration_token": "whatever"},
+    )
+    assert forbidden.status_code == 403
+
+    empty = await client.post(
+        "/api/v1/devices/pad_demo_01/credential",
+        headers=bearer(operator),
+        json={"registration_token": ""},
+    )
+    assert empty.status_code == 422

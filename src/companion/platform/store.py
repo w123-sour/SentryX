@@ -80,6 +80,13 @@ class PlatformStore:
     async def get_registration(self, device_id: str) -> str | None:
         return self.registration.get(device_id)
 
+    async def upsert_registration(self, device_id: str, token: str) -> bool:
+        # 设备必须先登记，凭证不能凭空挂到一个不存在的 device_id 上
+        if device_id not in self.devices:
+            return False
+        self.registration[device_id] = token
+        return True
+
     async def create_session(self, context: AuthContext) -> tuple[str, datetime]:
         """签发会话，返回 (token, expires_at)。"""
         token = token_urlsafe(32)

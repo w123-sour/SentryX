@@ -72,8 +72,10 @@ def test_registered_contract() -> None:
     # 手动认领 +2 claim-options/claim → 56，长期记忆 +2 → 58；
     # 真人通话 +6（/rtc/bridge/{offer,ice,close} + /api/v1/calls/{start,finish,list}）→ 64
     # Day09 健康采集会话 +1 → 65
-    assert sum(len(operations) for operations in schema["paths"].values()) == 65
     assert schema["paths"]["/api/v1/health-sessions"]["post"]["security"]
+    # 设备凭证重置 +1 /api/v1/devices/{device_id}/credential → 65
+    # ★ 上面两项来自两条分支，各自 +1 → 64；合并后共 +2 → 66，断言取两者之和
+    assert sum(len(operations) for operations in schema["paths"].values()) == 66
     assert "/api/v1/auth/staff" not in schema["paths"]
     assert "/api/v1/auth/family" not in schema["paths"]
     assert schema["paths"]["/rtc/ice"]["post"]["security"]

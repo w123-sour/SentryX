@@ -82,6 +82,7 @@ _OPERATOR_OPS = frozenset(
         "list_access_bindings",
         "create_access_binding",
         "revoke_access_binding",
+        "reset_device_credential",
     }
 )
 

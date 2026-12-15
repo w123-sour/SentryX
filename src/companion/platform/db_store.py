@@ -155,6 +155,18 @@ class SqlPlatformRepository:
             row = await session.get(DeviceRegistration, device_id)
             return row.registration_token if row is not None else None
 
+    async def upsert_registration(self, device_id: str, token: str) -> bool:
+        async with self._tx() as session:
+            # 外键指向 devices；设备不存在时返回 False，避免 IntegrityError 变成 500
+            if await session.get(Device, device_id) is None:
+                return False
+            row = await session.get(DeviceRegistration, device_id)
+            if row is None:
+                session.add(DeviceRegistration(device_id=device_id, registration_token=token))
+            else:
+                row.registration_token = token
+            return True
+
     async def create_session(self, context: AuthContext) -> tuple[str, datetime]:
         token = secrets.token_urlsafe(32)
         expires_at = datetime.now(UTC) + timedelta(hours=1)

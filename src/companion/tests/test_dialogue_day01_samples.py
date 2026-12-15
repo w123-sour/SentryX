@@ -162,6 +162,8 @@ def test_contract_snapshot_operation_count() -> None:
     # 0011 声纹 +2 (48→50)；Day06 偏好 +2 (50→52)；
     # 2026-12 语音探测 /health/voice +1 → 53；SSE 流式对话 +1 → 54；
     # 手动认领 claim-options/claim +2 → 56，长期记忆 +2 → 58；真人通话 +6 → 64
-    schema = create_app().openapi()
+    # 设备凭证重置 +1 /api/v1/devices/{device_id}/credential → 65
     # Day09 健康采集会话 +1 → 65
-    assert sum(len(operations) for operations in schema["paths"].values()) == 65
+    # ★ 上面两项来自两条分支，各自 +1 → 64；合并后共 +2 → 66，断言取两者之和
+    schema = create_app().openapi()
+    assert sum(len(operations) for operations in schema["paths"].values()) == 66
