@@ -1,4 +1,9 @@
-"""v1 路由汇总。"""
+"""v1 路由汇总。
+
+DEPRECATED —— 仅测试挂载，勿加进 main.py 的 include_router：
+生产路由在 platform/care/dialogue/services 各域的 api.py（均自带 /api/v1 前缀），
+本 router 挂进去会与之冲突。详见 companion.api.v1 包说明。
+"""
 
 from __future__ import annotations
 

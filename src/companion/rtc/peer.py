@@ -1,4 +1,7 @@
-"""aiortc PeerConnection 管理骨架：只搭媒体通道，不做 ASR/TTS 实现。"""
+"""aiortc PeerConnection 管理骨架：只搭媒体通道，不做 ASR/TTS 实现。
+
+DEPRECATED —— 历史回归测试用，生产不挂载，勿新增业务（见 companion.rtc 包说明）。
+"""
 
 from __future__ import annotations
 
