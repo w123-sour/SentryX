@@ -1,4 +1,4 @@
-# 平板局域网 HTTPS 入口（U7 方案 A 落地）：制证自检 + 防火墙 + Origin 白名单 + TLS 启动 companion
+﻿# 平板局域网 HTTPS 入口（U7 方案 A 落地）：制证自检 + 防火墙 + Origin 白名单 + TLS 启动 companion
 # 不改动 dev.ps1 / config.py / main.py；只新增本脚本与 docs/development/pad-lan-https.md
 # 用法：.\scripts\dev_https.ps1                 默认 8443，绑 0.0.0.0（防火墙仅专用网络放行）
 #       .\scripts\dev_https.ps1 -Port 8443 -BindHost 192.168.1.23   只绑指定网卡（更收敛）
