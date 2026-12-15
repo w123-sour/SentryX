@@ -71,9 +71,12 @@ def test_registered_contract() -> None:
     # 2026-12 语音探测 +1 /health/voice → 53，SSE 流式对话 +1 → 54；
     # 手动认领 +2 claim-options/claim → 56，长期记忆 +2 → 58；
     # 真人通话 +6（/rtc/bridge/{offer,ice,close} + /api/v1/calls/{start,finish,list}）→ 64
+    # Day09 健康采集会话 +1 → 65
     # Day09 健康采集会话、护工复核查询 +2 → 66
-    assert sum(len(operations) for operations in schema["paths"].values()) == 66
+    # 设备凭证重置 +1 /api/v1/devices/{device_id}/credential → 65
+    # ★ 上面三行来自三条分支：健康会话(65)+护工复核(66)+凭证重置，合并后共 +3 → 67
     assert schema["paths"]["/api/v1/health-sessions"]["post"]["security"]
+    assert sum(len(operations) for operations in schema["paths"].values()) == 67
     assert "/api/v1/auth/staff" not in schema["paths"]
     assert "/api/v1/auth/family" not in schema["paths"]
     assert schema["paths"]["/rtc/ice"]["post"]["security"]

@@ -96,6 +96,14 @@ class PlatformPort:
                         device_id,
                     )
             return result
+        if operation == "reset_device_credential":
+            body = cast(Any, arguments["body"])
+            ok = await self._repo.upsert_registration(
+                cast(str, arguments["device_id"]), body.registration_token
+            )
+            if not ok:
+                raise ContractError(404, "NOT_FOUND", "设备不存在。")
+            return {"device_id": arguments["device_id"], "reset": True}
         if operation == "revoke_access_binding":
             return await self._repo.revoke_access_binding(cast(str, arguments["binding_id"]))
         if operation == "enroll_voiceprint":

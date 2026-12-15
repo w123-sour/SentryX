@@ -94,6 +94,15 @@ class BindingIn(Contract):
     expected_version: Version
 
 
+class CredentialIn(Contract):
+    registration_token: Label
+
+
+class CredentialOut(Contract):
+    device_id: Id
+    reset: bool
+
+
 class PersonaCreate(ElderCreate):
     vrm_ref: Label
     voice_ref: Label
@@ -329,6 +338,16 @@ expose(
     "bind_device",
     Binding,
     body=BindingIn,
+    roles=OP,
+)
+expose(
+    router,
+    "platform",
+    "POST",
+    "/devices/{device_id}/credential",
+    "reset_device_credential",
+    CredentialOut,
+    body=CredentialIn,
     roles=OP,
 )
 expose(

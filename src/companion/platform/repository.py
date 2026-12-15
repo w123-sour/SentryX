@@ -47,6 +47,14 @@ class PlatformRepository(Protocol):
         """设备登记凭证；不存在返回 None。"""
         ...
 
+    async def upsert_registration(self, device_id: str, token: str) -> bool:
+        """签发/轮换设备登记凭证（运营后台调用）。
+
+        返回 False 表示设备不存在（由 port 转 404），不凭空创建凭证记录。
+        写入后旧 token 立即失效——login_device 每次都拿 DB 当前值比对。
+        """
+        ...
+
     async def create_session(self, context: AuthContext) -> tuple[str, datetime]:
         """签发会话，返回 (明文 token, expires_at)；落库只存 token 哈希。"""
         ...

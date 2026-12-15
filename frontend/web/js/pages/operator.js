@@ -62,7 +62,10 @@ const RESOURCES = {
             { key: 'label', label: '设备名称', required: true, placeholder: '如 101室-平板' },
             { key: 'status', label: '状态', type: 'status' },
         ],
-        extraAction: { label: '绑定 / 换绑', run: bindFlow },
+        extraAction: [
+            { label: '绑定 / 换绑', run: bindFlow },
+            { label: '重置凭证', run: resetCredentialFlow },
+        ],
         list: q => platform.devices(q), create: b => platform.createDevice(b), patch: (id, b) => platform.patchDevice(id, b),
     },
     personas: {
@@ -118,8 +121,12 @@ export function renderOperatorResource(container, key) {
                     { label: '操作', render: row => {
                         const wrap = el('div', { class: 'cell-actions' },
                             el('button', { class: 'btn btn-ghost btn-sm', onclick: () => formFlow(row) }, '编辑'));
-                        if (cfg.extraAction) {
-                            wrap.append(el('button', { class: 'btn btn-primary btn-sm', onclick: () => cfg.extraAction.run(row, load) }, cfg.extraAction.label));
+                        // extraAction 兼容单个对象与数组（设备有绑定/换绑 + 重置凭证两个动作）
+                        const extras = cfg.extraAction
+                            ? (Array.isArray(cfg.extraAction) ? cfg.extraAction : [cfg.extraAction])
+                            : [];
+                        for (const action of extras) {
+                            wrap.append(el('button', { class: 'btn btn-primary btn-sm', onclick: () => action.run(row, load) }, action.label));
                         }
                         return wrap;
                     } },
@@ -253,6 +260,36 @@ async function bindFlow(device, reload) {
         body.innerHTML = '';
         body.append(errorState(e));
     }
+}
+
+// ---- 设备重置凭证（签发/轮换，旧凭证立即失效）----
+function resetCredentialFlow(device, reload) {
+    const err = formError();
+    const tokenInp = input({ placeholder: '如 reg-pad-01（演示设备用固定值）' });
+    const body = el('div', {},
+        el('div', { class: 'notice' }, `重置后，设备 ${device.device_id} 的旧凭证立即失效，平板需用新凭证重新登录。`),
+        field('新凭证（必填）', tokenInp),
+        el('div', { class: 'form-hint' }, '演示设备填 seed 中的固定值；换凭证后请把新值写入平板本机的 device-cred.json。'),
+        err);
+    const close = openModal({ title: `重置凭证 · ${device.label}`, body, width: 520 });
+    const actions = el('div', { style: 'display:flex;gap:8px;justify-content:flex-end;margin-top:14px' });
+    const save = el('button', { class: 'btn btn-primary' }, '确认重置');
+    save.addEventListener('click', async () => {
+        const token = tokenInp.value.trim();
+        if (!token) { err.textContent = '请输入新凭证'; return; }
+        save.disabled = true;
+        try {
+            await platform.resetDeviceCredential(device.device_id, { registration_token: token });
+            close();
+            toast(`凭证已重置：${device.device_id}，旧凭证已失效。`, 'success');
+            reload();
+        } catch (e) {
+            save.disabled = false;
+            err.textContent = e.status === 404 ? '设备不存在，请刷新后重试' : (e.message || '重置失败');
+        }
+    });
+    actions.append(el('button', { class: 'btn btn-ghost', onclick: close }, '取消'), save);
+    body.append(actions);
 }
 
 // ============================================================

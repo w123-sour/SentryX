@@ -178,6 +178,8 @@ export const platform = {
     patchDevice: (id, b) => http.patch(`/api/v1/devices/${id}`, b),
     /** BindingIn {room_id, bed_no, elder_id|null, expected_version=device.version} → Binding */
     bindDevice: (id, b) => http.put(`/api/v1/devices/${id}/binding`, b),
+    /** CredentialIn {registration_token} → CredentialOut；轮换后旧凭证立即失效 */
+    resetDeviceCredential: (id, b) => http.post(`/api/v1/devices/${id}/credential`, b),
     personas: (q) => http.get('/api/v1/personas', q),
     createPersona: (b) => http.post('/api/v1/personas', b),
     patchPersona: (id, b) => http.patch(`/api/v1/personas/${id}`, b),
