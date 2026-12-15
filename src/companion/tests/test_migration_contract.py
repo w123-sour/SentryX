@@ -47,8 +47,11 @@ def script() -> ScriptDirectory:
 
 
 def test_revision_chain_is_single_head(script: ScriptDirectory) -> None:
-    """版本链必须是 0001 → … → 0013 → 0014 单 head。"""
-    assert script.get_heads() == ["0014_call_records"]
+    """版本链必须是 0001 → … → 0014 → 0015 单 head。"""
+    assert script.get_heads() == ["0015_work_order_unassigned_help"]
+    assert script.get_revision("0015_work_order_unassigned_help").down_revision == (
+        "0014_call_records"
+    )
     assert script.get_revision("0014_call_records").down_revision == (
         "0013_health_records_care_columns"
     )
@@ -93,6 +96,11 @@ def test_care_persistence_models_match_0008() -> None:
     assert wo.c["version"].nullable is False
     assert wo.c["version"].server_default is not None
     assert any(c.name == "ck_work_orders_kind" for c in wo.constraints)
+    # ★ 0015：身份未定求助工单——长者列可空，设备/房间锚点列可空且带索引
+    for name in ("elder_id", "device_id", "room_id"):
+        assert wo.c[name].nullable is True
+    for idx in ("ix_work_orders_device_id", "ix_work_orders_room_id"):
+        assert any(i.name == idx for i in wo.indexes)
 
     plan = cast(Table, MedicationPlan.__table__)
     for name in ("medication_label", "schedule_times", "starts_on", "ends_on", "version"):
@@ -199,8 +207,8 @@ def test_offline_ddl_has_platform_tables_and_constraints() -> None:
     # ★ 旧表只加列：SQL 里应出现 ADD COLUMN，不应出现 DROP COLUMN
     assert "ADD COLUMN version" in sql
     assert "DROP COLUMN" not in sql
-    # ★ 0004 只放宽约束：恰好 4 处 DROP NOT NULL，不删任何列；0005 再放宽声纹列，共 5 处
-    assert sql.count("DROP NOT NULL") == 5
+    # ★ 0004 放宽 4 处 + 0005 声纹列 1 处 + 0015 工单长者列 1 处 = 6 处 DROP NOT NULL
+    assert sql.count("DROP NOT NULL") == 6
     assert "ALTER TABLE voiceprints ALTER COLUMN embedding DROP NOT NULL" in sql
     # ★ 0006 建三张服务域台账表，键约束与延迟外键必须落进 DDL
     for table in ("preferences", "daily_reports", "simulated_notifications"):
@@ -248,6 +256,12 @@ def test_offline_ddl_has_platform_tables_and_constraints() -> None:
     assert "CREATE TABLE platform_idempotency_receipts" in sql
     assert "uq_platform_idem_key" in sql
     assert "ADD COLUMN vector_delete_pending" in sql
+    # ★ 0015：无身份求助工单——长者列放宽可空，补设备/房间锚点与索引
+    assert "ALTER TABLE work_orders ALTER COLUMN elder_id DROP NOT NULL" in sql
+    assert "ALTER TABLE work_orders ADD COLUMN device_id VARCHAR(64)" in sql
+    assert "ALTER TABLE work_orders ADD COLUMN room_id VARCHAR(64)" in sql
+    assert "CREATE INDEX ix_work_orders_device_id ON work_orders (device_id)" in sql
+    assert "CREATE INDEX ix_work_orders_room_id ON work_orders (room_id)" in sql
 
 
 def test_0008_kind_check_built_after_building_backfill() -> None:

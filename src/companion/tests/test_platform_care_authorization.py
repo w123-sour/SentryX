@@ -128,3 +128,18 @@ async def test_work_order_ops_keep_role_gate(
     assert not await authorizer.authorize(
         _actor("operator", "operator_demo_a"), operation, {"order_id": "order_001"}
     )
+
+
+async def test_pending_health_reviews_is_staff_only(authorizer: PlatformAuthorizer) -> None:
+    """E11 待复核清单：只有护工可进；医生健康历史权限不放宽，设备/家属/运营均拒绝。"""
+    op = "list_pending_health_reviews"
+    assert await authorizer.authorize(_staff_a(), op, {"filters": object()})
+    assert await authorizer.authorize(_staff_b(), op, {"filters": object()})
+    for actor in (
+        _doctor_a(),
+        _device_verified(),
+        _device_generic(),
+        _actor("family", "family_demo_a"),
+        _actor("operator", "operator_demo_a"),
+    ):
+        assert not await authorizer.authorize(actor, op, {"filters": object()})
