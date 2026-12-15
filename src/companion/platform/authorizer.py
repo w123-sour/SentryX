@@ -136,6 +136,7 @@ _SERVICES_OPS = frozenset(
         "remember_preference",
         "add_memory",
         "search_memory",
+        "notify_family",
     }
 )
 
@@ -350,6 +351,20 @@ class PlatformAuthorizer:
                 return (
                     actor.role == "device"
                     and actor.identity_mode == "verified"
+                    and actor.elder_id == arguments.get("elder_id")
+                )
+            if operation == "notify_family":
+                # ★ 家属日报通知（Day09 MCP 供出面，成员5 PR#176 口径③）：严格本人，
+                #   Day02 工具合同逐字——verified 且 elder_id 匹配才放行，
+                #   generic/跨人/operator 一律 403。与 ServicesPort._notify_family
+                #   业务层二次校验同构（双闸第二道）；有意不复用 _can_read_elder——
+                #   它会放行 operator（恒 True）与有楼栋关系的 staff。
+                #   对齐 add_memory A 严格模式先例：elder_id 取供出面服务端注入，
+                #   不信客户端/模型值；与记忆不同不限 device 角色——verified 家属
+                #   本人是合法调用方（供出面守护对照组），operator 无 elder 绑定恒 generic。
+                return (
+                    actor.identity_mode == "verified"
+                    and actor.elder_id is not None
                     and actor.elder_id == arguments.get("elder_id")
                 )
             if operation in ("get_preferences", "remember_preference"):
