@@ -28,7 +28,19 @@ Edge 使用临时设备和护工会话连接本地服务及独立 PostgreSQL。�
 .venv/Scripts/python.exe scripts/export_contracts.py --check
 ```
 
-来源登记仅覆盖当前语音通道最近 128 条定稿的摘要及最近一次已接听健康外呼。取消、换绑和断开后无法再用原定稿发起健康写入。服务端未核实的来源返回 403。跨会话复述按新事件处理。
+### #167 接线复验
+
+在 `origin/dev@e3eb009` 对应的代码上运行全量 pytest，810 项通过，覆盖率 92.87%，保留一个 Alembic 配置弃用警告。Ruff 检查和格式覆盖 308 个文件，mypy 检查 215 个源文件，契约快照检查通过。
+
+Care 已接入成员 4 的 `TurnVerifier`。带语音来源的健康写入在取得同源事务锁后核验。设备来自已授权的会话，语音会话号取自服务端当前通道，不能用健康线程号或客户端提供的前缀代替。核对设备绑定版本、定稿文本摘要后，只有 `verify(device_id, turn_id, session_id).writable` 成立才能继续。登记簿不参与长者授权，原有身份和线程归属校验继续生效。
+
+默认重试窗口为单调时钟 600 秒。超过 128 句不再提前淘汰窗口内的定稿摘要。过期、被取消、跨会话、换绑或伪造的来源返回 403，不回退到手工写入。手工无来源仍可按原授权流程提交。健康外呼单独校验当前设备已接听的业务来电号。成员 2 负责对话入口。
+
+复验使用 Edge、应用装配入口、模拟语音定稿帧和独立 PostgreSQL。平板确认后仍只有一条红色记录和一张版本为 2 的工单。运行以下命令复验登记簿和 Care 接口。
+
+```powershell
+.venv/Scripts/python.exe -m pytest -q src/companion/tests/test_voice_turn_registry.py src/companion/tests/test_care_day08_gaps.py
+```
 
 本次改动涉及 `main.py`、语音运行时、平板、护工看板和 OpenAPI。合入前由成员 1 与相关域负责人共同确认。未变更事件信封、共享 ORM 或迁移。另见 [0015/0016 真库往返记录](day08-care-0015-0016-roundtrip.md)。0014 通话索引名差异待成员 1 处理。演示库重灌并复验前继续保留 `seed-demo-01` 兜底说明。
 

@@ -8,6 +8,8 @@ from uuid import uuid4
 import pytest
 from sqlalchemy import select
 
+from companion.care.sources import verified_source
+from companion.contracts.ports import AuthContext
 from companion.dialogue.api import DialogueIn, DialogueOut
 from companion.dialogue.defaults import build_dialogue_port
 from companion.domain import models
@@ -27,6 +29,7 @@ from companion.tests.test_care_day07_phase3_postgres import (
     token_for,
 )
 from companion.tests.test_voice_turn_id_frozen import _channel, _runtime
+from companion.voice.turns import TurnRegistry
 
 ORDERS = "/api/v1/work-orders"
 START_SESSION = "/api/v1/health-sessions"
@@ -40,7 +43,23 @@ async def test_final_registry_scope_and_cancellation() -> None:
     runtime = _runtime([])
     channel = _channel("sess_verify")
     runtime._channels[channel.device_id] = channel
-    verify = runtime.verify_final_turn
+    actor = AuthContext(
+        actor_id=channel.device_id,
+        role="device",
+        device_id=channel.device_id,
+        binding_version=1,
+        identity_mode="verified",
+        elder_id="elder_test",
+    )
+
+    def verify(device: str, binding: int, turn: str, text: str) -> bool:
+        return verified_source(
+            runtime,
+            actor.model_copy(update={"device_id": device, "binding_version": binding}),
+            turn,
+            text,
+        )
+
     for kind in ("asr_partial", "asr_final"):
         await runtime._emit_transcript(channel, {"type": "call_text", "kind": kind, "text": TEXT})
         turn = channel.turn_id
@@ -49,7 +68,10 @@ async def test_final_registry_scope_and_cancellation() -> None:
     assert not verify("foreign", 1, turn, TEXT)
     assert not verify(channel.device_id, 2, turn, TEXT)
     assert not verify(channel.device_id, 1, turn, "不同内容")
-    channel.cancelled.add(turn)
+    channel.session_id = "sess_other"
+    assert not verify(channel.device_id, 1, turn, TEXT)
+    channel.session_id = "sess_verify"
+    runtime.turn_verifier.cancel(channel.device_id, channel.session_id, turn)
     assert not verify(channel.device_id, 1, turn, TEXT)
     runtime._channels.clear()
     await runtime.aclose()
@@ -71,9 +93,9 @@ async def test_health_call_requires_matching_server_offer(purpose: str, status: 
             "payload": {"call_id": "call_1", "status": status},
         }
     )
-    verify = runtime.verify_health_source
+    verify = runtime.verify_health_call
     await runtime._handle_client_event(channel, response)
-    assert not verify(channel.device_id, 1, "call_1", "")
+    assert not verify(channel.device_id, 1, "call_1")
     runtime._pending_calls[channel.device_id] = {
         **envelope,
         "event_type": "call.requested.v1",
@@ -86,13 +108,80 @@ async def test_health_call_requires_matching_server_offer(purpose: str, status: 
         },
     }
     await runtime._handle_client_event(channel, response)
-    assert verify(channel.device_id, 1, "call_1", "") == (
-        purpose == "health" and status == "accepted"
-    )
-    assert not verify(channel.device_id, 2, "call_1", "")
-    assert not verify(channel.device_id, 1, "call_other", "")
+    assert verify(channel.device_id, 1, "call_1") == (purpose == "health" and status == "accepted")
+    assert not verify(channel.device_id, 2, "call_1")
+    assert not verify(channel.device_id, 1, "call_other")
     runtime._channels.clear()
     await runtime.aclose()
+
+
+@postgres
+async def test_source_window_and_tombstone(monkeypatch: pytest.MonkeyPatch) -> None:
+    async with isolated_sessions() as sessions:
+        seed = await seed_platform(sessions, uuid4().hex)
+        platform = SqlPlatformRepository(sessions)
+        runtime = _runtime([])
+        now = 0.0
+        runtime._turns = TurnRegistry(clock=lambda: now)
+        channel = _channel("sess_window")
+        channel.device_id = seed.device
+        runtime._channels[seed.device] = channel
+        writes = care_port(
+            sessions, platform, PlatformAuthorizer(platform), FakeClock(START), runtime
+        )
+        device = headers(await token_for(platform, contexts(seed)["device"]))
+        async with care_app(monkeypatch, sessions, platform, writes) as client:
+            thread = (await client.post(START_SESSION, headers=device)).json()["data"]["thread_id"]
+
+            async def record(source: str) -> int:
+                return (
+                    await client.post(
+                        HEALTH,
+                        headers=device,
+                        json={
+                            "thread_id": thread,
+                            "source_event_id": source,
+                            "chief_complaint": TEXT,
+                        },
+                    )
+                ).status_code
+
+            await runtime._handle_client_event(
+                channel,
+                json.dumps(
+                    {
+                        "event_type": "speech.cancel.v1",
+                        "payload": {"turn_id": "sess_window-1", "reason": "interrupted"},
+                    }
+                ),
+            )
+            for kind in ("asr_partial", "asr_final"):
+                await runtime._emit_transcript(
+                    channel, {"type": "call_text", "kind": kind, "text": TEXT}
+                )
+                assert await record(channel.turn_id) == 403
+            await runtime._emit_transcript(
+                channel, {"type": "call_text", "kind": "asr_final", "text": TEXT}
+            )
+            expired = channel.turn_id
+            now = 600.01
+            assert await record(expired) == 403
+            assert await platform.owns_active_thread(thread, contexts(seed)["device"])
+            await runtime._emit_transcript(
+                channel, {"type": "call_text", "kind": "asr_final", "text": TEXT}
+            )
+            valid = channel.turn_id
+            for _ in range(129):
+                await runtime._emit_transcript(
+                    channel, {"type": "call_text", "kind": "asr_final", "text": "下一句"}
+                )
+            now += 599.99
+            assert await record(valid) == 200
+            assert await record(valid) == 200
+            now += 1.0
+            assert await record(valid) == 403
+        runtime._channels.clear()
+        await runtime.aclose()
 
 
 @postgres
@@ -205,7 +294,7 @@ async def test_compound_turn(monkeypatch: pytest.MonkeyPatch, sequence: str) -> 
             platform,
             PlatformAuthorizer(platform),
             FakeClock(START),
-            runtime.verify_health_source,
+            runtime,
         )
         device = headers(await token_for(platform, contexts(seed)["device"]), "order-" + prefix)
         staff = await token_for(platform, contexts(seed)["staff"])

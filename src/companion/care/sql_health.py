@@ -22,6 +22,7 @@ from companion.care.api import (
 )
 from companion.care.hospital import HospitalPort, SimulatedHospital
 from companion.care.reminders import BUSINESS_TIMEZONE
+from companion.care.sources import CareSpeech, verified_source
 from companion.care.sql_receipts import ReceiptScope
 from companion.care.sql_work_orders import lock_source, merge_order
 from companion.contracts.models import Page
@@ -155,7 +156,7 @@ class SqlHealth:
     clock: Callable[[], datetime]
     building_of_room: BuildingOfRoom | None = None
     hospital: HospitalPort | None = None
-    verify_health_source: Callable[[str, int | None, str, str], bool] | None = None
+    speech: CareSpeech | None = None
 
     async def execute(
         self, operation: str, actor: AuthContext, arguments: dict[str, object]
@@ -209,14 +210,6 @@ class SqlHealth:
         if actor.role != "device" or actor.identity_mode != "verified" or actor.elder_id is None:
             raise ContractError(403, "FORBIDDEN", "请先确认长者身份后再记录健康数据。")
         source = body.source_event_id
-        if source and (
-            not actor.device_id
-            or not self.verify_health_source
-            or not self.verify_health_source(
-                actor.device_id, actor.binding_version, source, body.chief_complaint or ""
-            )
-        ):
-            raise ContractError(403, "FORBIDDEN", "无法核验健康来源事件。")
         active = await self.authorize_thread(body.thread_id, actor)
 
         grade, missing, rules, review_state = triage(body)
@@ -247,6 +240,9 @@ class SqlHealth:
         async with self.sessions.begin() as session:
             if source:
                 await lock_source(session, source)
+                # A cancellation or expiry can occur while waiting for a competing writer.
+                if not verified_source(self.speech, actor, source, body.chief_complaint or ""):
+                    raise ContractError(403, "FORBIDDEN", "无法核验健康来源事件。")
                 existing = await session.scalar(
                     select(HealthRecordRow).where(HealthRecordRow.source_event_id == source)
                 )

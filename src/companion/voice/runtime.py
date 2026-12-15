@@ -99,7 +99,7 @@ class DeviceChannel:
     # 已被平板取消的 turn：晚到的 partial/final 一律丢弃，不进入对话
     cancelled: set[str] = field(default_factory=set)
     accepted_health_call: str | None = None
-    final_turns: dict[str, bytes] = field(default_factory=dict)
+    text_digests: dict[str, tuple[float, bytes]] = field(default_factory=dict)
 
 
 @dataclass
@@ -348,24 +348,19 @@ class SpeechRuntime:
         }.get(reason, "RTC_NEGOTIATION")
         return SpeechError(code, f"课堂信令错误：{reason}")
 
-    def verify_final_turn(
+    def session_for_text(
         self, device_id: str, binding_version: int | None, turn_id: str, text: str
-    ) -> bool:
-        """Only the active channel's most recent finals. Never retain raw text here."""
+    ) -> str | None:
+        """Bind the relayed text to the current channel. TurnVerifier decides writability."""
         channel = self._channels.get(device_id)
-        return (
-            channel is not None
-            and not channel.closed
-            and channel.binding_version == binding_version
-            and turn_id not in channel.cancelled
-            and channel.final_turns.get(turn_id) == sha256(text.strip().encode()).digest()
-        )
+        if not channel or channel.closed or channel.binding_version != binding_version:
+            return None
+        entry = channel.text_digests.get(turn_id)
+        if not entry or entry[1] != sha256(text.strip().encode()).digest():
+            return None
+        return channel.session_id
 
-    def verify_health_source(
-        self, device_id: str, binding_version: int | None, source: str, text: str
-    ) -> bool:
-        if source.startswith("sess_"):
-            return self.verify_final_turn(device_id, binding_version, source, text)
+    def verify_health_call(self, device_id: str, binding_version: int | None, source: str) -> bool:
         channel = self._channels.get(device_id)
         return (
             channel is not None
@@ -406,9 +401,13 @@ class SpeechRuntime:
             return True
         text = str(msg.get("text") or "").strip()
         if kind == "asr_final" and text:
-            if len(channel.final_turns) >= 128:
-                del channel.final_turns[next(iter(channel.final_turns))]
-            channel.final_turns[channel.turn_id] = sha256(text.encode()).digest()
+            now = time.monotonic()
+            while channel.text_digests:
+                oldest = next(iter(channel.text_digests))
+                if now - channel.text_digests[oldest][0] <= self.config.turn_verify_window_s:
+                    break
+                del channel.text_digests[oldest]
+            channel.text_digests[channel.turn_id] = now, sha256(text.encode()).digest()
         event = {
             "event_id": f"evt_{uuid.uuid4().hex[:16]}",
             "event_type": "speech.transcript.v1",

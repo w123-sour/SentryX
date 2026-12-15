@@ -10,6 +10,7 @@ from companion.care.api import ConfirmIn, HealthIn, OrderIn
 from companion.care.confirmation import ReminderConfirmationPort
 from companion.care.hospital import HospitalPort
 from companion.care.plan_changes import PlanChangeRequestPort
+from companion.care.sources import CareSpeech, verified_source
 from companion.care.sql_calls import SqlCallRecords
 from companion.care.sql_health import SqlHealth
 from companion.care.sql_plan_changes import PostgresPlanChangeRepository, PostgresPlanReviewPort
@@ -44,14 +45,13 @@ class PostgresCareWrites:
         elder_scope: ElderScope | None = None,
         building_of_room: Callable[[str], Awaitable[str | None]] | None = None,
         hospital: HospitalPort | None = None,
-        verify_health_source: Callable[[str, int | None, str, str], bool] | None = None,
-        verify_turn: Callable[[str, int | None, str, str], bool] | None = None,
+        speech: CareSpeech | None = None,
         push_staff_call: Callable[[str, dict], Awaitable[bool]] | None = None,
         online_staff: Callable[[], list[str]] | None = None,
         push_elder_call: Callable[[str, dict], Awaitable[bool]] | None = None,
         close_call_room: Callable[[str], Awaitable[object]] | None = None,
     ) -> None:
-        self.verify_turn = verify_turn
+        self.speech = speech
         self.reminders = PostgresReminderRepository(sessions)
         self._ports: dict[str, DomainPort] = {
             "confirm_reminder": ReminderConfirmationPort(
@@ -104,7 +104,7 @@ class PostgresCareWrites:
                 clock,
                 building_of_room=building_of_room,
                 hospital=hospital,
-                verify_health_source=verify_health_source,
+                speech=speech,
             )
             health = self._ports["record_health"]
             self._ports.update(
@@ -143,13 +143,7 @@ class PostgresCareWrites:
         if (
             isinstance(body, OrderIn)
             and body.source_event_id.startswith("sess_")
-            and (
-                not actor.device_id
-                or not self.verify_turn
-                or not self.verify_turn(
-                    actor.device_id, actor.binding_version, body.source_event_id, body.detail
-                )
-            )
+            and not verified_source(self.speech, actor, body.source_event_id, body.detail)
         ):
             raise ContractError(403, "FORBIDDEN", "无法核验语音事件。")
         if isinstance(body, ConfirmIn) and body.thread_id.startswith("health-"):
