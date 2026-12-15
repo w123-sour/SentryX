@@ -101,6 +101,10 @@ class Settings(BaseSettings):
     # 思考模式透传（火山方舟豆包等支持 thinking 参数的供应商用）：
     # 空=不带该字段（DeepSeek/Qwen 等不认）；disabled/enabled/auto=透传 thinking.type
     s2_thinking: Literal["", "disabled", "enabled", "auto"] = ""
+    # S2 function calling：只读工具（用药/天气/片库）循环，provider 未接通时不生效；
+    # 单次工具超时独立于单跳 HTTP 预算，调用总数受 MAX_TOOL_CALLS 约束。
+    s2_tools_enabled: bool = True
+    s2_tool_timeout_ms: int = Field(default=2000, ge=1)
 
     # 外部依赖适配器
     asr_adapter: Literal["mock", "real"] = "mock"

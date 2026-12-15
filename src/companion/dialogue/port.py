@@ -14,6 +14,7 @@ from companion.dialogue.rules import UX_04, UX_08, RuleEngine
 from companion.dialogue.s1 import S1Decision
 from companion.dialogue.s1_adapter import SystemOneAdapter
 from companion.dialogue.s2 import ConversationTurn, S2Responder
+from companion.dialogue.s2_tools import collect_tool_calls
 from companion.dialogue.safety import IDENTITY_REPLY, SYMPTOM_REPLY, SafetyGate, SafetyVerdict
 from companion.dialogue.tools import ToolError, WorkOrderRequest, WorkOrderTool
 from companion.dialogue.trace import TraceRecord, TraceSink
@@ -226,13 +227,14 @@ class DialoguePort:
                 s2_started = time.perf_counter()
                 pieces: list[str] = []
                 first_text_ms: float | None = None
-                async for piece in stream_respond(body.text, actor, history):
-                    if not piece:
-                        continue
-                    if first_text_ms is None:
-                        first_text_ms = round((time.perf_counter() - s2_started) * 1000, 3)
-                    pieces.append(piece)
-                    yield DialogueEvent("delta", {"text": piece})
+                with collect_tool_calls(trace.tool_calls):
+                    async for piece in stream_respond(body.text, actor, history):
+                        if not piece:
+                            continue
+                        if first_text_ms is None:
+                            first_text_ms = round((time.perf_counter() - s2_started) * 1000, 3)
+                        pieces.append(piece)
+                        yield DialogueEvent("delta", {"text": piece})
                 reply = "".join(pieces).strip()
                 trace.s2_elapsed_ms = round((time.perf_counter() - s2_started) * 1000, 3)
                 if reply:
@@ -420,7 +422,9 @@ class DialoguePort:
         trace.history_turns = len(history)
         started = time.perf_counter()
         try:
-            reply = await self._s2.respond(body.text, actor, history)
+            # S2 内的 function calling 只把工具名写进 trace，不把参数或结果落档。
+            with collect_tool_calls(trace.tool_calls):
+                reply = await self._s2.respond(body.text, actor, history)
         except Exception:
             reply = None
         trace.s2_elapsed_ms = round((time.perf_counter() - started) * 1000, 3)
