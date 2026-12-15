@@ -274,3 +274,87 @@ async def test_notify_family_port_dedup_replay() -> None:
     replay = await port.execute("notify_family", VERIFIED_SELF, notify_args())
     assert replay == first  # 幂等返回原记录
     assert len(sender.calls) == 1  # 重放不重复发送
+
+
+# ---------------------------------------------------------------------------
+# Day09 授权侧守护段（成员1登记，与供出面守护双侧对账）：
+# PlatformAuthorizer 真实判定——notify_family 严格本人（口径③），双闸第二道。
+# 与 ServicesPort._notify_family 业务层二次校验同构：verified 且 elder_id
+# 匹配才放行；generic / 跨人 / operator 一律 403。对照组与
+# test_notify_family_port_strict_self_only 逐条对账（family verified 本人合法）。
+# ---------------------------------------------------------------------------
+
+from companion.tests.platform_fakes import memory_platform  # noqa: E402
+
+DEVICE_SELF = AuthContext(
+    actor_id="pad_demo_01",
+    role="device",
+    device_id="pad_demo_01",
+    elder_id=ELDER_ID,
+    identity_mode="verified",
+)
+DEVICE_GENERIC = AuthContext(
+    actor_id="pad_demo_02",
+    role="device",
+    device_id="pad_demo_02",
+    identity_mode="generic",
+)
+DEVICE_CROSS = AuthContext(
+    actor_id="pad_demo_01",
+    role="device",
+    device_id="pad_demo_01",
+    elder_id="elder_demo_b",
+    identity_mode="verified",
+)
+STAFF_GENERIC = AuthContext(actor_id="staff_demo_a", role="staff", identity_mode="generic")
+DOCTOR_GENERIC = AuthContext(actor_id="doctor_demo_a", role="doctor", identity_mode="generic")
+
+
+async def test_authorizer_notify_family_self_allowed() -> None:
+    """本人放行：verified device 本人与 verified family 本人（供出面对照组角色）都放行。"""
+    _, authorizer, _ = memory_platform()
+    args: dict[str, object] = {"elder_id": ELDER_ID, "channel": "official_account"}
+    assert await authorizer.authorize(DEVICE_SELF, "notify_family", args)
+    assert await authorizer.authorize(VERIFIED_SELF, "notify_family", args)
+
+
+async def test_authorizer_notify_family_others_denied() -> None:
+    """generic / 跨人 / operator / staff / doctor 一律拒；缺 elder_id fail-closed。"""
+    _, authorizer, _ = memory_platform()
+    args: dict[str, object] = {"elder_id": ELDER_ID, "channel": "official_account"}
+    denied = (
+        DEVICE_GENERIC,
+        DEVICE_CROSS,
+        VERIFIED_OTHER,
+        OPERATOR,
+        STAFF_GENERIC,
+        DOCTOR_GENERIC,
+    )
+    for actor in denied:
+        assert not await authorizer.authorize(actor, "notify_family", args), actor.actor_id
+    # elder_id 缺失 / 非 str：无角色白名单兜底，fail-closed
+    assert not await authorizer.authorize(
+        DEVICE_SELF, "notify_family", {"channel": "official_account"}
+    )
+    assert not await authorizer.authorize(DEVICE_SELF, "notify_family", {"elder_id": 123})
+
+
+async def test_notify_family_real_authorizer_double_gate() -> None:
+    """双闸对账：真实 Authorizer 装配供出面，场景与 FakeAuthorizer 守护逐条一致。"""
+    _, authorizer, _ = memory_platform()
+    sender = FakeSender({"receipt_ref": "mock_rcpt_000000000001", "error_code": None})
+    port = ServicesPort(
+        repo=MediaRepo(),
+        authorizer=authorizer,
+        notifications=NotifyService(repo=NotificationRepo(), sender=sender, authorizer=authorizer),
+    )
+    # verified family 本人 → 成功（与供出面对照组对账）
+    record = await port.execute("notify_family", VERIFIED_SELF, notify_args())
+    assert isinstance(record, dict)
+    assert record["status"] == "simulated_sent"
+    # generic operator / verified 跨人 → 403，被拒请求绝不触达渠道
+    for actor in (OPERATOR, VERIFIED_OTHER):
+        with pytest.raises(ContractError) as exc:
+            await port.execute("notify_family", actor, notify_args())
+        assert exc.value.status_code == 403 and exc.value.code == "FORBIDDEN"
+    assert len(sender.calls) == 1
