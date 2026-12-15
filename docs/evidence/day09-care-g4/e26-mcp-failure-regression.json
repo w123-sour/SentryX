@@ -1,0 +1,70 @@
+{
+  "scenario": "E26 MCP 失败回归（超时、依赖故障、无效回执、普通 4xx）",
+  "executed_at": "2026-12-15T09:57:27.789459+00:00",
+  "environment": {
+    "branch": "codex/care-day09-recovery",
+    "head": "7eecee5",
+    "mcp_fix_commit": "f848bf2",
+    "transport": "同进程 MCP Client(server)",
+    "timeout_ms": 2000,
+    "max_retries": 1
+  },
+  "cases": [
+    {
+      "id": "R01 首次503后成功",
+      "foreground_calls": 2,
+      "handoffs": 0,
+      "orders_created": 1,
+      "result": "receipt",
+      "code": null
+    },
+    {
+      "id": "R02 连续两次503",
+      "foreground_calls": 2,
+      "handoffs": 1,
+      "orders_created": 0,
+      "result": "ToolError",
+      "code": "DEPENDENCY_UNAVAILABLE",
+      "handoff_call_id": "mcp_082ba35d6b344cd59824293c50efacd5",
+      "handoff_retries": 1
+    },
+    {
+      "id": "R03 连续超时",
+      "foreground_calls": 2,
+      "handoffs": 1,
+      "orders_created": 0,
+      "result": "ToolError",
+      "code": "DEPENDENCY_UNAVAILABLE",
+      "handoff_call_id": "mcp_cbf0bd05b506478dbf769ad6bc15ff37",
+      "handoff_retries": 1
+    },
+    {
+      "id": "R05 无效回执",
+      "foreground_calls": 2,
+      "handoffs": 1,
+      "orders_created": 0,
+      "result": "ToolError",
+      "code": "DEPENDENCY_UNAVAILABLE",
+      "handoff_call_id": "mcp_c7390e6b86694ed1994a3eab4f09ae81",
+      "handoff_retries": 1
+    },
+    {
+      "id": "R06 普通403",
+      "foreground_calls": 1,
+      "handoffs": 0,
+      "orders_created": 0,
+      "result": "ToolError",
+      "code": "FORBIDDEN"
+    }
+  ],
+  "ux": {
+    "on_failure": "UX-08",
+    "ux09_requires": "同一工单的真实回执"
+  },
+  "redaction": {
+    "raw_text_recorded": false,
+    "personal_fields_recorded": false,
+    "note": "仅保留调用号、错误码与计数，未记录长者、房间、原文或令牌"
+  },
+  "verification_level": "自动化（同进程 MCP + 假 Care 业务）；未在运行实例开启 MCP_TOOL_ENABLED"
+}
