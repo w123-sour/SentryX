@@ -15,6 +15,12 @@ from companion.infra.adapters import get_embedding_adapter, get_tts_adapter
 from companion.infra.adapters.base import EmbeddingAdapter, TtsAdapter
 from companion.services.api import Media
 from companion.services.memory import SupportGateway
+from companion.services.notify import (
+    NotificationRepo,
+    NotifyService,
+    SimulatedSender,
+    SimulatedWeChatSender,
+)
 from companion.services.port import ServicesPort
 from companion.services.report import (
     DailyFactsGateway,
@@ -114,6 +120,7 @@ def build_services_port(
     tts: TtsAdapter | None = None,
     memory: MemoryStore | None = None,
     embeddings: EmbeddingAdapter | None = None,
+    notify: SimulatedSender | None = None,
 ) -> ServicesPort:
     """生产 ServicesPort 装配（2026-12-11，成员1 main.py 装配收口用）。
 
@@ -126,7 +133,8 @@ def build_services_port(
     - embeddings 缺省走 `get_embedding_adapter(settings)`（config.embedding_adapter
       mock|real 档位），供记忆自动记/文本检索生成向量。
     - 音频字节仍留进程内存（无字节表、不建新表）：跨进程缺音频时按"补音频不升版"
-      口径重合成恢复；模拟通知不进装配（Day09 接 MCP）。
+      口径重合成恢复；模拟通知随 authorizer 装配（Day09 MCP 供出面）：缺省
+      SimulatedWeChatSender，notify 显式注入优先，无 authorizer 时留空走 503 fail-closed。
     """
     preference_store: PreferenceStore = (
         SqlPreferenceRepo(factory=session_factory)
@@ -151,6 +159,17 @@ def build_services_port(
         tts=tts if tts is not None else get_tts_adapter(settings),
         settings=settings,
     )
+    # 模拟通知（Day09 MCP 供出面）：authorizer 是 NotifyService 双闸的必要件，
+    # 缺失时留空 → 供出面 503 fail-closed，不静默放行
+    notifications = (
+        NotifyService(
+            repo=NotificationRepo(),
+            sender=notify if notify is not None else SimulatedWeChatSender(),
+            authorizer=authorizer,
+        )
+        if authorizer is not None
+        else None
+    )
     return ServicesPort(
         repo=build_media_repo(),
         settings=settings,
@@ -159,4 +178,5 @@ def build_services_port(
         preferences=SupportGateway(repo=preference_store),
         memory=memory_store,
         embeddings=embeddings if embeddings is not None else get_embedding_adapter(settings),
+        notifications=notifications,
     )
