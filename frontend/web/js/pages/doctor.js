@@ -78,6 +78,9 @@ export function renderDoctorHealth(container) {
     }
 
     function reviewAction(r) {
+        if (!r.thread_id && r.review_state.startsWith('pending_')) {
+            return el('span', { class: 'form-hint' }, '缺少会话信息，请人工核对');
+        }
         if (r.review_state === 'pending_doctor') {
             return el('button', { class: 'btn btn-primary btn-sm', onclick: () => reviewFlow(r) }, '复核处理');
         }

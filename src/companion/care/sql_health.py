@@ -6,17 +6,24 @@ from datetime import date, datetime, time, timedelta
 from hashlib import sha256
 from uuid import uuid4
 
-from sqlalchemy import Select, func, literal, select
+from sqlalchemy import Select, func, literal, select, update
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
-from companion.care.api import Grade, HealthIn, HealthList, HealthRecord, HealthReview
+from companion.care.api import (
+    Grade,
+    HealthIn,
+    HealthList,
+    HealthRecord,
+    HealthReview,
+    HealthSession,
+)
 from companion.care.hospital import HospitalPort, SimulatedHospital
 from companion.care.reminders import BUSINESS_TIMEZONE
 from companion.care.sql_receipts import ReceiptScope
 from companion.contracts.models import Page
 from companion.contracts.ports import AuthContext
-from companion.domain.models import CareIdempotencyReceipt, WorkOrder
+from companion.domain.models import CareIdempotencyReceipt, ConversationThread, WorkOrder
 from companion.domain.models import HealthRecord as HealthRecordRow
 from companion.platform.http import ContractError, unavailable
 
@@ -53,7 +60,7 @@ def _record_from_row(
     return HealthRecord(
         record_id=row.record_id,
         elder_id=row.elder_id,
-        thread_id=row.thread_id or "",
+        thread_id=row.thread_id,
         systolic=row.systolic,
         diastolic=row.diastolic,
         sleep_hours=row.sleep_hours,
@@ -134,6 +141,8 @@ class SqlHealth:
     async def execute(
         self, operation: str, actor: AuthContext, arguments: dict[str, object]
     ) -> object:
+        if operation == "start_health_session":
+            return await self.start_health_session(actor)
         if operation == "record_health":
             body = arguments["body"]
             assert isinstance(body, HealthIn)
@@ -151,6 +160,27 @@ class SqlHealth:
             assert isinstance(key, str)
             return await self.review(actor, body, key)
         raise unavailable()
+
+    async def start_health_session(self, actor: AuthContext) -> HealthSession:
+        if (
+            actor.role != "device"
+            or actor.identity_mode != "verified"
+            or actor.elder_id is None
+            or actor.device_id is None
+        ):
+            raise ContractError(403, "FORBIDDEN", "请先确认长者身份。")
+        thread = HealthSession(thread_id=f"health-{uuid4().hex}", elder_id=actor.elder_id)
+        async with self.sessions.begin() as session:
+            session.add(
+                ConversationThread(
+                    thread_id=thread.thread_id,
+                    elder_id=actor.elder_id,
+                    device_id=actor.device_id,
+                    started_at=self.clock(),
+                    identity_source=actor.identity_mode,
+                )
+            )
+        return thread
 
     async def record_health(self, actor: AuthContext, body: HealthIn) -> HealthRecord:
         if actor.role != "device" or actor.identity_mode != "verified" or actor.elder_id is None:
@@ -183,6 +213,21 @@ class SqlHealth:
             matched_rules=rules,
         )
         async with self.sessions.begin() as session:
+            if body.thread_id.startswith("health-"):
+                # Consume only our dedicated thread, atomically with the record and alert.
+                consumed = await session.scalar(
+                    update(ConversationThread)
+                    .where(
+                        ConversationThread.thread_id == body.thread_id,
+                        ConversationThread.device_id == actor.device_id,
+                        ConversationThread.elder_id == actor.elder_id,
+                        ConversationThread.ended_at.is_(None),
+                    )
+                    .values(ended_at=row.recorded_at)
+                    .returning(ConversationThread.thread_id)
+                )
+                if consumed is None:
+                    raise ContractError(403, "FORBIDDEN", "健康采集会话无效或已结束。")
             session.add(row)
             try:
                 await session.flush()
