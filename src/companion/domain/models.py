@@ -232,6 +232,8 @@ class HealthRecord(Base):
     matched_rules: Mapped[list[str]] = mapped_column(
         JSONB, nullable=False, server_default=text("'[]'::jsonb"), default=list
     )
+    # ★ 0016 E10-D：来源事件号（turn_id / call_id / reminder_id），手动采集留 NULL
+    source_event_id: Mapped[str | None] = mapped_column(String(64), nullable=True)
 
     __table_args__ = (
         CheckConstraint("systolic > 0", name="ck_health_records_systolic"),
@@ -255,6 +257,13 @@ class HealthRecord(Base):
             postgresql_where=text(
                 "thread_id IS NOT NULL AND review_state IN ('pending_staff','pending_doctor')"
             ),
+        ),
+        # ★ 0016：非空来源事件号唯一，防同一事件重复落档；与迁移同口径
+        Index(
+            "uq_health_records_source_event",
+            "source_event_id",
+            unique=True,
+            postgresql_where=text("source_event_id IS NOT NULL"),
         ),
     )
 

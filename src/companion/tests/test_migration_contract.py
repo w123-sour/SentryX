@@ -26,6 +26,7 @@ from companion.config import get_settings
 from companion.domain.models import (
     CareIdempotencyReceipt,
     DailyReport,
+    HealthRecord,
     MedicationPlan,
     MedicationPlanChange,
     PlatformIdempotencyReceipt,
@@ -47,13 +48,13 @@ def script() -> ScriptDirectory:
 
 
 def test_revision_chain_is_single_head(script: ScriptDirectory) -> None:
-    """版本链必须是 0001 → … → 0014 → 0015 单 head。"""
-    assert script.get_heads() == ["0015_work_order_unassigned_help"]
+    """版本链必须是 0001 → … → 0015 → 0016 单 head。"""
+    assert script.get_heads() == ["0016_health_records_source_event"]
+    assert script.get_revision("0016_health_records_source_event").down_revision == (
+        "0015_work_order_unassigned_help"
+    )
     assert script.get_revision("0015_work_order_unassigned_help").down_revision == (
         "0014_call_records"
-    )
-    assert script.get_revision("0014_call_records").down_revision == (
-        "0013_health_records_care_columns"
     )
     assert script.get_revision("0002_add_room_no").down_revision == "0001_initial"
     assert script.get_revision("0003_platform_contract").down_revision == "0002_add_room_no"
@@ -101,6 +102,10 @@ def test_care_persistence_models_match_0008() -> None:
         assert wo.c[name].nullable is True
     for idx in ("ix_work_orders_device_id", "ix_work_orders_room_id"):
         assert any(i.name == idx for i in wo.indexes)
+    # ★ 0016 E10-D：健康记录来源事件号可空 + 非空值唯一索引
+    hr = cast(Table, HealthRecord.__table__)
+    assert hr.c["source_event_id"].nullable is True
+    assert any(i.name == "uq_health_records_source_event" for i in hr.indexes)
 
     plan = cast(Table, MedicationPlan.__table__)
     for name in ("medication_label", "schedule_times", "starts_on", "ends_on", "version"):
@@ -208,6 +213,7 @@ def test_offline_ddl_has_platform_tables_and_constraints() -> None:
     assert "ADD COLUMN version" in sql
     assert "DROP COLUMN" not in sql
     # ★ 0004 放宽 4 处 + 0005 声纹列 1 处 + 0015 工单长者列 1 处 = 6 处 DROP NOT NULL
+    #   0016 只加可空列，不放宽约束，计数不变
     assert sql.count("DROP NOT NULL") == 6
     assert "ALTER TABLE voiceprints ALTER COLUMN embedding DROP NOT NULL" in sql
     # ★ 0006 建三张服务域台账表，键约束与延迟外键必须落进 DDL
@@ -262,6 +268,12 @@ def test_offline_ddl_has_platform_tables_and_constraints() -> None:
     assert "ALTER TABLE work_orders ADD COLUMN room_id VARCHAR(64)" in sql
     assert "CREATE INDEX ix_work_orders_device_id ON work_orders (device_id)" in sql
     assert "CREATE INDEX ix_work_orders_room_id ON work_orders (room_id)" in sql
+    # ★ 0016 E10-D：健康记录来源事件号可空列 + 非空值唯一索引（不加 DROP NOT NULL）
+    assert "ALTER TABLE health_records ADD COLUMN source_event_id VARCHAR(64)" in sql
+    assert (
+        "CREATE UNIQUE INDEX uq_health_records_source_event ON health_records "
+        "(source_event_id) WHERE source_event_id IS NOT NULL"
+    ) in sql
 
 
 def test_0008_kind_check_built_after_building_backfill() -> None:

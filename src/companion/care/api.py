@@ -129,6 +129,8 @@ class HealthIn(Contract):
     sleep_hours: float | None = Field(default=None, ge=0, le=24, allow_inf_nan=False)
     mood: Label | None = None
     chief_complaint: Text | None = None
+    # ★ 0016 E10-D：来源事件号（turn_id/call_id/reminder_id），手动采集留 NULL
+    source_event_id: Id | None = None
 
 
 class HealthRecord(HealthIn):

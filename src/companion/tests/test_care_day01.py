@@ -146,8 +146,11 @@ def test_offline_example_correlates_call_and_preserves_deadline() -> None:
 def test_health_examples_use_self_report_inputs(name: str) -> None:
     case = load_example("care.day01.json")["health"][name]
     report = HealthIn.model_validate(case["request"])
-    missing = set(report.model_dump(exclude={"thread_id"}, exclude_none=False)) - set(
-        report.model_dump(exclude={"thread_id"}, exclude_none=True)
+    # ★ thread_id（会话号）与 source_event_id（来源事件号）都是标识字段、非健康体征，
+    #   不参与 missing_fields（E10-D 加 source_event_id 后同口径排除）
+    _not_vital = {"thread_id", "source_event_id"}
+    missing = set(report.model_dump(exclude=_not_vital, exclude_none=False)) - set(
+        report.model_dump(exclude=_not_vital, exclude_none=True)
     )
     assert missing == set(case["expected"]["missing_fields"])
     if name == "red":
