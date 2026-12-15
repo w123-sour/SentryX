@@ -80,3 +80,25 @@
 - **零契约变更**：dialogue/care/platform 无需改代码；工单/健康/日报链路不受影响。
 - 演示口径放宽：多轮连续对话不再需要"单轮固定句"纪律；排队回复顺序播完。
 - 联调注意：播放期间插入的新话语会在当前句播完后才得到回复，属预期行为，不是丢话。
+
+## 7. 真机复发与根因（2026-12-15 下午，已修）
+
+- **现象**：真机上助手回复期间任何说话声仍打断，"播放期间只认唤醒词"看似未实现。
+- **根因（不是策略代码错）**：`/pad` 挂载的是 `frontend/pad/dist` **静态副本**
+  （`scripts/build_pad.py` 纯复制）。#172 改的是 `frontend/pad/js/voice.js` 源码，
+  但 dist 最后一次构建停在 12/14（#172 合入前）；手动 uvicorn 启动 companion 不经过
+  dev.ps1 的自动重建。平板实际加载的旧 `voice.js` 里 `speakReply` 开头就是
+  `cancelSpeech('interrupted')`——**每条新定稿（旁人说话、甚至助手自己的回声被收音）
+  都会先打断当前句**，与用户观察完全一致。源码策略本身正确（排队逻辑在、node 回归绿）。
+- **修复**：
+  1. 重建 dist（`python scripts/build_pad.py`），合入的策略立即真正生效；
+  2. **防复发**：build_pad.py 给 dist 内 `index.html` 的 js/css 引用与 JS 模块相对
+     import 统一追加 `?v=<内容指纹>`（sha256 前 12 位）。内容不变指纹不变（命中缓存），
+     内容一变 URL 必变（浏览器模块缓存必然失效）。只改 dist 副本，源码零改动；
+  3. 回归：`src/companion/tests/test_build_pad.py` 3 例（dist 打标/源码不动、
+     指纹稳定与内容变更失效、production 剔除演示凭证）。
+- **纪律（全员）**：改完 pad 源码必须重建 dist；联调/演示发现"行为像旧版"，
+  先查 dist 新鲜度再怀疑代码（已入 `demo-ops-guide.md` 故障速查）。
+- **口径澄清**：待机类词（"关闭/待机"等，dialogue 返回 `client_action=standby`）
+  走 `stopVoice` 打断并回待机，属用户允许的打断入口；其确认回复以文字气泡呈现，
+  音频随打断作废（既有行为）。用药外呼弹窗打断播报属系统主动事件，不在语音打断口径内。

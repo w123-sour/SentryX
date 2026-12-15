@@ -185,7 +185,8 @@ async def merge_order(
     )
     if upgrade:
         row.type = body.kind
-        row.detail = f"{body.detail}；原事项：{row.detail or ''}"[:1000]
+        # 升级只保留结构化摘要，不能把历史原文重新拼回工单详情。
+        row.detail = f"{body.detail}；原事项已合并"[:1000]
         row.version += 1
         if row.status == "closed":
             # The original close receipt retains the assignee, time and resolution.

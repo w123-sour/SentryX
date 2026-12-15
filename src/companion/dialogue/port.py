@@ -135,6 +135,8 @@ class DialoguePort:
             thread_id=body.thread_id,
             turn_id=body.turn_id,
             elder_id=actor.elder_id,
+            identity_mode=actor.identity_mode,
+            role=actor.role,
         )
         history = self._history_for(body.thread_id, actor)
         routed = await self._route(body, actor, trace)
@@ -202,6 +204,8 @@ class DialoguePort:
             thread_id=body.thread_id,
             turn_id=body.turn_id,
             elder_id=actor.elder_id,
+            identity_mode=actor.identity_mode,
+            role=actor.role,
         )
         history = self._history_for(body.thread_id, actor)
         routed = await self._route(body, actor, trace)
@@ -264,6 +268,7 @@ class DialoguePort:
             trace.rule_id = rule.rule_id
             trace.tool_calls = list(rule.tool_calls)
             trace.work_order_created = rule.work_order_created
+            trace.work_order_id = rule.work_order_id
             trace.ux_code = rule.ux_code
             trace.personal_data_used = rule.personal_data_used
             return DialogueOut(
@@ -297,11 +302,12 @@ class DialoguePort:
             kind=verdict.work_order_kind, source_event_id=body.turn_id, detail=body.text
         )
         try:
-            await self._work_orders.create(request, actor)
+            receipt = await self._work_orders.create(request, actor)
         except ToolError:
             trace.ux_code = "UX-08"
             return DialogueOut(reply_text=UX_08, route="handoff", needs_clarification=False)
         trace.work_order_created = True
+        trace.work_order_id = receipt.order_id
         trace.ux_code = "UX-09"
         return DialogueOut(
             reply_text=verdict.reply_text, route="handoff", needs_clarification=False
@@ -438,10 +444,11 @@ class DialoguePort:
             kind="sensitive_event", source_event_id=body.turn_id, detail=body.text
         )
         try:
-            await self._work_orders.create(request, actor)
+            receipt = await self._work_orders.create(request, actor)
         except ToolError:
             trace.ux_code = "UX-08"
             return DialogueOut(reply_text=UX_08, route="handoff", needs_clarification=False)
         trace.work_order_created = True
+        trace.work_order_id = receipt.order_id
         trace.ux_code = "UX-09"
         return DialogueOut(reply_text=SYMPTOM_REPLY, route="handoff", needs_clarification=False)
