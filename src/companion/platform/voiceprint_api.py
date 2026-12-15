@@ -38,10 +38,12 @@ MAX_SAMPLE_BYTES = 16 << 20  # 16 MiB：与 8766 的 MAX 对齐
 DEFAULT_TTL = timedelta(days=365)
 """库里的有效期只是镜像，不是真相。
 
-语音侧（成员 4）从 #79 起把向量长期落盘、不再按 72 小时清理，`voiceprint_ref` 由
+语音侧（成员 4）自 B 方案裁决（2026-12-15）起把向量存 Redis（语音侧专用键空间
+vpr:，AOF 持久化、重启不丢），TTL 365 天与本字段互为镜像；`voiceprint_ref` 由
 `vpr_ + HMAC(secret, elder_id)[:24]` 派生、同一长者恒定，重注册在同一个 ref 上覆盖写。
 所以库里的 TTL 按年记：写 72 小时会让每条记录第二天就"过期"，护工天天重录。
-真正让声纹失效的是 `revoke`（软删除 + 8766 DELETE），不是这个字段。
+真正让声纹失效的是 `revoke`（软删除 + 8766 DELETE → Redis DEL），不是这个字段。
+（历史注：旧文档曾称"#79 起向量长期落盘"，与当时内存 72h 实现不符，本次一并修正。）
 """
 
 _ENROLL_OP = "voiceprints.enroll"
