@@ -30,6 +30,20 @@ from companion.contracts.ports import AuthContext, DomainPort
 from companion.domain.models import ReminderCallAttempt
 from companion.platform.http import ContractError, unavailable
 
+# 语音工单只保留结构化摘要：定稿原文仅用于来源核验，不得进入仓储、看板或审计。
+VOICE_ORDER_DETAILS = {
+    "help_request": "语音求助：长者请求护工到房间协助",
+    "sensitive_event": "语音安全事项：请护工立即到房间查看",
+}
+
+
+def voice_order(body: OrderIn) -> OrderIn | None:
+    """Return the sanitized voice order; None means this kind is not open to voice tools."""
+    detail = VOICE_ORDER_DETAILS.get(body.kind)
+    if detail is None:
+        return None
+    return body.model_copy(update={"detail": detail})
+
 
 class PostgresCareWrites:
     def __init__(
@@ -140,12 +154,14 @@ class PostgresCareWrites:
         if port is None:
             raise unavailable()
         body = arguments.get("body")
-        if (
-            isinstance(body, OrderIn)
-            and body.source_event_id.startswith("sess_")
-            and not verified_source(self.speech, actor, body.source_event_id, body.detail)
-        ):
-            raise ContractError(403, "FORBIDDEN", "无法核验语音事件。")
+        if isinstance(body, OrderIn) and body.source_event_id.startswith("sess_"):
+            sanitized = voice_order(body)
+            if sanitized is None:
+                raise ContractError(403, "FORBIDDEN", "语音工单仅支持求助与安全事项。")
+            # 原文只用于来源核验；通过后立刻换成结构化摘要，避免进入仓储与看板。
+            if not verified_source(self.speech, actor, body.source_event_id, body.detail):
+                raise ContractError(403, "FORBIDDEN", "无法核验语音事件。")
+            arguments = {**arguments, "body": sanitized}
         if isinstance(body, ConfirmIn) and body.thread_id.startswith("health-"):
             raise ContractError(403, "FORBIDDEN", "健康采集会话不能确认用药。")
         if isinstance(body, (ConfirmIn, HealthIn)) and body.thread_id.startswith("med-"):
