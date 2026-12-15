@@ -1,4 +1,7 @@
-"""WebRTC 信令端点：offer / ICE / 关闭。"""
+"""WebRTC 信令端点：offer / ICE / 关闭。
+
+DEPRECATED —— 历史回归测试用，生产不挂载，勿新增业务（见 companion.rtc 包说明）。
+"""
 
 from __future__ import annotations
 

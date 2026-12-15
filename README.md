@@ -20,6 +20,29 @@ Python 包为 `companion`，开发分支为 `dev`。这是 PRD v1.6 和《五人
 
 `GET /healthz` 验证进程启动；`/docs`、`/openapi.json` 展示现行 HTTP 合同。一键启动用 `.\scripts/dev.ps1`。脚本会依次自检并补齐 `.env`（含语音变量与 TLS 证书路径）、本地 CA 证书、Python 依赖、平板 `dist`、数据库迁移与种子，最后启动 FastAPI；不要只用 `uv run uvicorn companion.main:app`，不生成 `.env` 时 voice 域不会挂载（`/rtc/*` 全部 503），缺少 `frontend/pad/dist` 时 `/pad` 也会 404。`uv sync --extra dev --extra audio --locked` 用于语音开发者，已有 `scripts/bench_audio.py` 是组件基准，用于复测配置，不是实际端到端验收。
 
+## 配置档位
+
+所有环境变量集中在 `src/companion/config.py` 的 `Settings` 读取，业务代码不直接读 `os.environ`。`scripts/dev.ps1` 会自检并补齐 `.env`，本地演示开箱即用；**下列默认值仅为教学演示态，生产部署必须显式覆盖**，不要把默认值当成已接线。
+
+| 配置项 | 默认值 | 含义 / 生产要求 |
+| --- | --- | --- |
+| `app_env` | `dev` | 部署档位；生产设 `prod` |
+| `secret_key` / `stream_jwt_secret` | `dev-only-…` 明文串 | 演示用固定密钥；生产必须换成随机的 32 字节以上密钥 |
+| `platform_store` | `memory` | 平台仓储走进程内；生产设 `db` 接 PostgreSQL |
+| `database_url` | 本地 `postgres/postgres` | 生产指向实际库并改凭据 |
+| `tls_certfile` / `tls_keyfile` | 空 | 两字段都非空且文件存在才以 HTTPS 启动，否则退回 HTTP；生产必须配齐 |
+| `system_one_provider` | `mock` | S1 走关键词表；真指标须设 `chinese-jev` / `laya` 并配好端点（默认仍非真权重） |
+| `dialogue_port` | `real` | 对话端口形态；`mock` 为无依赖演示模式 |
+| `s2_provider` | 空 | 空=未接通（回退兜底话术）；接真模型须设 provider 并配齐 key/base_url/model |
+| `asr_adapter` / `tts_adapter` | `mock` | 语音走 WebRTC 经 8765 信令，不经 upload；`audio/upload` 固定 503 是已知合同项 |
+| `notification_adapter` / `his_adapter` / `media_adapter` | `mock` | **real 分支未接线**，选 `real` 会启动即报 NotImplementedError；见下 |
+| `embedding_adapter` | `mock` | real 分支已接线（OpenAI 兼容 embedding，须 1024 维模型） |
+| `speech_internal_token` / `voiceprint_internal_token` | 空 | 空=对应能力显式关闭；各自独立，不互相回落 |
+
+外部适配器的真实实现状态（`src/companion/infra/adapters/__init__.py`）：`tts_adapter=real` → `EdgeTtsAdapter` 已接线，`embedding_adapter=real` → `OpenAICompatibleEmbeddingAdapter` 已接线；`notification` / `asr` / `his` / `media` 四个的 `real` 分支仍是占位（`raise NotImplementedError`），生产要接须先实现对应适配器并注册进工厂。语音上行走 WebRTC，不走 `audio/upload`。
+
+`api/v1/` 与 `rtc/` 两个包标记为 DEPRECATED，仅为历史回归测试基座，生产 app 刻意不挂载；新端点写进对应域的 `api.py`，不要加到 `main.py` 的 `include_router`。
+
 ## 并行开发入口
 
 | 模块 | 路径 | 主要责任 |
@@ -38,7 +61,7 @@ Python 包为 `companion`，开发分支为 `dev`。这是 PRD v1.6 和《五人
 
 ```powershell
 uv run --extra dev python scripts/export_contracts.py --check
-uv run --extra dev pytest --cov=companion --cov-fail-under=50
+uv run --extra dev pytest --cov=companion --cov-fail-under=70
 uv run --extra dev ruff check .
 uv run --extra dev mypy
 ```
