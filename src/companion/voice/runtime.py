@@ -26,6 +26,7 @@ from starlette.websockets import WebSocketDisconnect
 
 from companion.contracts.events import CallResponse, SpeechPlayback
 from companion.contracts.ports import AuthContext
+from companion.voice.turns import TurnRegistry, TurnVerification
 
 LOG = logging.getLogger("companion.voice")
 
@@ -54,6 +55,8 @@ class SpeechConfig:
     tls_insecure: bool = True
     connect_timeout_s: float = 3.0
     request_timeout_s: float = 8.0
+    # E10-D 来源核验重试窗口（秒）；登记簿见 companion.voice.turns
+    turn_verify_window_s: float = 600.0
 
     @classmethod
     def from_settings(cls, settings: Any) -> SpeechConfig:
@@ -132,6 +135,9 @@ class SpeechRuntime:
         self.on_call_response = on_call_response
         self._channels: dict[str, DeviceChannel] = {}
         self._owners: dict[str, str] = {}
+        # E10-D 来源核验登记簿：只记 device/session/turn 状态，不持 elder_id；
+        # 成员1 统一可信来源接口经 turn_verifier 只读接入 dialogue/care
+        self._turns = TurnRegistry(window_s=config.turn_verify_window_s)
         # 真人通话桥接通道：key=(role, actor_id)，与设备 ASR 通道完全隔离。
         # 一条到 8765 的 WS，每条独立 login（role=device/staff），offer 带 room_id。
         self._bridge_channels: dict[tuple[str, str], Any] = {}
@@ -152,10 +158,21 @@ class SpeechRuntime:
         # G3：每设备最后一条未终态来电（call.requested.v1 信封）。
         # 响铃中断线重连后按原 call_id 回放；回执/过期/换绑/撤销时清除。
         self._pending_calls: dict[str, dict[str, Any]] = {}
-        self._closed = False
         self._lock = asyncio.Lock()
         # E13：后台重试任务句柄；aclose 时统一取消，避免遗留任务在关闭后访问已释放资源
         self._close_retries: set[asyncio.Task[None]] = set()
+        self._closed = False
+
+    @property
+    def turn_verifier(self) -> TurnRegistry:
+        """E10-D 只读核验登记簿出口：成员1 统一可信来源接口据此接 dialogue/care。"""
+        return self._turns
+
+    def verify_turn(
+        self, device_id: str, turn_id: str, session_id: str | None = None
+    ) -> TurnVerification:
+        """核验 source_event_id 的语音来源六要素；不做授权、不返回 elder_id。"""
+        return self._turns.verify(device_id, turn_id, session_id)
 
     # ---------- 连接与会话 ----------
 
@@ -350,8 +367,13 @@ class SpeechRuntime:
                 channel.turn_seq += 1
                 channel.turn_id = f"{channel.session_id}-{channel.turn_seq}"
             channel.turn_closed = True
+        # E10-D：签发/定稿事实入核验登记簿（不持 elder_id）
+        self._turns.open(channel.device_id, channel.session_id, channel.turn_id)
+        if kind == "asr_final":
+            self._turns.finalize(channel.device_id, channel.session_id, channel.turn_id)
         # 已取消的 turn 不再下发，也不进入对话（契约 §7.2 第 6 条）
         if channel.turn_id in channel.cancelled:
+            self._turns.cancel(channel.device_id, channel.session_id, channel.turn_id)
             return True
         event = {
             "event_id": f"evt_{uuid.uuid4().hex[:16]}",
@@ -705,6 +727,7 @@ class SpeechRuntime:
                 cancelled_ids.add(asr_turn_id)
             for tid in cancelled_ids:
                 channel.cancelled.add(tid)
+                self._turns.cancel(channel.device_id, channel.session_id, tid)
             LOG.info(
                 "收到取消 turn_id=%s asr_turn_id=%s reason=%s session=%s",
                 turn_id,
