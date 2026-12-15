@@ -39,6 +39,16 @@ def unavailable() -> HTTPException:
     return HTTPException(503, "该功能的服务尚未接入。")
 
 
+def _trace(request: Request) -> Id:
+    """取 trace_id 并兜底：WebSocket 握手不走 add_trace 中间件，state 里没有该属性。
+
+    ★ 原来三个异常处理器直接读 request.state.trace_id，WS 被拒时处理器自身抛
+    AttributeError，把真实拒绝码掩成 500（成员4排查 F2 时踩到）。兜底生成一个
+    合法 Id —— ErrorResponse.trace_id 是必填 Id，不能给空串。
+    """
+    return cast(Id, getattr(request.state, "trace_id", None) or uuid4().hex)
+
+
 bearer = HTTPBearer(auto_error=False)
 
 
@@ -92,7 +102,7 @@ def install_http(app: FastAPI) -> None:
         )
         result = ErrorResponse(
             error=Error(code=code, message=message),
-            trace_id=request.state.trace_id,
+            trace_id=_trace(request),
         )
         return JSONResponse(result.model_dump(), error.status_code, headers=error.headers)
 
@@ -102,7 +112,7 @@ def install_http(app: FastAPI) -> None:
 
     @app.exception_handler(Exception)
     async def unexpected_error(request: Request, error: Exception) -> JSONResponse:
-        trace_id = request.state.trace_id
+        trace_id = _trace(request)
         logger.error("unhandled request error trace_id=%s type=%s", trace_id, type(error).__name__)
         result = ErrorResponse(
             error=Error(code="INTERNAL_ERROR", message="服务暂时无法处理请求。"), trace_id=trace_id

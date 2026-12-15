@@ -120,3 +120,24 @@
   两者合入 `dev` 时若触及同一文件需正常冲突处理，本分支未碰安全相关代码。
 - F2/F3：成员 4 的本地修复尚未进入共享分支，等 PR 到达后单独审核健康会话接口与契约调整，
   本次不做任何改动。
+
+## 七、E10-D 统一来源事件标识（成员 4 提案）——待成员 3 确认，成员 1 暂不动迁移
+
+成员 4 于 2026-12-15 提出统一 `source_event_id`，落点确认如下，**但字段与去重语义未定，成员 1 暂不追加迁移**：
+
+- **我方（平台域）待办**：`health_records` 加可空 `source_event_id` 列 + 同步 ORM/契约/openapi。
+  这是成员 4 明确归成员 1 的迁移，但**前提**是成员 3 先确认：字段名与可空性、升级 vs 关联二选一、调度 `call_id` 取值。
+- **依赖链**：话语来源写 `turn_id`（语音域冻结语义）、调度采集写 `call_id`、手动按钮留 NULL 回退 `health_{record_id}`；
+  去重语义（单 event 一单 + 严重度升级 red > sensitive > help）由成员 3 裁决。
+- **回归前置**：话语→健康写入路径当前被 F2（`403 owns_active_thread`）挡着，E10-D 端到端回归须排在 F2 修复之后；
+  此前可用种子线程行做注入级回归。
+- **状态**：等成员 3 回确认后，成员 1 一次性追加迁移 + 契约同步；本 PR 不含此项。
+
+## 八、平台域小缺陷修复（本 PR）
+
+- `platform/http.py` 三个异常处理器原直接读 `request.state.trace_id`；WebSocket 握手不走
+  `add_trace` HTTP 中间件，state 无此属性 → 处理器自身抛 AttributeError → 真实拒绝码
+  （403/1013）被掩成 500（成员 4 排查 F2 时踩到）。
+- 修复：新增 `_trace(request)` 用 `getattr(..., None) or uuid4().hex` 兜底（ErrorResponse.trace_id
+  是必填 Id，不能给空串），三个处理器统一调用；补 `test_platform_ws_trace_id.py` 三条回归
+  （无 trace 保真状态码 / 有 trace 原样透传 / unexpected_error 不二次抛错）。
