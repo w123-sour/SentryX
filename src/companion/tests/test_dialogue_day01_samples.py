@@ -164,6 +164,7 @@ def test_contract_snapshot_operation_count() -> None:
     # 手动认领 claim-options/claim +2 → 56，长期记忆 +2 → 58；真人通话 +6 → 64
     # 设备凭证重置 +1 /api/v1/devices/{device_id}/credential → 65
     # Day09 健康采集会话 +1 → 65
-    # ★ 上面两项来自两条分支，各自 +1 → 64；合并后共 +2 → 66，断言取两者之和
+    # Day09 健康采集会话、护工复核查询 +2 → 66
+    # ★ 上面三行来自三条分支：健康会话(65)+护工复核(66)+凭证重置，合并后共 +3 → 67
     schema = create_app().openapi()
-    assert sum(len(operations) for operations in schema["paths"].values()) == 66
+    assert sum(len(operations) for operations in schema["paths"].values()) == 67
