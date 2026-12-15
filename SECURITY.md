@@ -92,6 +92,12 @@
    - 定时：`docker-compose.yml` 的 `audio-cleanup` 服务挂载 `var/`，每 24h 跑一轮。
    - 证据：`src/companion/tests/test_audio_cleanup.py`（73h 旧音频被删+审计、71h 保留、dry-run 不删、非音频不碰、空目录静默）；`docker compose config` 校验通过。
 
+5. **声纹候选态全内存，重启 / 多副本即失效（单进程演示可用）**（对应 N-8；与 N-11 未决来电态共用未来方案）
+   - 现状（未闭合）：`platform/speaker_state.py` 的 `PendingPromotionStore._items`、`CandidateBook._buckets` 只存在 companion 进程内存（TTL 300s），无 Redis / DB 持久化。单进程、不重启时可用；加 `--workers N` 或多副本后请求落到不同实例会"认不出"彼此的候选，重启后长者需重新下发候选短句。
+   - 边界说明：本项属**可用性/一致性**限制，不是越权或隐私泄露——候选 token 只是声纹比对索引，`PendingPromotion` 虽带 `elder_id`，但只在下一个已鉴权 HTTP 请求上经 `platform/authorizer.py` 的 `_promote_pending` 兑现，且校验 `binding_version` 一致性（换绑即作废），**不直接构成授权凭证**；最终 `elder_id` 仍由 `platform/authorizer.py` 的设备—房间—声纹—主动确认四层锚点确定。语音服务只返回 `candidate_token` 与分数（见本文第二节硬规则 3）。
+   - 仍缺：单进程演示可用、多副本部署前必须改造。短期按本文如实登记为已知限制；中期把 `_items`/`_buckets` 迁 Redis（带 TTL），与 N-11 `voice/runtime.py` 的 `_pending_calls` 共用一套持久化方案。二者当前均未实现，也未做多副本联调，不写成已闭合。
+   - 责任：成员 1（持久化方案）+ 成员 4（声纹业务流程确认）。
+
 ---
 
 *本文由成员 1 按 `AGENTS.md` 第九节要求维护；改动本文属"安全说明"高风险对象，需成员 1 与受影响域 Owner 确认后合入。*

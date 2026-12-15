@@ -19,7 +19,7 @@ class PeerManager:
     def __init__(self) -> None:
         self._peers: dict[str, RTCPeerConnection] = {}
 
-    async def create_answer(self, session_id: str, sdp: str, elder_id: str) -> str:
+    async def create_answer(self, session_id: str, sdp: str) -> str:
         pc = self._peers.get(session_id)
         if pc is None:
             pc = RTCPeerConnection()
@@ -37,7 +37,8 @@ class PeerManager:
                 if pc.connectionState in ("failed", "closed", "disconnected"):
                     await self.close(session_id)
 
-            logger.info("WebRTC 连接建立 session=%s elder_id=%s", session_id, elder_id)
+            # session_id 是随机会话标识，非长者身份，符合日志脱敏约定
+            logger.info("WebRTC 连接建立 session=%s", session_id)
 
         await pc.setRemoteDescription(RTCSessionDescription(sdp=sdp, type="offer"))
         answer = await pc.createAnswer()
