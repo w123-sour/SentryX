@@ -23,11 +23,12 @@
 
 - 落库走运营流程：`POST /media`（`asset_ref` 指向 `public/` 文件）→ `PATCH` 发布；默认 `draft`，运营发布后才 `published` 可播。
 - 播放链路：`GET /api/v1/media/{id}/playback` 返回 `/stream/{id}?token=短寿命JWT`；`GET /stream/{id}` 每请求重查发布状态 + 授权有效性（`check_playable`，None 即不可播）。
-- 真流式（`/stream` 返回文件字节）待内容线联调启动；当前端点为空流占位（成员1自标待补）。
-- 坏片源演示（E18）：可临时改名/移走文件模拟素材读取失败，验证"可换可重试、不写虚假完成"。
+- 真流式已落地：`/stream` 从 `public/{asset_ref}` 读文件字节流式输出（锚定项目根防 CWD 漂移），每请求重查发布状态 + 授权有效性（`check_playable`）。
+- 坏片源演示（E18）：可临时改名/移走文件模拟素材读取失败，验证"可换可重试、不写虚假完成"；资产缺失时 `check_playable` 返回 None 不冒充可播（PR#140）。
 
 ## 变更记录
 
 | 日期 | 变更 | 经手 |
 | --- | --- | --- |
 | 2026-12-09 | 首次登记 4 条 AI 生成教学素材（时长标注 10s、哈希基线、许可 lic_ai_teaching_01） | 成员 5 |
+| 2026-12-15 | Day09 素材来源核对：清单↔ASSET_MANIFEST↔磁盘三方全等；修正"空流占位"过时口径（/stream 已真流式） | 成员 5 |
