@@ -188,7 +188,11 @@ class FailingWorkOrderTool:
 
 
 class InMemoryFamilyReportTool:
-    """Day02 contract fake; real simulated WeChat MCP arrives on Day09."""
+    """Day02 contract fake（对话域测试/演示用）。
+
+    模拟微信工具已在 services 域落地（SimulatedWeChatSender，PR#152）；
+    Day09 真实模拟微信 MCP 接入后替换本假实现。
+    """
 
     def __init__(self) -> None:
         self.requests: list[tuple[AuthContext, FamilyReportRequest]] = []
