@@ -29,6 +29,7 @@ from companion.services.api import (
     ReportFilters,
 )
 from companion.services.memory import PreferenceDenied, SupportGateway
+from companion.services.notify import NotifyService
 from companion.services.report import ReportService
 from companion.services.repos import MediaRepo, MemoryStore, ProgressRecord, ProgressRepo
 
@@ -46,6 +47,7 @@ class ServicesPort:
         preferences: SupportGateway | None = None,
         memory: MemoryStore | None = None,
         embeddings: EmbeddingAdapter | None = None,
+        notifications: NotifyService | None = None,
     ) -> None:
         self._repo = repo
         self._progress = progress if progress is not None else ProgressRepo()
@@ -55,6 +57,7 @@ class ServicesPort:
         self._preferences = preferences
         self._memory = memory
         self._embeddings = embeddings
+        self._notifications = notifications
 
     async def execute(
         self, operation: str, actor: AuthContext, arguments: dict[str, object]
@@ -96,6 +99,8 @@ class ServicesPort:
                 return await self._add_memory(actor, arguments)
             case "search_memory":
                 return await self._search_memory(actor, arguments)
+            case "notify_family":
+                return await self._notify_family(actor, arguments)
             case _:
                 raise ContractError(503, "DEPENDENCY_UNAVAILABLE", "该功能的服务尚未接入。")
 
@@ -123,6 +128,29 @@ class ServicesPort:
         if audio is None:
             raise ContractError(404, "NOT_FOUND", "该日期暂无摘要音频。")
         return Response(content=audio, media_type="audio/mpeg")
+
+    async def _notify_family(self, actor: AuthContext, arguments: dict[str, object]) -> object:
+        """Day09 供出面（口径①）：模拟微信通知直调，返回七键记录裸 dict。
+
+        口径③严格本人（Day02 工具合同逐字）在业务层二次执行：verified 且
+        elder_id 匹配才放行，不单靠 authorizer。授权双闸：本人校验通过后
+        NotifyService 内部再经 authorizer 把关。
+        """
+        elder_id = arguments["elder_id"]
+        business_date = arguments["business_date"]
+        report_version = arguments["report_version"]
+        channel = arguments["channel"]
+        assert isinstance(elder_id, str)
+        assert isinstance(business_date, date)
+        assert isinstance(report_version, int)
+        assert isinstance(channel, str)
+        if actor.identity_mode != "verified" or actor.elder_id != elder_id:
+            raise ContractError(403, "FORBIDDEN", "当前身份无权发送该长者的日报通知。")
+        if self._notifications is None:
+            raise ContractError(503, "DEPENDENCY_UNAVAILABLE", "该功能的服务尚未接入。")
+        return await self._notifications.notify_family(
+            actor, elder_id, business_date, report_version, channel
+        )
 
     @staticmethod
     def _bound_elder(

@@ -12,6 +12,25 @@ from companion.contracts.ports import AuthContext, Authorizer
 from companion.platform.http import ContractError
 
 
+def _send_key(elder_id: str, business_date: date, report_version: int, channel: str) -> str:
+    """发送键（与去重键同构）：回执与通知 ID 的确定性派生共用同一事实源。"""
+    return f"{elder_id}|{business_date.isoformat()}|{report_version}|{channel}"
+
+
+def notification_id_for(
+    elder_id: str, business_date: date, report_version: int, channel: str
+) -> str:
+    """Day02 FamilyReportReceipt.notification_id 映射事实源（口径②，2026-12-15 冻结）。
+
+    发送键确定性派生 `notify_<sha12>`（与回执 `mock_rcpt_<sha12>` 同键同构）：
+    成员 2 工具层映射统一调本函数派生、禁自造，且 status=sent ⟺ simulated_sent、
+    其余（failed/queued）一律 failed 不冒充成功——Day02 冻结形态不动。
+    """
+    key = _send_key(elder_id, business_date, report_version, channel)
+    digest = sha256(key.encode()).hexdigest()
+    return f"notify_{digest[:12]}"
+
+
 class SimulatedSender(Protocol):
     """模拟渠道适配器直调合同（口径3）：返回键封闭 {receipt_ref, error_code}。"""
 
@@ -51,9 +70,9 @@ class SimulatedWeChatSender:
         self.sent.append((channel, elder_id, business_date, report_version))
         if self._fail_with is not None:
             return {"receipt_ref": None, "error_code": self._fail_with}
-        key = f"{elder_id}|{business_date.isoformat()}|{report_version}|{channel}"
-        digest = sha256(key.encode("utf-8")).hexdigest()[:12]
-        return {"receipt_ref": f"mock_rcpt_{digest}", "error_code": None}
+        key = _send_key(elder_id, business_date, report_version, channel)
+        digest = sha256(key.encode()).hexdigest()
+        return {"receipt_ref": f"mock_rcpt_{digest[:12]}", "error_code": None}
 
 
 class NotificationRepo:
