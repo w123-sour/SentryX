@@ -1099,16 +1099,21 @@ async function startHumanCallFlow(status) {
     // api() 已解包 envelope：started 就是 {call_id, room_id, status}，不要再取 .data
     const { call_id: callId, room_id: roomId, status: callStatus } = started;
 
-    // 无护工在线 / 来电推送失败：后端回退成 work_order，这里改建求助工单兜底，
-    // 不再建 WebRTC（否则又是一条假"接通"）。复用 sosKey 保证同一次求助幂等。
-    if (callStatus === 'work_order') {
+    // 无护工在线 / 来电推送失败 -> work_order；护工正忙 -> busy。
+    // 两者都改建求助工单兜底，不再建 WebRTC（否则又是一条假"接通"）。
+    // 复用 sosKey 保证同一次求助幂等。
+    if (callStatus === 'work_order' || callStatus === 'busy') {
         await createHelpOrder(
-            `长者请求紧急通话，当前无护工在线，已自动留言${state.elderName ? `（${state.elderName}）` : ''}`,
+            callStatus === 'busy'
+                ? `长者请求紧急通话，值班护工正在通话中，已自动留言${state.elderName ? `（${state.elderName}）` : ''}`
+                : `长者请求紧急通话，当前无护工在线，已自动留言${state.elderName ? `（${state.elderName}）` : ''}`,
             'sos-' + callId,
             sosKey,
         );
         status.className = 'sos-status ok';
-        status.textContent = '✅ 已给工作人员留言，他们会尽快过来。着急的话请同时按床头呼叫按钮。';
+        status.textContent = callStatus === 'busy'
+            ? '值班护工暂时无法接听，已经帮您留言，他们会尽快过来。着急的话请同时按床头呼叫按钮。'
+            : '✅ 已给工作人员留言，他们会尽快过来。着急的话请同时按床头呼叫按钮。';
         sosDone = true;
         addBubble('已经帮您留言给工作人员了，他们会尽快过来。', 'avatar');
         return false; // 未进入实时通话：调用方按钮文案不切成"挂断通话"

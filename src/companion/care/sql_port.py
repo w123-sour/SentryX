@@ -2,6 +2,7 @@
 
 from collections.abc import Awaitable, Callable
 from datetime import datetime
+from typing import Protocol
 
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
@@ -45,6 +46,83 @@ def voice_order(body: OrderIn) -> OrderIn | None:
     return body.model_copy(update={"detail": detail})
 
 
+# 通话兜底工单：长者按了 SOS 却没人接（发起阶段就没接通 / 响铃超时 / 护工拒接 /
+# 忙线 / 明确未接听）时必须留下一张单，否则这条求助只会变成一条终态通话记录，
+# 没人跟进。幂等键与平板端建单统一成 sos-{call_id}：发起阶段后端先建一张，平板端
+# 随后那次建单命中同一来源事件直接返回已有工单，重复收口或回执重放也不会重单。
+CALL_FALLBACK_DETAILS = {
+    "timeout": "长者发起紧急通话，护工超时未接听，请尽快到房间查看",
+    "declined": "长者发起紧急通话，护工暂时无法接听，请尽快到房间查看",
+    "busy": "长者发起紧急通话，值班护工正在忙线，请尽快到房间查看",
+    "no_answer": "长者发起紧急通话，护工未接听，请尽快到房间查看",
+    "no_staff": "长者发起紧急通话，当前无护工在线，请尽快到房间查看",
+    "push_failed": "长者发起紧急通话，来电未能送达护工，请尽快到房间查看",
+}
+# 新增状态忘了配文案时也要把单建出来：求助不能因为一句文案缺失而消失。
+CALL_FALLBACK_DEFAULT_DETAIL = "长者发起紧急通话，护工未能接听，请尽快到房间查看"
+
+
+class CallFallbackOrder(Protocol):
+    """通话兜底建单回调。
+
+    device_id / room_id 可省略：发起阶段由调用方带上自己的设备会话（与平板端建单
+    同源），后台收口没有发起方才按长者反查现场。用 Protocol 而不是裸 Callable，
+    否则"后两个参数可选"这件事在类型上表达不出来，调用方少传一个就被判参数不足。
+    """
+
+    async def __call__(
+        self,
+        call_id: str,
+        elder_id: str,
+        building_id: str,
+        reason: str,
+        device_id: str | None = ...,
+        room_id: str | None = ...,
+    ) -> object: ...
+
+
+def call_fallback_order(
+    repository: PostgresWorkOrderRepository,
+    device_room_of_elder: Callable[[str], Awaitable[tuple[str, str] | None]] | None,
+    clock: Callable[[], datetime],
+) -> CallFallbackOrder | None:
+    """Build the callable that files a help order for a call nobody answered."""
+    if device_room_of_elder is None:
+        return None
+
+    async def create(
+        call_id: str,
+        elder_id: str,
+        building_id: str,
+        reason: str,
+        device_id: str | None = None,
+        room_id: str | None = None,
+    ) -> object:
+        # 发起阶段由调用方带上设备会话自己的设备与房间：与平板端建单同源，
+        # 两边合并时不会因为现场不一致被拒。后台收口没有发起方才反查。
+        if not device_id or not room_id:
+            located = await device_room_of_elder(elder_id)
+            if located is None:
+                raise ContractError(
+                    404, "CALL_FALLBACK", "长者没有唯一可派单设备，无法补建求助工单"
+                )
+            device_id, room_id = located
+        return await repository.create_order(
+            elder_id,
+            building_id,
+            OrderIn(
+                source_event_id=f"sos-{call_id}",
+                kind="help_request",
+                detail=CALL_FALLBACK_DETAILS.get(reason, CALL_FALLBACK_DEFAULT_DETAIL),
+            ),
+            clock(),
+            device_id,
+            room_id,
+        )
+
+    return create
+
+
 class PostgresCareWrites:
     def __init__(
         self,
@@ -65,9 +143,12 @@ class PostgresCareWrites:
         online_staff: Callable[[], list[str]] | None = None,
         push_elder_call: Callable[[str, dict], Awaitable[bool]] | None = None,
         close_call_room: Callable[[str], Awaitable[object]] | None = None,
+        device_room_of_elder: Callable[[str], Awaitable[tuple[str, str] | None]] | None = None,
     ) -> None:
         self.speech = speech
         self.reminders = PostgresReminderRepository(sessions)
+        # 真人通话仓储：装配后由 lifespan 挂超时收口任务（悬挂通话 → 终态）。
+        self.calls: SqlCallRecords | None = None
         self._ports: dict[str, DomainPort] = {
             "confirm_reminder": ReminderConfirmationPort(
                 self.reminders,
@@ -140,12 +221,14 @@ class PostgresCareWrites:
                 online_staff=online_staff,
                 push_elder=push_elder_call,
                 close_room=close_call_room,
+                fallback_order=call_fallback_order(work_orders, device_room_of_elder, clock),
             )
             self._ports.update(
                 start_human_call=calls,
                 finish_human_call=calls,
                 list_human_calls=calls,
             )
+            self.calls = calls
 
     async def execute(
         self,

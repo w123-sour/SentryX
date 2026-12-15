@@ -75,11 +75,13 @@ _sr.Router.lifespan = _patched_router_lifespan  # type: ignore[method-assign]
 #              确保它们拿到的是已被 patch 的 starlette.routing.Router.lifespan
 from companion.care.api import router as care_router  # noqa: E402
 from companion.care.call_delivery import consume_call_delivery  # noqa: E402
+from companion.care.call_reaper import CallReaperJob  # noqa: E402
 from companion.care.daily_facts import SqlDailyFactsGateway  # noqa: E402
 from companion.care.recovery_queue import RecoveryQueue  # noqa: E402
 from companion.care.reminder_job import ReminderJob  # noqa: E402
 from companion.care.reminders import CALL_INTERVAL  # noqa: E402
 from companion.care.signaling_publisher import OfflineCallPublisher, SignalingCallPublisher  # noqa: E402
+from companion.care.sql_calls import SqlCallRecords  # noqa: E402
 from companion.care.sql_port import PostgresCareWrites  # noqa: E402
 from companion.care.sql_reminders import PostgresReminderRepository  # noqa: E402
 from companion.config import Settings, get_settings  # noqa: E402
@@ -723,6 +725,8 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
             online_staff=(_speech.online_staff_ids if _speech is not None else None),
             push_elder_call=(_speech.push_elder_event if _speech is not None else None),
             close_call_room=(_speech.close_bridge_room if _speech is not None else None),
+            # 通话超时/拒接补建求助工单要定位现场：设备与物理房间从平台绑定反查。
+            device_room_of_elder=repo.device_room_of_elder,
         )
         app.state.domain_ports["platform"] = PlatformPort(
             repo,
@@ -760,6 +764,11 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
             if app.state.care_reminder_job is not None:
                 job = app.state.care_reminder_job(app.state.session_factory)
                 await stack.enter_async_context(job.running())
+            # 真人通话响铃超时收口：护工掉线/不接时把悬挂的 ringing 转 no_answer，
+            # 否则长者端永远停在"正在呼叫"。只在装了 Sql 通话仓储时起（内存形态没有表）。
+            calls = getattr(app.state.domain_ports.get("care"), "calls", None)
+            if isinstance(calls, SqlCallRecords):
+                await stack.enter_async_context(CallReaperJob(calls).running())
             yield
     except asyncio.CancelledError:
         # uvicorn shutdown（Ctrl+C / SIGTERM）时会 cancel lifespan 的
