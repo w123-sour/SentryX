@@ -6,7 +6,7 @@ from typing import Literal, Protocol
 
 from pydantic import Field
 
-from companion.contracts.models import Contract, Id, Score
+from companion.contracts.models import Contract, Id, IdentityMode, Role, Score
 from companion.dialogue.api import Route
 
 TraceStage = Literal["safety", "rule", "s1", "clarify", "s2", "internal"]
@@ -46,6 +46,10 @@ class TraceRecord(Contract):
     replay: bool = False
     latency_ms: float = 0.0
     model_version: str = "mock-v0"
+    # D6③：运行模式（身份模式）与调用角色，随每条 trace 落档便于按模式/角色下钻。
+    # 带默认值以兼容未显式传这两个字段的构造点。
+    identity_mode: IdentityMode = "generic"
+    role: Role = "device"
 
 
 class TraceSink(Protocol):

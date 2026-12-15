@@ -135,6 +135,8 @@ class DialoguePort:
             thread_id=body.thread_id,
             turn_id=body.turn_id,
             elder_id=actor.elder_id,
+            identity_mode=actor.identity_mode,
+            role=actor.role,
         )
         history = self._history_for(body.thread_id, actor)
         routed = await self._route(body, actor, trace)
@@ -202,6 +204,8 @@ class DialoguePort:
             thread_id=body.thread_id,
             turn_id=body.turn_id,
             elder_id=actor.elder_id,
+            identity_mode=actor.identity_mode,
+            role=actor.role,
         )
         history = self._history_for(body.thread_id, actor)
         routed = await self._route(body, actor, trace)
