@@ -47,6 +47,22 @@ class McpCallAudit:
 
 
 @dataclass(frozen=True)
+class McpFailureEvent:
+    """前台重试耗尽后的移交事件；不含身份或原文。
+
+    可信 AuthContext 与定稿事件证明由独立服务端上下文传递，不能仅凭 turn_id
+    授权补写；第三阶段 Care 持久化接口再决定落库形态。
+    """
+
+    turn_id: str
+    kind: str
+    mcp_call_id: Id
+    code: str
+    elapsed_ms: int
+    retries: int
+
+
+@dataclass(frozen=True)
 class McpToolConfig:
     timeout_ms: int = 2000
     max_retries: int = 1

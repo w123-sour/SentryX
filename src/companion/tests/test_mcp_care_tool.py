@@ -18,6 +18,7 @@ from companion.dialogue.tools import ToolError, WorkOrderRequest
 from companion.mcp.audit import InMemoryMcpAuditSink
 from companion.mcp.care_server import build_care_server
 from companion.mcp.client import McpCareWorkOrderTool
+from companion.mcp.handoff import InMemoryMcpFailureSink
 from companion.mcp.models import CARE_TOOL_NAME, McpToolConfig, ToolContext
 from companion.platform.http import ContractError
 from companion.system_one.mock import MockClassifier
@@ -259,6 +260,99 @@ async def test_unexpected_error_maps_to_dependency_unavailable() -> None:
 
     assert failure.value.code == "DEPENDENCY_UNAVAILABLE"
     assert len(business.calls) == 1
+
+
+async def test_failure_handoff_after_timeout_retries_exhausted() -> None:
+    business = FakeBusiness(delay=0.2)
+    sink = InMemoryMcpFailureSink()
+    tool = McpCareWorkOrderTool(
+        business=business,
+        config=McpToolConfig(timeout_ms=50, max_retries=1),
+        failure_sink=sink,
+    )
+
+    with pytest.raises(ToolError) as failure:
+        await tool.create(_request(), VERIFIED)
+
+    assert failure.value.code == "DEPENDENCY_UNAVAILABLE"
+    assert len(sink.events) == 1
+    event = sink.events[0]
+    assert event.turn_id == "sess_mcp-1"
+    assert event.kind == "help_request"
+    assert event.code == "DEPENDENCY_UNAVAILABLE"
+    assert event.retries == 1
+    assert event.mcp_call_id.startswith("mcp_")
+    assert event.elapsed_ms >= 0
+
+
+@pytest.mark.parametrize(
+    ("status", "code"),
+    ((403, "FORBIDDEN"), (409, "STATE_CONFLICT"), (422, "VALIDATION_ERROR")),
+)
+async def test_failure_handoff_skips_non_retryable_errors(status: int, code: str) -> None:
+    business = FakeBusiness(error=ContractError(status, code, "不可重试。"))
+    sink = InMemoryMcpFailureSink()
+    tool = McpCareWorkOrderTool(
+        business=business,
+        config=McpToolConfig(timeout_ms=1000, max_retries=1),
+        failure_sink=sink,
+    )
+
+    with pytest.raises(ToolError) as failure:
+        await tool.create(_request(), VERIFIED)
+
+    assert failure.value.code == code
+    assert sink.events == []
+
+
+async def test_failure_handoff_skips_success() -> None:
+    sink = InMemoryMcpFailureSink()
+    tool = McpCareWorkOrderTool(
+        business=FakeBusiness(),
+        config=McpToolConfig(timeout_ms=1000, max_retries=0),
+        failure_sink=sink,
+    )
+
+    receipt = await tool.create(_request(), VERIFIED)
+
+    assert receipt.order_id == "wo_mcp_1"
+    assert sink.events == []
+
+
+async def test_failure_handoff_for_dependency_unavailable() -> None:
+    business = FakeBusiness(
+        error=ContractError(503, "DEPENDENCY_UNAVAILABLE", "工单服务暂时不可用。")
+    )
+    sink = InMemoryMcpFailureSink()
+    tool = McpCareWorkOrderTool(
+        business=business,
+        config=McpToolConfig(timeout_ms=1000, max_retries=0),
+        failure_sink=sink,
+    )
+
+    with pytest.raises(ToolError) as failure:
+        await tool.create(_request(), VERIFIED)
+
+    assert failure.value.code == "DEPENDENCY_UNAVAILABLE"
+    assert len(sink.events) == 1
+    assert sink.events[0].retries == 0
+
+
+async def test_failure_handoff_sink_error_does_not_mask_tool_error() -> None:
+    class FailingSink:
+        async def handoff(self, event: object) -> None:
+            raise RuntimeError("sink down")
+
+    tool = McpCareWorkOrderTool(
+        business=FakeBusiness(error=RuntimeError("boom")),
+        config=McpToolConfig(timeout_ms=1000, max_retries=0),
+        failure_sink=FailingSink(),
+    )
+
+    with pytest.raises(ToolError) as failure:
+        await tool.create(_request(), VERIFIED)
+
+    assert failure.value.code == "DEPENDENCY_UNAVAILABLE"
 
 
 async def test_same_source_replays_return_original_order() -> None:

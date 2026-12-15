@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import logging
 from dataclasses import dataclass, field
 from time import perf_counter
 from uuid import uuid4
@@ -14,17 +15,23 @@ from companion.contracts.ports import AuthContext
 from companion.dialogue.tools import ToolError, WorkOrderReceipt, WorkOrderRequest
 from companion.mcp.audit import McpAuditSink, NullMcpAuditSink
 from companion.mcp.care_server import CareWorkOrderBusiness, build_care_server
+from companion.mcp.handoff import McpFailureSink, NullMcpFailureSink
 from companion.mcp.models import (
     CARE_TOOL_NAME,
     MCP_ALLOWED_KINDS,
     CareWorkOrderResult,
     McpCallAudit,
+    McpFailureEvent,
     McpToolConfig,
     ToolContext,
 )
 
+LOG = logging.getLogger(__name__)
+
 # 只有依赖/超时可以前台重试；权限、状态冲突、参数错误一律不重试。
 _RETRYABLE = frozenset({"DEPENDENCY_UNAVAILABLE"})
+# 前台重试耗尽后移交给 Care 持久化恢复的最终错误；4xx 不移交。
+_HANDOFF_CODES = frozenset({"DEPENDENCY_UNAVAILABLE"})
 
 
 @dataclass(frozen=True)
@@ -34,6 +41,7 @@ class McpCareWorkOrderTool:
     business: CareWorkOrderBusiness
     config: McpToolConfig = field(default_factory=McpToolConfig)
     audit: McpAuditSink = field(default_factory=NullMcpAuditSink)
+    failure_sink: McpFailureSink = field(default_factory=NullMcpFailureSink)
 
     async def create(
         self, request: WorkOrderRequest, auth_context: AuthContext
@@ -72,6 +80,7 @@ class McpCareWorkOrderTool:
                     attempts,
                     started,
                 )
+                await self._handoff(call_id, request, error, attempts, started)
                 raise error
         raise AssertionError("unreachable")
 
@@ -113,6 +122,30 @@ class McpCareWorkOrderTool:
             "sess_"
         ):
             raise ToolError("FORBIDDEN", "MCP 工单只接受可信语音定稿事件。")
+
+    async def _handoff(
+        self,
+        call_id: str,
+        request: WorkOrderRequest,
+        error: ToolError,
+        attempts: int,
+        started: float,
+    ) -> None:
+        """仅超时/依赖故障移交；移交失败不能掩盖原 UX-08 错误。"""
+        if error.code not in _HANDOFF_CODES:
+            return
+        event = McpFailureEvent(
+            turn_id=request.source_event_id,
+            kind=request.kind,
+            mcp_call_id=call_id,
+            code=error.code,
+            elapsed_ms=round((perf_counter() - started) * 1000),
+            retries=attempts - 1,
+        )
+        try:
+            await self.failure_sink.handoff(event)
+        except Exception as failure:
+            LOG.warning("mcp failure handoff failed: %s", type(failure).__name__)
 
     def _record(
         self,
