@@ -24,6 +24,11 @@ from companion.dialogue.tools import (
     WorkOrderTool,
 )
 from companion.dialogue.trace import InMemoryTraceSink, TraceSink
+from companion.mcp.audit import LoggingMcpAuditSink
+from companion.mcp.care_server import PortCareWorkOrderBusiness
+from companion.mcp.client import McpCareWorkOrderTool
+from companion.mcp.handoff import LoggingMcpFailureSink, McpFailureSink
+from companion.mcp.models import McpToolConfig
 from companion.system_one.base import SystemOneClassifier
 from companion.system_one.mock import get_classifier
 
@@ -52,6 +57,7 @@ def build_dialogue_port(
     traces: TraceSink | None = None,
     work_orders: WorkOrderTool | None = None,
     care: DomainPort | None = None,
+    failure_sink: McpFailureSink | None = None,
     s2: S2Responder | None = None,
     settings: Settings | None = None,
     preferences: PreferenceGateway | None = None,
@@ -63,15 +69,29 @@ def build_dialogue_port(
     S2 defaults to the configured provider; incomplete credentials keep it
     unavailable so complex requests return UX-04 instead of calling out.
     Tools are teaching fakes until the corresponding MCP client is signed off.
-    ``care`` 注入时工单走真实 Care 端口（与看板同一份库）；否则保持进程内 Fake。
+    ``care`` 注入时工单走真实 Care 端口；``mcp_tool_enabled`` 打开后改走同进程 MCP，
+    两者共用同一份 Care 实现，看板读到的是同一份库。
     ``services`` 注入时偏好/记忆走真实 ServicesPort；否则退回进程内同合同 Fake。
     """
 
     actual_settings = settings or get_settings()
     actual_traces = traces or InMemoryTraceSink()
-    actual_work_orders = work_orders or (
-        CareWorkOrderTool(care) if care is not None else InMemoryWorkOrderTool()
-    )
+    if work_orders is not None:
+        actual_work_orders = work_orders
+    elif care is not None and actual_settings.mcp_tool_enabled:
+        actual_work_orders = McpCareWorkOrderTool(
+            business=PortCareWorkOrderBusiness(care),
+            config=McpToolConfig(
+                timeout_ms=actual_settings.mcp_tool_timeout_ms,
+                max_retries=actual_settings.mcp_tool_max_retries,
+            ),
+            audit=LoggingMcpAuditSink(),
+            failure_sink=failure_sink or LoggingMcpFailureSink(),
+        )
+    elif care is not None:
+        actual_work_orders = CareWorkOrderTool(care)
+    else:
+        actual_work_orders = InMemoryWorkOrderTool()
     support = ServicesSupportGateway(services) if services is not None else InMemorySupportGateway()
     rules = RuleEngine(
         weather=StaticWeatherTool(),

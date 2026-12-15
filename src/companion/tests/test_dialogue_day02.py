@@ -279,6 +279,7 @@ async def test_sensitive_symptom_handoff_creates_one_work_order() -> None:
     assert trace.rule_id == "safety.symptom"
     assert trace.s2_called is False
     assert trace.work_order_created is True
+    assert trace.work_order_id == "wo_1"
     assert len(work_orders.requests) == 1  # type: ignore[attr-defined]
     assert work_orders.requests[0][1].kind == "sensitive_event"  # type: ignore[attr-defined]
     # E10-D：敏感工单必须用本次定稿 turn_id 作业务事件号，健康链路才能对齐同一事件。
@@ -327,6 +328,7 @@ async def test_help_request_creates_help_order() -> None:
     trace = traces.records[-1]
     assert trace.rule_id == "care.work_order.create"
     assert trace.work_order_created is True
+    assert trace.work_order_id == "wo_1"
     assert trace.s2_called is False
     assert work_orders.requests[0][1].kind == "help_request"  # type: ignore[attr-defined]
     assert work_orders.requests[0][1].source_event_id == "turn_help_1"  # type: ignore[attr-defined]
@@ -346,6 +348,7 @@ async def test_same_turn_replays_create_one_order_across_request_ids() -> None:
     assert len(work_orders.requests) == 1  # type: ignore[attr-defined]
     assert work_orders.requests[0][1].source_event_id == "turn_shared"  # type: ignore[attr-defined]
     assert [trace.turn_id for trace in traces.records] == ["turn_shared", "turn_shared"]
+    assert [trace.work_order_id for trace in traces.records] == ["wo_1", "wo_1"]
 
 
 async def test_compound_event_same_turn_keeps_first_order() -> None:
@@ -365,6 +368,7 @@ async def test_compound_event_same_turn_keeps_first_order() -> None:
     assert work_orders.requests[0][1].kind == "help_request"  # type: ignore[attr-defined]
     assert work_orders.requests[0][1].source_event_id == "turn_compound"  # type: ignore[attr-defined]
     assert len(traces.records) == 2
+    assert [trace.work_order_id for trace in traces.records] == ["wo_1", "wo_1"]
 
 
 async def test_distinct_turns_create_distinct_orders() -> None:
@@ -442,6 +446,7 @@ async def test_s1_sensitive_signal_creates_work_order_without_s2() -> None:
     assert trace.work_order_created is True
     assert work_orders.requests[0][1].kind == "sensitive_event"  # type: ignore[attr-defined]
     assert work_orders.requests[0][1].source_event_id == "turn_s1_1"  # type: ignore[attr-defined]
+    assert trace.work_order_id == "wo_1"
 
 
 async def test_s2_failure_returns_ux04() -> None:

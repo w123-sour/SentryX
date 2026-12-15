@@ -1,0 +1,46 @@
+{
+  "scenario": "E26 工单正常链路（同进程 MCP + 求助规则）",
+  "executed_at": "2026-12-15T09:27:37+00:00",
+  "environment": {
+    "client": "MCP Python SDK in-process Client(server)",
+    "tool": "care.create_work_order",
+    "timeout_ms": 2000,
+    "max_retries": 1,
+    "care_commit": "1ea36d1",
+    "mcp_commit": "448f914"
+  },
+  "call": {
+    "kind": "help_request",
+    "attempts": 1,
+    "source": "runtime-issued sess_ final turn"
+  },
+  "receipt": {
+    "order_id": "wo_c3605f03b832444a8dfe2af5d037766b",
+    "status": "open"
+  },
+  "database": {
+    "orders_for_source": 1,
+    "detail_is_structured_summary": true,
+    "raw_text_present": false
+  },
+  "audit": {
+    "mcp_call_id": "mcp_18269f170613452eaf7240319a02876a",
+    "audit_order_id": "wo_c3605f03b832444a8dfe2af5d037766b",
+    "trace_work_order_id": "wo_c3605f03b832444a8dfe2af5d037766b",
+    "trace_ux_code": "UX-09"
+  },
+  "board": {
+    "staff_visible": true,
+    "outside_building_visible": false
+  },
+  "replay": {
+    "same_request_id": "dialogue cache, no extra MCP call",
+    "new_request_id_same_turn": "same order_id, still one order",
+    "mcp_calls": 2
+  },
+  "redaction": {
+    "raw_text_recorded": false,
+    "personal_fields_recorded": false,
+    "note": "仅保留脱敏调用与工单标识，未记录长者姓名、房间、原文、令牌或连接串"
+  }
+}

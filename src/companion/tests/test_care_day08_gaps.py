@@ -6,7 +6,7 @@ from datetime import UTC, datetime, timedelta
 from uuid import uuid4
 
 import pytest
-from sqlalchemy import select
+from sqlalchemy import delete, select
 
 from companion.care.sources import verified_source
 from companion.contracts.ports import AuthContext
@@ -272,6 +272,13 @@ async def test_room_help_and_minimal_staff_queue(monkeypatch: pytest.MonkeyPatch
             assert (await client.get(PENDING, headers=auth["staff"])).json()["data"]["items"] == [
                 items["red"]
             ]
+            # 无主求助不挂在长者名下，committed_sessions 按长者清理不会覆盖它。
+            async with sessions.begin() as session:
+                await session.execute(
+                    delete(models.WorkOrder).where(
+                        models.WorkOrder.source_event_id == body["source_event_id"]
+                    )
+                )
 
 
 @postgres

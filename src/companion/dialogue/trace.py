@@ -6,7 +6,7 @@ from typing import Literal, Protocol
 
 from pydantic import Field
 
-from companion.contracts.models import Contract, Id, Score
+from companion.contracts.models import Contract, Id, IdentityMode, Role, Score
 from companion.dialogue.api import Route
 
 TraceStage = Literal["safety", "rule", "s1", "clarify", "s2", "internal"]
@@ -39,11 +39,17 @@ class TraceRecord(Contract):
     s2_first_text_ms: float | None = None
     tool_calls: list[str] = Field(default_factory=list)
     work_order_created: bool = False
+    # C09：把 MCP/Care 回执里的工单号写入 trace，便于按调用对账数据库结果。
+    work_order_id: Id | None = None
     ux_code: str | None = None
     personal_data_used: bool = False
     replay: bool = False
     latency_ms: float = 0.0
     model_version: str = "mock-v0"
+    # D6③：运行模式（身份模式）与调用角色，随每条 trace 落档便于按模式/角色下钻。
+    # 带默认值以兼容未显式传这两个字段的构造点。
+    identity_mode: IdentityMode = "generic"
+    role: Role = "device"
 
 
 class TraceSink(Protocol):
