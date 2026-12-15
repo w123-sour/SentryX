@@ -139,6 +139,12 @@ if (-not $voiceprintBaseUrl) { $voiceprintBaseUrl = "http://127.0.0.1:$voiceprin
 $env:VOICEPRINT_BASE_URL = $voiceprintBaseUrl
 if ($voiceprintToken) { $env:VOICEPRINT_INTERNAL_TOKEN = $voiceprintToken }
 if ($voiceprintRefSecret) { $env:VOICEPRINT_REF_SECRET = $voiceprintRefSecret }
+# 声纹向量存储 Redis 地址（B 方案）：优先 VOICEPRINT_REDIS_URL，缺省回落 REDIS_URL。
+# 8766 从 os.getenv 读，必须导出到环境；自定义 REDIS_PORT 的成员也能对上。
+$voiceprintRedisUrl = Get-EnvValue 'VOICEPRINT_REDIS_URL'
+if (-not $voiceprintRedisUrl) { $voiceprintRedisUrl = Get-EnvValue 'REDIS_URL' }
+if (-not $voiceprintRedisUrl) { $voiceprintRedisUrl = 'redis://localhost:6379/0' }
+$env:VOICEPRINT_REDIS_URL = $voiceprintRedisUrl
 
 # CAMPPlus 权重：.env 没写就按 .cache/audio-models → .cache/models → var/models 找
 # 这里只找不下载；找不到时 8766 仍起得来，但会回落 fixed 后端——只能验链路，不能识人

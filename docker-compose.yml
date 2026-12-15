@@ -22,6 +22,8 @@ services:
   redis:
     image: redis:7-alpine
     container_name: companion-redis
+    # AOF everysec：声纹向量（B 方案 2026-12-15）等持久数据重启/崩溃最多丢 1s
+    command: ["redis-server", "--appendonly", "yes", "--appendfsync", "everysec"]
     ports:
       - "${REDIS_PORT:-6379}:6379"
     volumes:

@@ -213,7 +213,7 @@ async function speakReply(text, turnId) {
 | 文件 | 职责 |
 | --- | --- |
 | `src/companion/voice/speaker.py` | `derive_voiceprint_ref`（`vpr_` + HMAC-SHA256 前 24 位）、`decide_identity` 四档（0.90 / 0.85 / 0.80）、`CandidateRegistry`（`cnd_` token，会话内一次性） |
-| `scripts/voiceprint_service.py` | 8766，`enroll` / `match` / `delete` 三个内部接口，ref 键控，内存向量 72 h TTL；默认 fixed 后端，`--model` 且装 `audio` extra 时启用 CAMPPlus 并预热 |
+| `scripts/voiceprint_service.py` | 8766，`enroll` / `match` / `delete` 三个内部接口，ref 键控；向量存 Redis（`vpr:` 键空间，TTL 365 天镜像平台，AOF 重启不丢，revoke→DEL；B 方案 2026-12-15）；默认 fixed 后端，`--model` 且装 `audio` extra 时启用 CAMPPlus 并预热 |
 | `scripts/enroll_voiceprint.py` | 离线注册 CLI：WAV/PCM → 派生 ref → 调 8766，可写同意 JSONL |
 | `scripts/verify_voiceprint_service.py` | 手工验收：注册 → 同/异音频 → 删除 → 再比对 |
 | `src/companion/tests/test_voiceprint_day04.py` | 12 条单测：四档阈值、伪名稳定性、注册表、服务闭环、无令牌 401 |
