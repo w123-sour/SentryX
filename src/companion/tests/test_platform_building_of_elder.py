@@ -61,7 +61,7 @@ async def repo(request: pytest.FixtureRequest) -> AsyncGenerator[PlatformReposit
 
 
 async def _add_second_active_binding(repo: PlatformRepository, factory: Any = None) -> None:
-    """给 elder_demo_a 挂第二台 active 设备（room_b），制造多绑定歧义。"""
+    """给 elder_demo_a 挂第二台 active 设备（另一房间），制造多绑定歧义。"""
     if isinstance(repo, PlatformStore):
         repo.devices["pad_extra"] = {
             "device_id": "pad_extra",
@@ -79,6 +79,8 @@ async def _add_second_active_binding(repo: PlatformRepository, factory: Any = No
         return
     assert factory is not None
     async with factory() as session, session.begin():
+        # 种子已占用 room_b 的床位，使用独立房间，避免先触发床位唯一约束。
+        session.add(Room(room_id="room_extra", building_id="building_b", bed_count=1))
         session.add(
             Device(device_id="pad_extra", label="换房未解绑的旧平板", status="active", version=1)
         )
@@ -86,7 +88,7 @@ async def _add_second_active_binding(repo: PlatformRepository, factory: Any = No
         session.add(
             DeviceBinding(
                 device_id="pad_extra",
-                room_id="room_b",
+                room_id="room_extra",
                 bed_no=1,
                 elder_id="elder_demo_a",
                 binding_version=2,
