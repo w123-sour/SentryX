@@ -24,9 +24,7 @@ class _CapturePort:
     def __init__(self) -> None:
         self.seen: list[str] = []
 
-    async def execute(
-        self, operation: str, actor: AuthContext, arguments: dict[str, object]
-    ) -> Id:
+    async def execute(self, operation: str, actor: AuthContext, arguments: dict[str, object]) -> Id:
         self.seen.append(str(arguments["trace_id"]))
         return Id("ok")
 
@@ -74,12 +72,8 @@ async def test_trace_id_header_arguments_body_aligned() -> None:
     """一次请求的 header/body/DomainPort 三处 trace_id 必须完全相同。"""
     port = _CapturePort()
     app = _build_app(port)
-    async with AsyncClient(
-        transport=ASGITransport(app=app), base_url="https://test"
-    ) as client:
-        response = await client.get(
-            "/api/probe/trace", headers={"Authorization": "Bearer probe"}
-        )
+    async with AsyncClient(transport=ASGITransport(app=app), base_url="https://test") as client:
+        response = await client.get("/api/probe/trace", headers={"Authorization": "Bearer probe"})
 
     assert response.status_code == 200
     header_trace = response.headers["X-Trace-Id"]
@@ -95,9 +89,7 @@ async def test_trace_id_fresh_per_request() -> None:
     port = _CapturePort()
     app = _build_app(port)
     traces: list[str] = []
-    async with AsyncClient(
-        transport=ASGITransport(app=app), base_url="https://test"
-    ) as client:
+    async with AsyncClient(transport=ASGITransport(app=app), base_url="https://test") as client:
         for _ in range(3):
             response = await client.get(
                 "/api/probe/trace", headers={"Authorization": "Bearer probe"}
