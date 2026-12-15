@@ -611,6 +611,32 @@ class SqlPlatformRepository:
             room = await session.get(Room, room_id)
             return room.building_id if room is not None else None
 
+    async def device_room_of_elder(self, elder_id: str) -> tuple[str, str] | None:
+        """长者当前可派单的平板与物理房间（通话超时/拒接兜底建单用）。
+
+        与 device_of_elder 同策略：只认 status=active 的设备，多台绑定属数据异常，
+        返回 None 让调用方放弃建单——猜一台会把兜底工单挂到已收起来的旧平板、
+        旧房间上，护工按错房间跑空。
+        """
+        async with self._tx() as session:
+            rows = (
+                await session.execute(
+                    select(DeviceBinding.device_id, DeviceBinding.room_id)
+                    .join(Device, Device.device_id == DeviceBinding.device_id)
+                    .where(
+                        DeviceBinding.elder_id == elder_id,
+                        Device.status == "active",
+                    )
+                    .limit(2)
+                )
+            ).all()
+        if len(rows) != 1:
+            if len(rows) > 1:
+                # ★ 只记数量不记 elder_id：日志不出现长者标识
+                LOG.warning("elder has multiple active devices; call fallback order skipped")
+            return None
+        return rows[0][0], rows[0][1]
+
     async def owns_active_thread(self, thread_id: str, actor: AuthContext) -> bool:
         """Check a persisted session against the authenticated device and elder."""
         if actor.role != "device" or actor.identity_mode != "verified":
