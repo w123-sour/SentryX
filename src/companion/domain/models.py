@@ -295,7 +295,16 @@ class WorkOrder(Base):
     __tablename__ = "work_orders"
 
     order_id: Mapped[str] = mapped_column(String(64), primary_key=True)
-    elder_id: Mapped[str] = mapped_column(String(64), ForeignKey("elders.elder_id"), index=True)
+    # ★ 0015：身份未定求助允许无长者；device_id/room_id 留锚点，至少其一非空由写入侧保证
+    elder_id: Mapped[str | None] = mapped_column(
+        String(64), ForeignKey("elders.elder_id"), nullable=True, index=True
+    )
+    device_id: Mapped[str | None] = mapped_column(
+        String(64), ForeignKey("devices.device_id"), nullable=True, index=True
+    )
+    room_id: Mapped[str | None] = mapped_column(
+        String(64), ForeignKey("rooms.room_id"), nullable=True, index=True
+    )
     type: Mapped[str] = mapped_column(String(32), nullable=False, index=True)
     status: Mapped[str] = mapped_column(String(32), default="open", index=True)
     assignee_id: Mapped[str | None] = mapped_column(String(64), nullable=True)

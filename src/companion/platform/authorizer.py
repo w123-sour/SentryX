@@ -111,6 +111,10 @@ _CARE_ORDER_OPS = frozenset(
         "close_work_order",
     }
 )
+# ★ E11 护工黄色复核待办清单：只放行 staff，且只看处理所需字段。
+#   与 list_health_records（医生全历史）分开：不放宽医生健康历史权限，
+#   行级楼栋收窄由成员3的仓储用 active_elder_scope 完成，authorizer 不做重复判定。
+_CARE_STAFF_REVIEW_OPS = frozenset({"list_pending_health_reviews"})
 # ★ 这几个 op 本身不带 elder_id（只有业务 id 或可空 filter），定位不到 elder 时
 #   退回角色白名单（"查全部"是合法用法）；其余 care 资源 op 定位不到必须 fail-closed。
 _CARE_ELDER_OPTIONAL_OPS = frozenset({"list_plan_changes", "review_plan_change", "review_health"})
@@ -284,6 +288,10 @@ class PlatformAuthorizer:
         if operation in _CARE_ORDER_OPS:
             # ★ 工单类：authorizer 拿不到工单对象，行级楼栋过滤在 care 领域层完成
             return actor.role in ("staff", "doctor", "device")
+        if operation in _CARE_STAFF_REVIEW_OPS:
+            # ★ E11 待复核清单：仅 staff 可进；楼栋范围由 care 仓储收窄，
+            #   不复用 list_health_records 的医生历史权限，字段裁剪也在仓储完成。
+            return actor.role == "staff"
         if operation in _DIALOGUE_OPS:
             return actor.role in ("device", "staff")
         if operation in ("bridge_offer", "bridge_ice", "bridge_close"):

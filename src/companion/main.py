@@ -1267,8 +1267,12 @@ def _ensure_signaling_service(settings: Settings) -> str | None:
     log_path.parent.mkdir(parents=True, exist_ok=True)
     try:
         with log_path.open("a", encoding="utf-8") as log_file:
+            # CREATE_NO_WINDOW：建不可见控制台且子进程继承它。不能用
+            # DETACHED_PROCESS——venv 的 python.exe 是跳转启动器，会再拉一层
+            # 真解释器；父进程无控制台时 Windows 会给那层子进程新开可见控制台
+            # （Windows Terminal 黑窗），用户关窗即杀 8765，看门狗再拉再弹窗。
             flags = (
-                getattr(subprocess, "DETACHED_PROCESS", 0)
+                getattr(subprocess, "CREATE_NO_WINDOW", 0)
                 | getattr(subprocess, "CREATE_NEW_PROCESS_GROUP", 0)
                 if sys.platform == "win32"
                 else 0
