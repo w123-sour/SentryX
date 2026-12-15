@@ -769,14 +769,12 @@ class CallRecord(Base):
     __tablename__ = "call_records"
 
     call_id: Mapped[str] = mapped_column(String(64), primary_key=True)
-    room_id: Mapped[str] = mapped_column(String(64), nullable=False, index=True)
-    elder_id: Mapped[str] = mapped_column(
-        String(64), ForeignKey("elders.elder_id"), nullable=False, index=True
-    )
+    room_id: Mapped[str] = mapped_column(String(64), nullable=False)
+    elder_id: Mapped[str] = mapped_column(String(64), ForeignKey("elders.elder_id"), nullable=False)
     # staff_id 来自 platform_accounts.actor_id（护工 JWT 主体）；不做外键，
     # 因为账号可能由外部身份源同步，且通话记录要在账号之后仍可审计保留。
-    staff_id: Mapped[str] = mapped_column(String(64), nullable=False, index=True)
-    building_id: Mapped[str] = mapped_column(String(64), nullable=False, index=True)
+    staff_id: Mapped[str] = mapped_column(String(64), nullable=False)
+    building_id: Mapped[str] = mapped_column(String(64), nullable=False)
     status: Mapped[str] = mapped_column(String(16), nullable=False, default="ringing")
     end_reason: Mapped[str | None] = mapped_column(String(32), nullable=True)
     created_at: Mapped[datetime] = mapped_column(
@@ -791,6 +789,10 @@ class CallRecord(Base):
             "status IN ('ringing','accepted','declined','busy','no_answer','connected','ended')",
             name="ck_call_record_status",
         ),
+        Index("ix_call_records_room", "room_id"),
+        Index("ix_call_records_elder", "elder_id"),
+        Index("ix_call_records_staff", "staff_id"),
+        Index("ix_call_records_building", "building_id"),
     )
 
 

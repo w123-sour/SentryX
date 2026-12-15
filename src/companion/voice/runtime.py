@@ -17,6 +17,7 @@ from collections.abc import Awaitable, Callable
 from contextlib import suppress
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
+from hashlib import sha256
 from typing import Any
 
 import websockets
@@ -24,7 +25,7 @@ from fastapi import WebSocket
 from pydantic import ValidationError
 from starlette.websockets import WebSocketDisconnect
 
-from companion.contracts.events import CallResponse, SpeechPlayback
+from companion.contracts.events import CallRequested, CallResponse, SpeechPlayback
 from companion.contracts.ports import AuthContext
 from companion.voice.turns import TurnRegistry, TurnVerification
 
@@ -97,6 +98,8 @@ class DeviceChannel:
     closed: bool = False
     # 已被平板取消的 turn：晚到的 partial/final 一律丢弃，不进入对话
     cancelled: set[str] = field(default_factory=set)
+    accepted_health_call: str | None = None
+    text_digests: dict[str, tuple[float, bytes]] = field(default_factory=dict)
 
 
 @dataclass
@@ -345,6 +348,27 @@ class SpeechRuntime:
         }.get(reason, "RTC_NEGOTIATION")
         return SpeechError(code, f"课堂信令错误：{reason}")
 
+    def session_for_text(
+        self, device_id: str, binding_version: int | None, turn_id: str, text: str
+    ) -> str | None:
+        """Bind the relayed text to the current channel. TurnVerifier decides writability."""
+        channel = self._channels.get(device_id)
+        if not channel or channel.closed or channel.binding_version != binding_version:
+            return None
+        entry = channel.text_digests.get(turn_id)
+        if not entry or entry[1] != sha256(text.strip().encode()).digest():
+            return None
+        return channel.session_id
+
+    def verify_health_call(self, device_id: str, binding_version: int | None, source: str) -> bool:
+        channel = self._channels.get(device_id)
+        return (
+            channel is not None
+            and not channel.closed
+            and channel.binding_version == binding_version
+            and channel.accepted_health_call == source
+        )
+
     async def _emit_transcript(self, channel: DeviceChannel, msg: dict[str, Any]) -> bool:
         """把上游 call_text 归一为 speech.transcript.v1 并下发平板。
 
@@ -375,6 +399,15 @@ class SpeechRuntime:
         if channel.turn_id in channel.cancelled:
             self._turns.cancel(channel.device_id, channel.session_id, channel.turn_id)
             return True
+        text = str(msg.get("text") or "").strip()
+        if kind == "asr_final" and text:
+            now = time.monotonic()
+            while channel.text_digests:
+                oldest = next(iter(channel.text_digests))
+                if now - channel.text_digests[oldest][0] <= self.config.turn_verify_window_s:
+                    break
+                del channel.text_digests[oldest]
+            channel.text_digests[channel.turn_id] = now, sha256(text.encode()).digest()
         event = {
             "event_id": f"evt_{uuid.uuid4().hex[:16]}",
             "event_type": "speech.transcript.v1",
@@ -774,6 +807,16 @@ class SpeechRuntime:
                 "call_id"
             ):
                 self._pending_calls.pop(channel.device_id, None)
+                # Only an acknowledged, server-issued call on this binding can source a record.
+                with suppress(ValidationError):
+                    call = CallRequested.model_validate(pending).payload
+                    if (
+                        call.purpose == "health"
+                        and call.device_id == channel.device_id
+                        and payload.get("status") == "accepted"
+                        and not self._call_expired(pending)
+                    ):
+                        channel.accepted_health_call = call.call_id
             LOG.info(
                 "来电回执 call_id=%s status=%s device_id=%s",
                 payload.get("call_id"),
