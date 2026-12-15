@@ -48,14 +48,28 @@ class ThreadRegistry:
     def history(self, thread_id: str) -> tuple[ConversationTurn, ...]:
         return tuple(self._history.get(thread_id, ()))
 
-    def remember(self, thread_id: str, user: str, assistant: str) -> None:
+    def remember(
+        self, thread_id: str, user: str, assistant: str, turn_id: str | None = None
+    ) -> None:
         turns = self._history.setdefault(thread_id, deque(maxlen=self._max_turns))
         turns.append(
             ConversationTurn(
                 user=user.strip()[: self._max_chars],
                 assistant=assistant.strip()[: self._max_chars],
+                turn_id=turn_id,
             )
         )
+
+    def amend_last_assistant(self, thread_id: str, turn_id: str, assistant: str) -> bool:
+        """播放回执截断：仅当末轮仍是该 turn 时改写 assistant 文本（未播部分不入记忆）。"""
+        turns = self._history.get(thread_id)
+        if not turns or turns[-1].turn_id != turn_id:
+            return False
+        last = turns[-1]
+        turns[-1] = ConversationTurn(
+            user=last.user, assistant=assistant.strip()[: self._max_chars], turn_id=turn_id
+        )
+        return True
 
     def clear(self, thread_id: str) -> None:
         self._history.pop(thread_id, None)
@@ -74,6 +88,27 @@ class _S2Pending:
 
 _S2_PENDING = _S2Pending()
 _Routed = DialogueOut | _S2Pending
+
+# zh-CN TTS 语速估算（字/秒）：播放回执只带 played_ms，不带字边界，
+# 用该口径把已播时长换算成已听字数，再按句粒度截断（估算值，非精确对齐）。
+REPLY_CHARS_PER_SEC = 4.5
+_SENTENCE_ENDS = "。！？；!?;\n"
+
+
+def _heard_prefix(reply: str, heard_chars: int) -> str:
+    """保留累计字数不超过 heard_chars 的完整句；一句都没听完则返回空串。"""
+    kept: list[str] = []
+    total = 0
+    start = 0
+    for i, ch in enumerate(reply):
+        if ch in _SENTENCE_ENDS:
+            sentence = reply[start : i + 1]
+            if total + len(sentence) > heard_chars:
+                break
+            kept.append(sentence)
+            total += len(sentence)
+            start = i + 1
+    return "".join(kept)
 
 
 class DialoguePort:
@@ -105,6 +140,8 @@ class DialoguePort:
         self._work_orders = work_orders
         self._threads = threads or ThreadRegistry()
         self._cache: dict[tuple[str, str], _CachedTurn] = {}
+        # 半双工裁决：turn_id → (thread_id, 完整回复)。播放回执到达时据此截断未播部分
+        self._pending_playback: dict[str, tuple[str, str]] = {}
 
     async def execute(
         self, operation: str, actor: AuthContext, arguments: dict[str, object]
@@ -173,7 +210,28 @@ class DialoguePort:
             return
         if outcome.route not in {"direct", "clarify", "agent"}:
             return
-        self._threads.remember(body.thread_id, body.text, outcome.reply_text)
+        self._threads.remember(body.thread_id, body.text, outcome.reply_text, turn_id=body.turn_id)
+        if body.turn_id:
+            if len(self._pending_playback) >= 64:
+                self._pending_playback.pop(next(iter(self._pending_playback)))
+            self._pending_playback[body.turn_id] = (body.thread_id, outcome.reply_text)
+
+    def apply_playback_receipt(self, turn_id: str, played_ms: int, completed: bool) -> bool:
+        """播放回执对齐记忆（2026-12-15 半双工裁决）：被打断回复的未播部分不入会话记忆。
+
+        completed=True 保留全文；False 按已播时长估算已听字数（zh-CN TTS 约 4.5 字/秒，
+        估算口径），按句粒度截断 assistant 文本。仅末轮仍是该 turn 时改写，避免误伤新轮。
+        """
+        pending = self._pending_playback.pop(turn_id, None)
+        if pending is None:
+            return False
+        thread_id, reply = pending
+        if completed:
+            return True
+        heard_chars = min(len(reply), int(played_ms / 1000 * REPLY_CHARS_PER_SEC))
+        kept = _heard_prefix(reply, heard_chars)
+        self._threads.amend_last_assistant(thread_id, turn_id, kept)
+        return True
 
     async def stream(
         self, body: DialogueIn, actor: AuthContext, *, trace_id: str | None = None

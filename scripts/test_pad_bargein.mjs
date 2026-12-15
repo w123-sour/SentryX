@@ -93,3 +93,112 @@ test('queue caps at three and drops the oldest', async () => {
     assert.deepEqual(voice.state.replyQueue.map(q => q.turnId), ['r3', 'r4', 'r5']);
     voice.cancelSpeech('stopped');
 });
+
+// ---------- 2026-12-15 二次裁决：半双工静默期＋主动播报抢占 ----------
+function bootRec() {
+    sent.length = 0;
+    const rec = { user: [], partial: [] };
+    const voice = createVoice({
+        idleTimeoutSec: 0,
+        callbacks: {
+            onStatus() {}, onSpeakState() {},
+            onPartial: t => rec.partial.push(t),
+            onUserText: (t, id) => rec.user.push([t, id]),
+            onListeningChange() {}, onWake() {},
+            inputContext: () => null,
+        },
+    });
+    voice.connect('pad');
+    voice.mode = 'dialogue';
+    return { voice, rec };
+}
+const transcript = (turn, kind, text) => ({
+    event_type: 'speech.transcript.v1', payload: { turn_id: turn, kind, text },
+});
+const gates = () => sent.filter(m => m.type === 'reply_gate');
+const sleep = ms => new Promise(r => setTimeout(r, ms));
+
+test('reply gate frames bracket the reply lifecycle', async () => {
+    const { voice } = bootRec();
+    voice.speakReply('第一句回复', 'r1');
+    assert.deepEqual(gates().at(-1), { type: 'reply_gate', on: true, turn_id: 'r1' });
+    feed(voice, audioFrame('r1'));
+    await Promise.resolve();
+    voice.state.playback.audio.onended();
+    const off = gates().at(-1);
+    assert.equal(off.on, false);
+    assert.equal(off.resume, true);
+});
+
+test('ambient speech during playback is dropped: no display, no backend, no queue', async () => {
+    const { voice, rec } = bootRec();
+    voice.speakReply('第一句回复', 'r1');
+    feed(voice, audioFrame('r1'));
+    await Promise.resolve();
+    const ttsBefore = ttsReqs().length;
+    feed(voice, transcript('t1', 'partial', '电视里的'));
+    feed(voice, transcript('t1', 'final', '电视里的声音'));
+    assert.deepEqual(rec.partial, []);
+    assert.deepEqual(rec.user, []);
+    assert.equal(voice.state.replyQueue.length, 0);
+    assert.equal(ttsReqs().length, ttsBefore);
+    assert.equal(voice.state.playback?.turnId, 'r1'); // 不被打断
+});
+
+test('wake word final during playback interrupts (client defense)', async () => {
+    const { voice } = bootRec();
+    voice.speakReply('第一句回复', 'r1');
+    feed(voice, audioFrame('r1'));
+    await Promise.resolve();
+    feed(voice, transcript('t1', 'final', '小伴小伴'));
+    assert.equal(cancels().length, 1);
+    assert.equal(cancels()[0].payload.reason, 'interrupted');
+    assert.equal(voice.state.playback, null);
+});
+
+test('standby word final during playback stops and goes idle', async () => {
+    const { voice } = bootRec();
+    voice.speakReply('第一句回复', 'r1');
+    feed(voice, audioFrame('r1'));
+    await Promise.resolve();
+    feed(voice, transcript('t1', 'final', '关闭吧'));
+    assert.equal(cancels().at(-1).payload.reason, 'stopped');
+    assert.equal(voice.state.playback, null);
+    assert.equal(voice.mode, 'idle');
+});
+
+test('stale gated turn is dropped after playback; new turn accepted', async () => {
+    const { voice, rec } = bootRec();
+    voice.speakReply('第一句回复', 'r1');
+    feed(voice, audioFrame('r1'));
+    await Promise.resolve();
+    feed(voice, transcript('t1', 'final', '播放期间的话'));
+    voice.state.playback.audio.onended();
+    feed(voice, transcript('t1', 'final', '晚到的尾巴'));
+    await sleep(800);
+    assert.deepEqual(rec.user, []);
+    feed(voice, transcript('t2', 'final', '播完后的新一句'));
+    await sleep(800);
+    assert.deepEqual(rec.user, [['播完后的新一句', 't2']]);
+});
+
+test('proactive broadcast preempts normal playback and queues ahead', async () => {
+    const { voice } = bootRec();
+    voice.speakReply('普通回复', 'r1');
+    feed(voice, audioFrame('r1'));
+    await Promise.resolve();
+    voice.speakReply('到吃药时间啦', 'p1', { priority: 'proactive' });
+    assert.equal(cancels().at(-1).payload.reason, 'interrupted');
+    assert.equal(ttsReqs().at(-1).turn_id, 'p1');
+    feed(voice, audioFrame('p1'));
+    await Promise.resolve();
+    assert.equal(voice.state.playbackPriority, 'proactive');
+    const cancelsBefore = cancels().length;
+    voice.speakReply('第二条提醒', 'p2', { priority: 'proactive' });
+    assert.equal(cancels().length, cancelsBefore); // 主动播主动：不互断，排最前
+    assert.deepEqual(voice.state.replyQueue.map(q => q.turnId), ['p2']);
+    voice.speakReply('手动文字回复', 'm1');
+    assert.deepEqual(voice.state.replyQueue.map(q => q.turnId), ['p2', 'm1']);
+    voice.state.playback.audio.onended();
+    assert.equal(ttsReqs().at(-1).turn_id, 'p2');
+});

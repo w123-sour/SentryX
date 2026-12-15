@@ -20,6 +20,9 @@ const FINAL_MERGE_MS = 700;      // 慢说被 VAD 切开时的合并窗口
 const TTS_SERVER_TIMEOUT_MS = 7000;
 // 播放期间只认唤醒词打断（2026-12-15 裁决）：新回复排队等播完，上限 3 条丢最旧
 const REPLY_QUEUE_MAX = 3;
+// 半双工静默期（2026-12-15 二次裁决）：回复期间除唤醒词/转待机词外，
+// 其余声音不转写、不上屏、不送后端、不排队。词表与 dialogue/rules.py STANDBY_KEYWORDS 同步。
+const STANDBY_WORDS = ['关闭', '退出', '别说话', '别说了', '休息吧', '回去', '安静点', '停止', '等一下', '先不说', '待会再说'];
 const RECONNECT_MAX_MS = 300000; // 重连间隔上限：5 分钟一次，一直重试，不放弃
 const RECONNECT_NOTICE_AFTER = 4; // 连续失败这么多次后改用「后台重试中」的提示
 
@@ -30,7 +33,7 @@ export function createVoice({ avatar, callbacks, idleTimeoutSec = 10 }) {
         connected: false, listening: false, mode: 'idle',
         turnId: null, partialText: '', pendingFinal: '', finalTimer: null,
         speaking: false, playback: null, ttsPending: null, idleTimer: null,
-        replyQueue: [],
+        replyQueue: [], playbackPriority: null, gateTurns: new Set(),
         reconnectAttempts: 0, closedByUser: false, reconnectTimer: null,
     };
 
@@ -91,7 +94,7 @@ export function createVoice({ avatar, callbacks, idleTimeoutSec = 10 }) {
                 if (msg.event_type === 'speech.transcript.v1') handleTranscript(msg.payload || {});
                 else if (msg.event_type === 'call.requested.v1') cb.onCall?.({ ...(msg.payload || {}), __traceId: msg.trace_id });
                 else if (msg.event_type === 'call.delivery.v1') { /* 投递回执：调度侧消费 */ }
-                else if (msg.type === 'wake') handleWake(msg);
+                else if (msg.type === 'wake') { if (msg.standby) handleStandbyVoice(); else handleWake(msg); }
                 else if (msg.type === 'tts_audio') handleTtsAudio(msg);
                 else if (msg.type === 'tts_error') handleTtsError(msg);
                 cb.onRawMessage?.(msg);
@@ -135,6 +138,9 @@ export function createVoice({ avatar, callbacks, idleTimeoutSec = 10 }) {
     }
 
     // ---------- 转写 ----------
+    /** 回复进行中（含等合成音频）＝半双工静默期 */
+    function replyActive() { return !!(st.playback || st.ttsPending); }
+
     function handleTranscript(p) {
         const kind = p.kind;
         const text = String(p.text || '').trim();
@@ -145,6 +151,22 @@ export function createVoice({ avatar, callbacks, idleTimeoutSec = 10 }) {
             return;
         }
         const turnId = p.turn_id || null;
+        if (replyActive()) {
+            // 静默期：只认唤醒词与转待机词；其余 partial/final 一律丢弃，
+            // 不上屏、不送后端、不排队（服务端同期也闸掉，这里是双保险）
+            if (kind === 'final' && text) {
+                if (text.includes('小伴小伴')) { handleWake({ keyword: '小伴小伴' }); return; }
+                const standby = STANDBY_WORDS.find(w => text.includes(w));
+                if (standby) { handleStandbyVoice(); return; }
+                if (turnId) st.gateTurns.add(turnId);
+            }
+            return;
+        }
+        if (st.gateTurns.size) {
+            // 静默期残留尾巴（晚到 final/partial）作废；见到新 turn 才恢复普通收音
+            if (turnId && st.gateTurns.has(turnId)) return;
+            st.gateTurns.clear();
+        }
         if (turnId !== st.turnId) {
             if (st.pendingFinal) flushFinal();
             st.turnId = turnId;
@@ -185,11 +207,21 @@ export function createVoice({ avatar, callbacks, idleTimeoutSec = 10 }) {
         clearIdleTimer();
         avatar?.unlock?.(); // 纯语音交互没有指针手势，唤醒时争取解锁口型音频上下文
         cancelSpeech('interrupted'); // 唤醒是唯一允许播放期间打断的语音入口（含等音频中）
+        st.gateTurns.clear();
+        sendRaw({ type: 'reply_gate', on: false, resume: true }); // 服务端静默期解除（KWS 命中时已解除，这里幂等兜底）
         st.mode = 'dialogue';
         cb.onWake?.(msg?.keyword || '小伴小伴');
         cb.onStatus('我在听，您请说', 'active');
         cb.onListeningChange(st.listening, st.mode);
         if (!st.listening) startVoice();
+    }
+
+    /** 静默期听到转待机词：停播报、回待机（只等唤醒词） */
+    function handleStandbyVoice() {
+        st.gateTurns.clear();
+        cancelSpeech('stopped');
+        void stopVoice(false);
+        cb.onStatus('好的，小伴先安静下来 · 说「小伴小伴」再叫我', 'idle');
     }
 
     // ---------- RTC 上行 ----------
@@ -201,6 +233,7 @@ export function createVoice({ avatar, callbacks, idleTimeoutSec = 10 }) {
         cb.onStatus('正在准备麦克风…', '');
         try {
             cancelSpeech('interrupted');
+            sendRaw({ type: 'reply_gate', on: false, resume: !idleMode });
             releaseRtc(); // 之前若有残留的麦克风连接，先放开
             const stream = await navigator.mediaDevices.getUserMedia({ audio: true });
             const pc = new RTCPeerConnection({ iceServers: [] });
@@ -234,6 +267,7 @@ export function createVoice({ avatar, callbacks, idleTimeoutSec = 10 }) {
         clearIdleTimer();
         if (!forceClose && st.mode === 'dialogue') {
             st.mode = 'idle';
+            sendRaw({ type: 'reply_gate', on: false, resume: false });
             cb.onListeningChange(st.listening, st.mode);
             cb.onStatus('🎤 我继续听着 · 说「小伴小伴」再叫我', 'idle');
             return;
@@ -245,6 +279,7 @@ export function createVoice({ avatar, callbacks, idleTimeoutSec = 10 }) {
         }
         st.listening = false;
         st.mode = 'idle';
+        sendRaw({ type: 'reply_gate', on: false, resume: false });
         cb.onListeningChange(false, st.mode);
         if (st.sessionId) {
             try { await rtcClose(st.sessionId); } catch { /* 服务端可能已关闭 */ }
@@ -260,6 +295,7 @@ export function createVoice({ avatar, callbacks, idleTimeoutSec = 10 }) {
         avatar?.stopSpeaking();
         st.playback = null;
         st.speaking = false;
+        st.playbackPriority = null;
         cb.onSpeakState?.(false);
         if (pb?.utterance) { pb.utterance.onend = null; pb.utterance.onerror = null; }
         if (pb?.audio) {
@@ -301,20 +337,32 @@ export function createVoice({ avatar, callbacks, idleTimeoutSec = 10 }) {
         return p;
     }
 
-    function speakReply(text, turnId) {
+    function speakReply(text, turnId, opts = {}) {
         const clean = String(text || '').trim();
         if (!clean) return;
-        // 播放中或等音频中：不打断，排队等当前回复播完（仅唤醒词/手动可打断）
-        if (st.playback || st.ttsPending) {
+        const priority = opts.priority === 'proactive' ? 'proactive' : 'normal';
+        // 播放中或等音频中：普通回复排队等播完；系统主动播报（用药/来电）抢占插队
+        if (replyActive()) {
+            if (priority === 'proactive' && st.playbackPriority !== 'proactive') {
+                cancelSpeech('interrupted'); // 打断当前普通回复，未播部分由后端按回执截断记忆
+                startReply(clean, turnId, priority);
+                return;
+            }
+            if (priority === 'proactive') {
+                st.replyQueue.unshift({ text: clean, turnId, priority }); // 主动播报排最前
+                return;
+            }
             if (st.replyQueue.length >= REPLY_QUEUE_MAX) st.replyQueue.shift();
-            st.replyQueue.push({ text: clean, turnId });
+            st.replyQueue.push({ text: clean, turnId, priority });
             return;
         }
-        startReply(clean, turnId);
+        startReply(clean, turnId, priority);
     }
 
-    function startReply(clean, turnId) {
+    function startReply(clean, turnId, priority = 'normal') {
         clearIdleTimer();
+        st.playbackPriority = priority;
+        sendRaw({ type: 'reply_gate', on: true, turn_id: turnId }); // 静默期开始（含等音频阶段）
         cb.onSpeakState?.(true);
         if (sendRaw({ type: 'tts', turn_id: turnId, text: clean })) {
             const pending = { turnId, text: clean, timer: null };
@@ -393,9 +441,10 @@ export function createVoice({ avatar, callbacks, idleTimeoutSec = 10 }) {
             played_ms: playedMs, completed,
         });
         // 播完再答排队期间的新话语，保证每句回复完整播完
+        sendRaw({ type: 'reply_gate', on: false, resume: st.mode === 'dialogue' });
         const next = st.replyQueue.shift();
         if (next) {
-            startReply(next.text, next.turnId);
+            startReply(next.text, next.turnId, next.priority || 'normal');
             return;
         }
         startIdleTimer();

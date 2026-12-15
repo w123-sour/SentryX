@@ -16,10 +16,14 @@ from companion.dialogue.s2_tools import ToolRegistry
 
 @dataclass(frozen=True)
 class ConversationTurn:
-    """多轮上下文的一问一答；只含文本，不含任何身份字段。"""
+    """多轮上下文的一问一答；只含文本，不含任何身份字段。
+
+    turn_id 仅用于播放回执截断定位（半双工裁决），不出网、不进 prompt。
+    """
 
     user: str
     assistant: str
+    turn_id: str | None = None
 
 
 logger = logging.getLogger(__name__)

@@ -32,6 +32,18 @@ class _Ws:
         self.sent.append(json.loads(raw))
 
 
+class _Asr:
+    """最小 ASR 桩：静默期解除会写 muted / 调 restart。"""
+
+    muted = False
+
+    async def restart(self, drop_pending: bool = False) -> None:
+        return None
+
+    async def close(self) -> None:
+        return None
+
+
 class _FakeWake:
     """按预设序列返回命中结果，模拟 KWS。"""
 
@@ -59,7 +71,7 @@ async def test_gate_keeps_audio_out_of_asr_until_hit() -> None:
     session = module.Session(
         device_code="pad_01",
         pc=object(),
-        asr=object(),
+        asr=_Asr(),
         device_id="pad_01",
         ws=ws,
         wake_stream=object(),
@@ -102,7 +114,7 @@ async def test_resleep_returns_to_standby_and_rebuilds_wake_stream() -> None:
     session = module.Session(
         device_code="pad_01",
         pc=object(),
-        asr=object(),
+        asr=_Asr(),
         device_id="pad_01",
         ws=ws,
         wake_stream=old_stream,
@@ -128,7 +140,7 @@ async def test_resleep_idempotent_when_already_asleep() -> None:
     session = module.Session(
         device_code="pad_01",
         pc=object(),
-        asr=object(),
+        asr=_Asr(),
         device_id="pad_01",
         ws=_Ws(),
         wake_stream=stream,

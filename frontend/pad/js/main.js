@@ -523,7 +523,7 @@ function handleIncomingCall(payload, debugExtras) {
     $('call-purpose').textContent = payload.purpose === 'medication' ? '该吃药啦，小伴提醒您～' : '聊聊今天的身体情况吧';
     $('call-ref').textContent = debugExtras ? '（联调模拟来电）' : '来自社区照护系统';
     $('call-overlay').hidden = false;
-    voice.speakReply(payload.purpose === 'medication' ? '到吃药时间啦，接一下好吗？' : '想跟您聊聊今天的身体情况，方便吗？', 'turn-call-' + payload.call_id);
+    voice.speakReply(payload.purpose === 'medication' ? '到吃药时间啦，接一下好吗？' : '想跟您聊聊今天的身体情况，方便吗？', 'turn-call-' + payload.call_id, { priority: 'proactive' });
 }
 
 $('btn-call-accept').addEventListener('click', () => {
@@ -627,7 +627,7 @@ async function submitMedResult(result, source) {
             refused: '好的，我已经告诉工作人员，请他们来帮您。您先坐下歇会儿，别着急。',
         }[result] || '已经记下啦。';
         addBubble(msg, 'avatar');
-        voice.speakReply(msg, 'turn-med-' + Date.now());
+        voice.speakReply(msg, 'turn-med-' + Date.now(), { priority: 'proactive' });
         if (result === 'not_taken') {
             // 平板自己 10 分钟后再提醒一次（本机计时，不依赖后端推送）
             cancelMedSnooze();
@@ -658,7 +658,7 @@ async function handleMedSpoken(clean) {
     if (!medContext?.ready) {
         const tip = '我还不确定您是哪位、或提醒详情还没接通，先按屏幕上的提示来，认出您之后才能帮您记录用药哦。';
         addBubble(tip, 'avatar');
-        voice.speakReply(tip, 'turn-med-tip-' + Date.now());
+        voice.speakReply(tip, 'turn-med-tip-' + Date.now(), { priority: 'proactive' });
         return;
     }
     if (medContext.buttonsOnly) {
@@ -670,13 +670,13 @@ async function handleMedSpoken(clean) {
     if (hit) {
         const ok = await submitMedResult(hit, 'voice');
         if (!ok && !$('med-modal').hidden) {
-            voice.speakReply($('med-note').textContent, 'turn-med-err-' + Date.now());
+            voice.speakReply($('med-note').textContent, 'turn-med-err-' + Date.now(), { priority: 'proactive' });
         }
         return;
     }
     const clarify = '吃没吃呀？照实告诉我就行：「吃了」「还没吃」或「不想吃」，我按您说的记。';
     addBubble(clarify, 'avatar');
-    voice.speakReply(clarify, 'turn-med-clarify-' + Date.now());
+    voice.speakReply(clarify, 'turn-med-clarify-' + Date.now(), { priority: 'proactive' });
 }
 
 medPills.forEach(btn => {
@@ -986,7 +986,7 @@ async function finishHealth() {
             msg = '都记下啦，听起来今天状态不错，继续保持哦～';
         }
         addBubble(msg + '（以上内容为您自报，供社区参考）', 'avatar');
-        voice.speakReply(msg, 'turn-health-' + Date.now());
+        voice.speakReply(msg, 'turn-health-' + Date.now(), { priority: 'proactive' });
     } catch (err) {
         if (session !== healthSession) return;
         $('health-q').textContent = err.status === 403 || err.status === 401
