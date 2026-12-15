@@ -39,6 +39,8 @@ class TraceRecord(Contract):
     s2_first_text_ms: float | None = None
     tool_calls: list[str] = Field(default_factory=list)
     work_order_created: bool = False
+    # C09：把 MCP/Care 回执里的工单号写入 trace，便于按调用对账数据库结果。
+    work_order_id: Id | None = None
     ux_code: str | None = None
     personal_data_used: bool = False
     replay: bool = False

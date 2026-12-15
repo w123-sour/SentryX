@@ -166,6 +166,7 @@ class RuleOutcome:
     tool_calls: tuple[str, ...] = ()
     personal_data_used: bool = False
     work_order_created: bool = False
+    work_order_id: str | None = None
     ux_code: str | None = None
 
 
@@ -532,7 +533,7 @@ class RuleEngine:
     async def _help_rule(self, normalized: str, actor: AuthContext, turn_id: str) -> RuleOutcome:
         request = WorkOrderRequest(kind="help_request", source_event_id=turn_id, detail=normalized)
         try:
-            await self._work_orders.create(request, actor)
+            receipt = await self._work_orders.create(request, actor)
         except ToolError:
             return RuleOutcome(
                 rule_id="care.work_order.create",
@@ -547,6 +548,7 @@ class RuleEngine:
             reply_text=UX_09,
             tool_calls=("care.work_order.create",),
             work_order_created=True,
+            work_order_id=receipt.order_id,
             ux_code="UX-09",
         )
 
