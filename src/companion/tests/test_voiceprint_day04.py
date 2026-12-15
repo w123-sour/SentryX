@@ -116,7 +116,8 @@ def test_ref_is_stable_and_secret_bound() -> None:
 
 async def test_service_round_trip() -> None:
     service = _load_service()
-    app = service.create_app("dev-token")
+    # 注入纯内存存储：本用例验接口闭环，Redis 持久化另有 test_voiceprint_redis_store
+    app = service.create_app("dev-token", store=service.VectorStore())
     ref = derive_voiceprint_ref("secret", "elder_a")
     transport = httpx.ASGITransport(app=app)
     async with httpx.AsyncClient(transport=transport, base_url="http://vpr") as client:
@@ -143,7 +144,7 @@ async def test_service_round_trip() -> None:
 
 async def test_service_requires_token() -> None:
     service = _load_service()
-    app = service.create_app("dev-token")
+    app = service.create_app("dev-token", store=service.VectorStore())
     transport = httpx.ASGITransport(app=app)
     async with httpx.AsyncClient(transport=transport, base_url="http://vpr") as client:
         response = await client.post(
