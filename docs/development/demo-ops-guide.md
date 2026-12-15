@@ -115,6 +115,7 @@ uv run --frozen python scripts/demo_live_care.py --cleanup --include-six --purge
 | 麦克风不可用 | 非安全上下文/CA 未信任 | 走 https＋§2 信任步骤 |
 | 回复慢 2–20s | 动态句未预生成走实时 edge-tts | §4 预生成；或容忍（生产口径不改） |
 | 外呼后 15 分钟出工单 | 提醒三次未确认升级 | 演示内及时口头确认；收尾 --cleanup |
+| 平板行为像旧版本（任何说话都打断回复、新策略不生效） | `/pad` 挂载的是 `frontend/pad/dist` 静态副本，改完源码未重建；或浏览器模块缓存 | `python scripts/build_pad.py` 重建后强刷平板（Ctrl+F5）。2026-12-15 起 dist 引用带 `?v=` 内容指纹，重建后缓存必然失效；手动 uvicorn 启动不会自动重建 dist（dev.ps1 才会） |
 
 ## 8. 路线与参数口径（裁决留痕）
 
