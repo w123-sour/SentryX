@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from companion.config import Settings, get_settings
 from companion.contracts.ports import DomainPort
+from companion.dialogue.care_tools import CareWorkOrderTool
 from companion.dialogue.memory import (
     InMemorySupportGateway,
     MemoryGateway,
@@ -50,6 +51,7 @@ def build_dialogue_port(
     classifier: SystemOneClassifier | None = None,
     traces: TraceSink | None = None,
     work_orders: WorkOrderTool | None = None,
+    care: DomainPort | None = None,
     s2: S2Responder | None = None,
     settings: Settings | None = None,
     preferences: PreferenceGateway | None = None,
@@ -61,12 +63,15 @@ def build_dialogue_port(
     S2 defaults to the configured provider; incomplete credentials keep it
     unavailable so complex requests return UX-04 instead of calling out.
     Tools are teaching fakes until the corresponding MCP client is signed off.
+    ``care`` 注入时工单走真实 Care 端口（与看板同一份库）；否则保持进程内 Fake。
     ``services`` 注入时偏好/记忆走真实 ServicesPort；否则退回进程内同合同 Fake。
     """
 
     actual_settings = settings or get_settings()
     actual_traces = traces or InMemoryTraceSink()
-    actual_work_orders = work_orders or InMemoryWorkOrderTool()
+    actual_work_orders = work_orders or (
+        CareWorkOrderTool(care) if care is not None else InMemoryWorkOrderTool()
+    )
     support = ServicesSupportGateway(services) if services is not None else InMemorySupportGateway()
     rules = RuleEngine(
         weather=StaticWeatherTool(),

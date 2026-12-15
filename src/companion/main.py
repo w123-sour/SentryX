@@ -311,16 +311,23 @@ class _MockCarePort:
                 return next(o for o in self._orders if o["order_id"] == arguments["order_id"])
             case "create_work_order":
                 body = arguments["body"]
+                existing = next(
+                    (o for o in self._orders if o["source_event_id"] == body.source_event_id),
+                    None,
+                )
+                if existing is not None:
+                    return existing
                 o = {
                     "order_id": f"order_mock_{len(self._orders) + 1}",
-                    "elder_id": body.elder_id,
+                    # OrderIn 不含身份/楼栋：长者取运行时上下文，楼栋落到演示楼栋。
+                    "elder_id": actor.elder_id,
                     "kind": body.kind,
-                    "source_event_id": f"evt_mock_{len(self._orders) + 1}",
+                    "source_event_id": body.source_event_id,
                     "status": "open",
                     "assignee_id": None,
-                    "detail": body.detail or "",
+                    "detail": body.detail,
                     "created_at": _now_utc(),
-                    "building_id": body.building_id,
+                    "building_id": "building_a",
                     "closed_at": None,
                     "resolution": None,
                     "version": 1,
@@ -731,9 +738,13 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
             care=SqlDailyFactsGateway(app.state.session_factory),
         )
         app.state.domain_ports["services"] = services_port
-        # 对话域必须跟着换到同一实例：否则真库模式下偏好/记忆仍写内存版仓储
+        # 对话域必须跟着换到同一实例：否则真库模式下偏好/记忆仍写内存版仓储，
+        # 求助/敏感工单也不会落进看板读的 PostgreSQL care 端口。
         if settings.dialogue_port == "real":
-            app.state.domain_ports["dialogue"] = build_dialogue_port(services=services_port)
+            app.state.domain_ports["dialogue"] = build_dialogue_port(
+                services=services_port,
+                care=app.state.domain_ports["care"],
+            )
     try:
         async with AsyncExitStack() as stack:
             if app.state.care_reminder_job is not None:
@@ -996,9 +1007,10 @@ _services_port = build_services_port(
 
 # Dialogue Port 按 settings 切换：real=Day02 完整链路（默认），mock=无依赖演示
 # 成员 2 Day03 E05 入口测试需要 real 模式，所以默认 real。
-# 注入 services 后偏好/记忆走真实直调合同，与 pad /services 读到的同一份数据。
+# 注入 services 后偏好/记忆走真实直调合同；注入 care 后工单与看板共用同一个端口。
+_care_port = _MockCarePort()
 _dialogue_port = (
-    build_dialogue_port(services=_services_port)
+    build_dialogue_port(services=_services_port, care=_care_port)
     if _settings.dialogue_port == "real"
     else _MockDialoguePort()
 )
@@ -1161,7 +1173,7 @@ _domain_ports: dict[str, DomainPort] = {
     "platform": PlatformPort(
         _default_store, on_binding_revoked=_on_binding_revoked, voiceprints=_voiceprints
     ),
-    "care": _MockCarePort(),
+    "care": _care_port,
     "services": _services_port,
     "dialogue": _dialogue_port,
 }
