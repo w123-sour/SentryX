@@ -6,7 +6,7 @@
  */
 import {
     deviceLogin, padMe, getElder, dialogue, dialogueStream, PadApiError,
-    confirmMedication, listPlans, submitHealth,
+    confirmMedication, listPlans, startHealthSession, submitHealth,
     createHelpOrder, getPreferences, setDeviceToken, getDeviceToken, clearDeviceToken,
     newKey, rtcClose, claimOptions, claimIdentity,
     startHumanCall, bridgeOffer, bridgeIce, bridgeClose, finishHumanCall, openCallEvents,
@@ -227,6 +227,9 @@ function applyIdentity(me) {
     state.identityMode = me.identity_mode || 'generic';
     // 认出的长者变了（或刚认出来）：换到这位长者自己的对话上下文
     const nextElderId = me.elder_id || null;
+    if (healthActive && (nextElderId !== state.elderId || state.identityMode !== 'verified')) {
+        closeHealth();
+    }
     if (nextElderId !== state.elderId) {
         state.elderId = nextElderId;
         state.elderName = null;
@@ -355,8 +358,19 @@ async function handleUserInput(text, turnId = null) {
     const clean = String(text || '').trim();
     if (!clean) return;
     lastActiveAt = Date.now();
-    // 健康采集弹窗开着时，长者说的话是在回答当前问题，不走日常对话
-    if (healthActive && !$('health-modal').hidden) { applySpokenAnswer(clean); return; }
+    // 问卷不能吞掉明确求助。先走对话安全路由，保留原话的来源供确认。
+    if (healthActive && !$('health-modal').hidden) {
+        if (turnId?.startsWith('sess_') && /快来帮我|救命|叫护工|帮帮我/.test(clean)) {
+            if (!healthSubmitting && /胸痛|胸口疼|呼吸困难|喘不上气/.test(clean)) {
+                healthSession.callId = null;
+                healthSession.turnId = turnId;
+                healthSession.complaint = healthData.chief_complaint = clean;
+                renderReview();
+            }
+            await processInput(clean, turnId);
+        } else applySpokenAnswer(clean, turnId);
+        return;
+    }
     // 「我是××」：手动认领，认完形象/偏好立刻跟着换
     const claimHit = matchClaim(clean);
     if (claimHit) { await doClaim(claimHit.elder_id); return; }
@@ -381,6 +395,7 @@ async function handleUserInput(text, turnId = null) {
 }
 
 async function processInput(clean, turnId) {
+    const inputToken = getDeviceToken(), inputElder = state.elderId;
     voice.clearIdleTimer();
     voice.mode = 'dialogue';
     const tid = turnId || ('turn-' + crypto.randomUUID());
@@ -405,6 +420,15 @@ async function processInput(clean, turnId) {
         const reply = r.reply_text || '我在呢，您再说一遍好吗？';
         finishReplyBubble(replyBubble, reply, ROUTE_LABEL[r.route] || r.route);
         voice.speakReply(reply, tid);
+        // 复合话语保留原定稿来源，复述后由本人确认。确认用的下一句不能覆盖来源。
+        if (inputToken === getDeviceToken() && inputElder === state.elderId
+            && r.route === 'handoff' && tid.startsWith('sess_') && /胸痛|胸口疼|呼吸困难|喘不上气/.test(clean)
+            && !healthActive && !healthSubmitting && state.identityMode === 'verified' && state.elderId) {
+            openHealth();
+            healthSession.turnId = tid;
+            healthSession.complaint = healthData.chief_complaint = clean;
+            renderReview();
+        }
         if (r.client_action) {
             player.handleAction(r.client_action);
             if (r.client_action.type === 'standby') voice.stopVoice(false);
@@ -474,7 +498,7 @@ $('btn-call-accept').addEventListener('click', () => {
     const { payload, extras, buttonsOnly } = activeCall;
     activeCall = null;
     if (payload.purpose === 'medication') openMedication(payload, extras, buttonsOnly);
-    else openHealth();
+    else if (payload.purpose === 'health') openHealth(extras ? null : payload.call_id);
 });
 $('btn-call-decline').addEventListener('click', () => {
     if (!activeCall) return;
@@ -674,6 +698,7 @@ let healthData = {};
 let healthActive = false;
 let healthReviewing = false;
 let healthSubmitting = false;
+let healthSession = null;
 let healthMicStarting = false;
 
 // 弹窗开着时保持收听。换题很快时可能连续触发，用标志保证同一时刻只开一路麦克风。
@@ -683,7 +708,13 @@ async function ensureHealthListening() {
     try { await voice.startVoice(); } finally { healthMicStarting = false; }
 }
 
-function openHealth() {
+function openHealth(callId = null) {
+    if (healthSubmitting) return;
+    if (state.identityMode !== 'verified' || !state.elderId) {
+        banner('请先确认您是谁，再开始健康采集。');
+        return;
+    }
+    healthSession = { callId, token: getDeviceToken(), elderId: state.elderId, threadId: null };
     healthStep = 0;
     healthData = {};
     healthReviewing = false;
@@ -694,6 +725,7 @@ function openHealth() {
     renderHealthStep(); // 里面会自动开始听
 }
 function closeHealth() {
+    healthSession = null;
     $('health-modal').hidden = true;
     if (!healthActive) return;
     healthActive = false;
@@ -730,7 +762,7 @@ function extractNumbers(text) {
 function extractNumber(text, min, max) {
     return extractNumbers(text).find(v => v >= min && v <= max) ?? NaN;
 }
-function applySpokenAnswer(text) {
+function applySpokenAnswer(text, turnId) {
     const t = text.trim();
     if (healthReviewing) {
         if (/不对|改|重新|再说|不是/.test(t)) restartHealth();
@@ -759,6 +791,8 @@ function applySpokenAnswer(text) {
         nextHealthStep();
     } else {
         healthData[step.key] = NO_COMPLAINT_RE.test(t) ? null : t;
+        healthSession.complaint = t;
+        healthSession.turnId = turnId;
         nextHealthStep();
     }
 }
@@ -889,14 +923,31 @@ document.querySelectorAll('#health-stepper .step-btn').forEach(btn => {
 });
 
 async function finishHealth() {
-    if (healthSubmitting) return;
+    const session = healthSession;
+    if (healthSubmitting || !session || !healthReviewing) return;
     healthSubmitting = true;
     $('health-q').classList.remove('review');
     $('health-q').textContent = '正在帮您记下来…';
     $('health-submit').disabled = true;
     try {
-        const { bp_gate, ...record } = healthData; // 「量过没有」只用于引导，不提交
-        const res = await submitHealth(state.threadId, record);
+        const { bp_gate, ...record } = healthData;
+        if (session.callId) record.source_event_id = session.callId;
+        else if (session.turnId?.startsWith('sess_') && record.chief_complaint === session.complaint) {
+            record.source_event_id = session.turnId;
+        } // 「量过没有」只用于引导，不提交
+        // 手动与来电共用此流程。确认后才登记，失败重试沿用本次采集的线程。
+        if (session.token !== getDeviceToken()) throw new PadApiError(403, 'SESSION_CHANGED');
+        if (!session.threadId) {
+            const issued = await startHealthSession();
+            if (issued.elder_id !== session.elderId || !issued.thread_id) {
+                throw new PadApiError(403, 'SESSION_CHANGED');
+            }
+            session.threadId = issued.thread_id;
+        }
+        if (session !== healthSession) return;
+        if (session.token !== getDeviceToken()) throw new PadApiError(403, 'SESSION_CHANGED');
+        const res = await submitHealth(session.threadId, record);
+        if (session !== healthSession || session.token !== getDeviceToken()) return;
         closeHealth();
         const missing = (res.missing_fields || []).length;
         let msg;
@@ -912,6 +963,7 @@ async function finishHealth() {
         addBubble(msg + '（以上内容为您自报，供社区参考）', 'avatar');
         voice.speakReply(msg, 'turn-health-' + Date.now());
     } catch (err) {
+        if (session !== healthSession) return;
         $('health-q').textContent = err.status === 403 || err.status === 401
             ? '还没认出您，暂时不能记录健康信息。先跟我聊几句吧～'
             : `没能记上（${err.message}），稍后再试试。`;
@@ -1006,7 +1058,15 @@ function endHumanCallByPeer(message) {
 }
 
 async function startHumanCallFlow(status) {
-    if (!state.elderId) throw new Error('身份未识别，暂时无法拨打');
+    if (!state.elderId || state.identityMode !== 'verified') {
+        status.textContent = '正在提交房间求助。如需立即帮助，请按床头呼叫按钮。';
+        const order = await createHelpOrder('设备按键求助，身份待确认', sosKey, sosKey);
+        if (!order?.order_id) throw new Error('未取得工单回执');
+        status.className = 'sos-status ok';
+        status.textContent = '已提交房间求助。如需立即帮助，请按床头呼叫按钮。';
+        sosDone = true;
+        return false;
+    }
     status.textContent = '正在呼叫值班护工…';
     // 先把事件通道建好：护工秒拒/秒挂时事件可能比通话建立还早到
     ensureCallEvents();
@@ -1149,7 +1209,7 @@ function sendText() {
 }
 $('text-send').addEventListener('click', sendText);
 $('text-input').addEventListener('keydown', e => { if (e.key === 'Enter') sendText(); });
-$('btn-health').addEventListener('click', openHealth);
+$('btn-health').addEventListener('click', () => openHealth());
 $('btn-media').addEventListener('click', () => player.openBrowser());
 
 // ---------- 设置 ----------

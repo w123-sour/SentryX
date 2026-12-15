@@ -57,12 +57,16 @@ HealthIn 字段由成员3 PR 增加后，平板健康入口按同口径 relay。
 - 回归：`test_voice_turn_registry.py`（8 例：六要素/跨设备/伪造/取消墓碑/
   窗口过期/runtime 登记与取消/只读出口）。
 
-## 4. 联调顺序
+## 4. 联调顺序（2026-12-15 全部完成）
 
-1. 成员3 F2/F3 修复 PR 合入（话语→健康写入 403 解除）；
-2. 成员1 迁移：health_records.source_event_id 可空 String(64)＋非空唯一索引；
-3. 成员3 Care 去重升级（单事件单工单、红>敏感>求助、不降级、关闭单迟到红色重开人工）；
-4. 成员2 真实工单工具接入（build_dialogue_port 默认 InMemoryWorkOrderTool 替换）＋§3 核验；
-5. 成员4 配合端到端：复合话语"快来帮我，我胸口疼"→恰好一张 red health_alert 单。
+1. 成员3 F2/F3 修复 PR 合入（话语→健康写入 403 解除）——#169；
+2. 成员1 迁移：health_records.source_event_id 可空 String(64)＋非空唯一索引——#164（0016）；
+3. 成员3 Care 去重升级（单事件单工单、红>敏感>求助、不降级、关闭单迟到红色重开人工）——#170；
+4. 成员2 真实工单工具接入（build_dialogue_port 默认 InMemoryWorkOrderTool 替换）＋§3 核验——#166；
+   统一核验 choke point 见 `care/sources.verified_source` 与 `SqlPort.execute`（#170）；
+5. 成员4 配合端到端：复合话语"快来帮我，我胸口疼"→恰好一张 red health_alert 单——
+   2026-12-15 以 A 口径（合成音频注入）live 执行 S1–S5 全绿，见 `docs/acceptance/e10d-e2e-2026-12-15.md`。
 
-演示库兜底行（health_demo_01.thread_id='seed-demo-01'）在 F2 合入并重灌前保留。
+演示库兜底行（health_demo_01.thread_id='seed-demo-01'）已于 2026-12-15 移除：
+F2 合入后按真实路径重灌（health-sessions → health-records，source=NULL、绿色），
+旧 seed 行与兜底线程已删除并验零（health=1 / orders=11 / threads=1）。

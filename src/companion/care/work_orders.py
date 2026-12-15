@@ -167,10 +167,12 @@ class WorkOrderClosePort:
 class CreateOrderRepository(Protocol):
     async def create_order(
         self,
-        elder_id: str,
+        elder_id: str | None,
         building_id: str,
         body: OrderIn,
         created_at: datetime,
+        device_id: str,
+        room_id: str,
     ) -> Order:
         """Create the order once per source event and return the surviving row."""
         ...
@@ -178,7 +180,7 @@ class CreateOrderRepository(Protocol):
 
 @dataclass(frozen=True)
 class WorkOrderCreatePort:
-    """v1 只开放设备侧建单：工单必须有长者与楼栋，才能进看板。
+    """v1 只开放设备侧建单：身份未定只允许设备按键求助。
 
     楼栋来自会话绑定的房间，不是客户端入参，因此不再叠加护工的楼栋授权。
     """
@@ -199,11 +201,19 @@ class WorkOrderCreatePort:
     async def create(self, actor: AuthContext, body: OrderIn) -> Order:
         if actor.role != "device":
             raise ContractError(403, "FORBIDDEN", "v1 仅支持设备侧建单。")
-        if actor.identity_mode != "verified" or actor.elder_id is None:
-            raise ContractError(403, "FORBIDDEN", "请先确认长者身份后再建单。")
+        if not actor.device_id or body.kind not in ("help_request", "sensitive_event"):
+            raise ContractError(403, "FORBIDDEN", "设备仅可提交求助与安全事项。")
+        if actor.elder_id is None:
+            if body.kind != "help_request" or not body.source_event_id.startswith("sos-"):
+                raise ContractError(403, "FORBIDDEN", "未确认身份仅允许按键求助。")
+            body = body.model_copy(
+                update={"detail": "设备按键求助，长者身份待确认，请前往房间查看。"}
+            )
         if actor.room_id is None:
             raise ContractError(409, "STATE_CONFLICT", "当前设备未绑定房间，无法确定工单楼栋。")
         building_id = await self.building_of_room(actor.room_id)
         if building_id is None:
             raise ContractError(409, "STATE_CONFLICT", "房间未绑定楼栋，无法建单。")
-        return await self.repository.create_order(actor.elder_id, building_id, body, self.clock())
+        return await self.repository.create_order(
+            actor.elder_id, building_id, body, self.clock(), actor.device_id, actor.room_id
+        )

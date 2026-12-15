@@ -519,6 +519,7 @@ class SignalingService:
         self._tts_voice = tts_voice
         self._tts_cache_dir = tts_cache_dir
         self._tts_max_chars = tts_max_chars
+        self._tts_sem = asyncio.Semaphore(3)
         self._voiceprint_url = voiceprint_url
         self._voiceprint_token = voiceprint_token
         # 600 ms：与前端 final 后 700 ms 的合并窗口对齐，超时即整场通用模式
@@ -583,6 +584,7 @@ class SignalingService:
         conn: _Connection | None = None
         conn_code = ""
         candidates: dict[str, str] = {}
+        tts_tasks: dict[str, asyncio.Task[None]] = {}
         try:
             async for raw in ws:
                 try:
@@ -669,18 +671,21 @@ class SignalingService:
                         bridge = None
                     break
                 elif kind == "tts":
-                    await self._synthesize(ws, msg)
+                    # F4：合成进 per-turn task，接收循环不被出网合成阻塞
+                    self._request_tts(ws, msg, tts_tasks)
                 elif msg.get("event_type") == "speech.cancel.v1":
                     # 前端退出对话（stopVoice）发 reason=stopped：回到待机唤醒检测。
                     # interrupted 是「新回答替换旧回答」，对话仍在继续，不能重新入睡。
                     payload = msg.get("payload") or {}
                     if session is not None and payload.get("reason") == "stopped":
+                        self._cancel_tts(tts_tasks)
                         self._resleep(session)
         except (ConnectionClosed, asyncio.CancelledError):
             pass
         except Exception:
             LOG.exception("信令会话异常")
         finally:
+            self._cancel_tts(tts_tasks)
             if bridge is not None and not bridge.closed:
                 await self._close_room(bridge.room_id, "client_disconnected")
             if session is not None:
@@ -691,6 +696,49 @@ class SignalingService:
     async def _send(self, ws: ServerConnection, payload: dict[str, Any]) -> None:
         with contextlib.suppress(ConnectionClosed):
             await ws.send(json.dumps(payload, ensure_ascii=False))
+
+    def _request_tts(
+        self,
+        ws: ServerConnection,
+        msg: dict[str, Any],
+        tasks: dict[str, asyncio.Task[None]],
+    ) -> None:
+        """F4 修复：合成按 turn 起 task，接收循环继续处理控制面与后续播报。
+
+        新请求代表平板已推进到新回复：取消未完成的旧 task（其音频平板侧
+        本来就会按迟到丢弃），同时释放云端合成配额。stopped/hangup/断线
+        统一走 _cancel_tts，合成不再拖住回待机与挂断。
+        """
+        turn_id = str(msg.get("turn_id") or "")
+        if not turn_id:
+            return
+        self._cancel_tts(tasks)
+        task = asyncio.create_task(self._synthesize_guarded(ws, msg, tasks, turn_id))
+        tasks[turn_id] = task
+
+    @staticmethod
+    def _cancel_tts(tasks: dict[str, asyncio.Task[None]]) -> None:
+        for task in tasks.values():
+            task.cancel()
+        tasks.clear()
+
+    async def _synthesize_guarded(
+        self,
+        ws: ServerConnection,
+        msg: dict[str, Any],
+        tasks: dict[str, asyncio.Task[None]],
+        turn_id: str,
+    ) -> None:
+        try:
+            await self._synthesize(ws, msg)
+        except asyncio.CancelledError:
+            raise
+        except Exception:
+            LOG.exception("TTS task 异常 turn=%s", turn_id)
+        finally:
+            current = tasks.get(turn_id)
+            if current is not None and current is asyncio.current_task():
+                del tasks[turn_id]
 
     async def _synthesize(self, ws: ServerConnection, msg: dict[str, Any]) -> None:
         """把平板发来的回复文本合成 mp3 回推；失败只回 tts_error，由前端回退本地合成。"""
@@ -722,21 +770,27 @@ class SignalingService:
 
     async def _tts_clip(self, text: str) -> bytes:
         """edge-tts 合成并按文本哈希缓存，避免重复出网。"""
-        import edge_tts  # 延迟导入：未安装时只影响 TTS，不影响 ASR
-
         cache = Path(self._tts_cache_dir)
         cache.mkdir(parents=True, exist_ok=True)
         key = hashlib.sha256(f"{self._tts_voice}:{text}".encode()).hexdigest()
         clip = cache / f"{key}.mp3"
         if not clip.exists():
-            part = clip.with_suffix(".part")
-            with part.open("wb") as fp:
-                stream = edge_tts.Communicate(text, self._tts_voice).stream()
-                async for chunk in stream:
-                    if chunk.get("type") == "audio":
-                        fp.write(chunk["data"])
-            part.replace(clip)
+            # 并发上限 3：防 edge-tts 云端限流；缓存命中不占配额
+            async with self._tts_sem:
+                if not clip.exists():
+                    await self._tts_cloud(text, clip)
         return clip.read_bytes()
+
+    async def _tts_cloud(self, text: str, clip: Path) -> None:
+        import edge_tts  # 延迟导入：未安装时只影响 TTS，不影响 ASR
+
+        part = clip.with_suffix(".part")
+        with part.open("wb") as fp:
+            stream = edge_tts.Communicate(text, self._tts_voice).stream()
+            async for chunk in stream:
+                if chunk.get("type") == "audio":
+                    fp.write(chunk["data"])
+        part.replace(clip)
 
     @staticmethod
     def _candidate_pairs(msg: dict[str, Any]) -> dict[str, str]:

@@ -178,6 +178,8 @@ export const platform = {
     patchDevice: (id, b) => http.patch(`/api/v1/devices/${id}`, b),
     /** BindingIn {room_id, bed_no, elder_id|null, expected_version=device.version} → Binding */
     bindDevice: (id, b) => http.put(`/api/v1/devices/${id}/binding`, b),
+    /** CredentialIn {registration_token} → CredentialOut；轮换后旧凭证立即失效 */
+    resetDeviceCredential: (id, b) => http.post(`/api/v1/devices/${id}/credential`, b),
     personas: (q) => http.get('/api/v1/personas', q),
     createPersona: (b) => http.post('/api/v1/personas', b),
     patchPersona: (id, b) => http.patch(`/api/v1/personas/${id}`, b),
@@ -213,6 +215,7 @@ export const care = {
     reviewChange: (id, decision, note, key) => http.post(`/api/v1/medication-plan-changes/${id}/review`, { decision, note }, { idempotencyKey: key }),
 
     /** Page[HealthRecord]，仅 doctor；date_from/date_to/grade 服务端过滤 */
+    pendingReviews: q => http.get('/api/v1/health-records/pending-review', q),
     healthRecords: (elderId, q) => http.get(`/api/v1/elders/${elderId}/health-records`, q),
     /** HealthReview {thread_id, decision: confirm|dismiss|follow_up|escalate, note} */
     reviewHealth: (b, key) => http.post('/api/v1/health/hitl/resume', b, { idempotencyKey: key }),

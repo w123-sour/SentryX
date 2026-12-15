@@ -57,7 +57,7 @@ def _care_elder_id(operation: str, arguments: dict[str, object], actor: AuthCont
     if operation == "request_plan_change":
         body = arguments.get("body")
         return getattr(body, "elder_id", None)
-    if operation == "record_health":
+    if operation in ("start_health_session", "record_health"):
         # ★ HealthIn 只有 thread_id，没有 elder_id；device 的 elder_id 是服务端注入的
         return actor.elder_id
     return None
@@ -82,6 +82,7 @@ _OPERATOR_OPS = frozenset(
         "list_access_bindings",
         "create_access_binding",
         "revoke_access_binding",
+        "reset_device_credential",
     }
 )
 
@@ -98,6 +99,7 @@ _CARE_ELDER_OPS = frozenset(
         "request_plan_change",
         "review_plan_change",
         "record_health",
+        "start_health_session",
         "list_health_records",
         "review_health",
     }

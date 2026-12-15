@@ -24,6 +24,7 @@ from sqlalchemy.ext.asyncio import AsyncEngine
 
 from companion.config import get_settings
 from companion.domain.models import (
+    CallRecord,
     CareIdempotencyReceipt,
     DailyReport,
     HealthRecord,
@@ -198,6 +199,15 @@ def test_offline_ddl_has_platform_tables_and_constraints() -> None:
         check=True,
     )
     sql = done.stdout
+    # 0014 的索引名没有 _id 后缀，ORM 自动命名会让 Alembic 误报删建。
+    calls = cast(Table, CallRecord.__table__)
+    for field in ("room", "elder", "staff", "building"):
+        name = f"ix_call_records_{field}"
+        column = f"{field}_id"
+        assert f"CREATE INDEX {name} ON call_records ({column});" in sql
+        indexes = [idx for idx in calls.indexes if idx.columns.keys() == [column]]
+        assert [(idx.name, idx.unique) for idx in indexes] == [(name, False)]
+
     for table in (
         "device_bindings",
         "access_bindings",
