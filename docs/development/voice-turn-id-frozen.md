@@ -39,16 +39,23 @@
 `api.js` DialogueIn 携带 → dialogue/port.py 已用作 source_event_id。
 HealthIn 字段由成员3 PR 增加后，平板健康入口按同口径 relay。
 
-## 3. 信任边界与待接线项
+## 3. 信任边界与来源核验登记簿（已实现）
 
 - source_event_id **只做业务关联，不做授权依据**；授权仍走四层身份锚点与
   runtime 注入的 elder_id；禁止跨长者关联（care 校验）。
-- **核验缺口（待成员2 接线）**：DialogueIn.turn_id 目前由平板 relay、dialogue 未
-  对照语音会话登记簿核验。冻结口径要求"服务端签发并核验"：语音域承诺在
-  SpeechRuntime 暴露按 (device_id, session_id) 查询已签发 turn 的只读登记簿；
-  dialogue 域（成员2）在 device actor 路径上对照核验，核验失败按未确认来源
-  降级（不得据此写个人健康/记忆）。接线 PR 由成员2 发起、语音域配合。
+- **登记簿**：`companion/voice/turns.py` `TurnRegistry`，由 SpeechRuntime 在契约
+  事件路径登记（签发/定稿/取消），出口 `SpeechRuntime.turn_verifier` /
+  `verify_turn(device_id, turn_id, session_id=None)`。核验六要素：已知、设备归属、
+  会话归属、已定稿、已取消、重试窗口内；`TurnVerification.writable` 为消费方
+  写闸参考。**不持 elder_id、不做长者身份授权**（成员3 裁决口径）。
+- **重试窗口**：默认 600s（`SpeechConfig.turn_verify_window_s`），单调时钟计时，
+  过期惰性清理并按未知降级；进程重启即清空，跨重启核验不承诺。
+- **接线归属**：成员1 统一协调可信来源核验接口（`TurnVerifier` 协议）；成员2
+  接 DialogueIn、成员3 接 HealthIn（防客户端绕过对话入口伪造 source_event_id）。
+  核验失败按未确认来源降级，不得写个人健康/记忆。
 - partial、未确认身份、被取消语音结果不得触发个人健康写入（硬规则2/3）。
+- 回归：`test_voice_turn_registry.py`（8 例：六要素/跨设备/伪造/取消墓碑/
+  窗口过期/runtime 登记与取消/只读出口）。
 
 ## 4. 联调顺序
 
