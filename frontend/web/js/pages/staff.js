@@ -81,7 +81,64 @@ export function renderStaffOrders(container) {
         container.append(el('div', { class: 'notice' },
             'ℹ️ 用药提醒的到点推送与超时转单链路（调度器 → 平板 → 工单）后端尚未接通，标记为「暂未实现」；当前列表展示后端已生成的工单。'));
     }
-    container.append(statsRow, listCard.root);
+    const reviews = card('健康复核待办');
+    container.append(statsRow, listCard.root, reviews.root);
+    let offset = 0, generation = 0;
+    async function loadReviews() {
+        const current = ++generation;
+        try {
+            const page = await care.pendingReviews({ limit: 10, offset });
+            if (current !== generation) return;
+            if (!page.items.length && offset) { offset = 0; return loadReviews(); }
+            reviews.body.replaceChildren();
+            renderTable(reviews.body, {
+                columns: [
+                    { label: '时间', render: r => fmtTime(r.recorded_at) },
+                    { label: '长者', key: 'elder_id' },
+                    { label: '关联工单', render: r => r.order_id || '—' },
+                    { label: '分级', render: r => badge(r.grade) },
+                    { label: '处理', render: r => {
+                        if (r.review_state === 'pending_doctor') return '待医生复核';
+                        if (!r.thread_id || r.grade !== 'yellow') return '请人工核对';
+                        return el('button', { class: 'btn btn-primary btn-sm', onclick: () => reviewYellow(r) }, '复核黄色事项');
+                    } },
+                ],
+                rows: page.items, emptyText: '暂无待复核事项',
+            });
+            if (page.total > 10) reviews.body.append(pager({
+                total: page.total, offset, limit: 10, onChange: off => { offset = off; loadReviews(); },
+            }));
+        } catch (e) {
+            if (current === generation) reviews.body.replaceChildren(errorState(e, loadReviews));
+        }
+    }
+
+    function reviewYellow(record) {
+        const note = textarea({ placeholder: '必填：现场核对结果或转交原因' });
+        const err = formError();
+        const keyFor = formSubmissionKey();
+        const decision = select([{value: 'confirm', label: '确认归档'}, {value: 'escalate', label: '转交医生'}]);
+        openModal({
+            title: '黄色事项复核',
+            body: el('div', {}, el('p', {}, '长者 ' + record.elder_id + ' · ' + fmtFull(record.recorded_at)),
+                field('处理方式', decision), field('复核备注', note), err),
+            actions: [{label: '取消', kind: 'ghost'}, {label: '提交复核', kind: 'primary', onClick: async (close, btn) => {
+                const body = {thread_id: record.thread_id, decision: decision.value, note: note.value.trim()};
+                if (!body.note) { err.textContent = '请填写复核备注'; return; }
+                btn.disabled = true;
+                try {
+                    await care.reviewHealth(body, keyFor(body));
+                    close();
+                    toast(body.decision === 'confirm' ? '事项已归档' : '已转交医生', 'success');
+                    loadReviews();
+                } catch (e) {
+                    btn.disabled = false;
+                    err.textContent = e.message || '复核失败';
+                    if (e.status === 409 || e.status === 403) loadReviews();
+                }
+            }}],
+        });
+    }
 
     // 页面停在后台时每 30 秒静默刷新一次，倒计时和「已超时」才不会停在旧数字上
     // 监听器具名并在容器卸载时摘掉：避免每次进看板都累积一个 visibilitychange 监听
@@ -99,6 +156,7 @@ export function renderStaffOrders(container) {
     }, 30_000);
 
     async function load(opts = {}) {
+        loadReviews();
         const silent = !!opts.silent;
         if (!silent) {
             listCard.body.innerHTML = '';
@@ -125,7 +183,7 @@ export function renderStaffOrders(container) {
                 renderTable(tableView, {
                     columns: [
                         { label: '类型', render: o => badge(o.kind) },
-                        { label: '长者', render: o => el('span', { class: 'mono' }, o.elder_id || '—') },
+                        { label: '长者', render: o => el('span', { class: 'mono' }, o.elder_id || ('待确认 · 房间 ' + (o.room_id || '未知'))) },
                         { label: '楼栋', render: o => o.building_id },
                         { label: '详情', render: o => el('span', { class: 'cell-ellipsis', title: o.detail }, o.detail) },
                         { label: '状态', render: o => badge(o.status) },
@@ -176,7 +234,7 @@ export function renderStaffOrders(container) {
                 head,
                 el('div', { class: 'order-card-title' }, o.detail),
                 el('div', { class: 'order-card-meta' },
-                    `${o.elder_id || '长者未知'} · ${o.building_id || ''} · ${ownerText(o)} · ${fmtTime(o.created_at)}创建`,
+                    `${o.elder_id || ('待确认 · 房间 ' + (o.room_id || '未知'))} · ${o.building_id || ''} · ${ownerText(o)} · ${fmtTime(o.created_at)}创建`,
                     el('br'), badge(o.status)),
                 actions));
         }
@@ -259,7 +317,7 @@ export function renderStaffOrders(container) {
             body.innerHTML = '';
             const kv = el('table', { class: 'kv-table' });
             const rows = [
-                ['工单 ID', o.order_id], ['类型', badge(o.kind)], ['长者', o.elder_id || '—'],
+                ['工单 ID', o.order_id], ['类型', badge(o.kind)], ['长者', o.elder_id || ('待确认 · 房间 ' + (o.room_id || '未知'))],
                 ['楼栋', o.building_id], ['状态', badge(o.status)], ['负责人', o.assignee_id || '未认领'],
                 ['详情', o.detail], ['来源事件', o.source_event_id],
                 ['创建时间', fmtFull(o.created_at)], ['关闭时间', fmtFull(o.closed_at)],
