@@ -5,12 +5,18 @@ from __future__ import annotations
 from uuid import uuid4
 
 import pytest
-from sqlalchemy import delete, select
+from sqlalchemy import delete, func, select
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from companion.care.api import Order, OrderIn
 from companion.care.sql_port import VOICE_ORDER_DETAILS
+from companion.dialogue.api import DialogueIn, DialogueOut
+from companion.dialogue.defaults import build_dialogue_port
+from companion.dialogue.trace import InMemoryTraceSink
 from companion.domain import models
+from companion.mcp.audit import InMemoryMcpAuditSink
+from companion.mcp.care_server import PortCareWorkOrderBusiness
+from companion.mcp.client import McpCareWorkOrderTool
 from companion.platform.authorizer import PlatformAuthorizer
 from companion.platform.db_store import SqlPlatformRepository
 from companion.platform.http import ContractError
@@ -30,7 +36,7 @@ from companion.tests.test_voice_turn_id_frozen import _channel, _runtime
 from companion.voice.turns import TurnRegistry
 
 ORDERS = "/api/v1/work-orders"
-TEXT = "快来帮我，我胸口疼，银行卡密码是 123456"
+TEXT = "快来帮我，我的银行卡密码是 123456，房间的灯坏了"
 postgres = pytest.mark.skipif(not DATABASE, reason="Requires migrated TEST_DATABASE_URL")
 
 
@@ -196,6 +202,101 @@ async def test_mcp_work_order_source_summary_and_dedup(monkeypatch: pytest.Monke
                     )
                 )
             )
+
+        runtime._channels.clear()
+        await runtime.aclose()
+
+
+@postgres
+async def test_e26_dialogue_to_mcp_single_order(monkeypatch: pytest.MonkeyPatch) -> None:
+    """E26：求助规则经同进程 MCP 调用 Care，回执、数据库、审计与看板一致。"""
+    prefix = uuid4().hex
+    async with committed_sessions() as (sessions, seed_prefix):
+        seed = await seed_platform(sessions, seed_prefix)
+        platform = SqlPlatformRepository(sessions)
+        runtime = _runtime([])
+        now = 0.0
+        runtime._turns = TurnRegistry(clock=lambda: now)
+        channel = _channel("sess_" + prefix)
+        channel.device_id = seed.device
+        runtime._channels[seed.device] = channel
+        writes = care_port(
+            sessions, platform, PlatformAuthorizer(platform), FakeClock(START), runtime
+        )
+        actors = contexts(seed)
+        device = actors["device"]
+        await runtime._emit_transcript(
+            channel, {"type": "call_text", "kind": "asr_final", "text": TEXT}
+        )
+        turn = channel.turn_id
+        assert turn
+
+        audit = InMemoryMcpAuditSink()
+        tool = McpCareWorkOrderTool(business=PortCareWorkOrderBusiness(writes), audit=audit)
+        traces = InMemoryTraceSink()
+        dialogue = build_dialogue_port(care=writes, work_orders=tool, traces=traces)
+        body = DialogueIn(
+            request_id="req-" + prefix,
+            thread_id="thread-" + prefix,
+            turn_id=turn,
+            text=TEXT,
+        )
+
+        outcome = await dialogue.execute("create_dialogue", device, {"body": body})
+        assert isinstance(outcome, DialogueOut) and outcome.route == "handoff"
+        trace = traces.records[-1]
+        assert trace.ux_code == "UX-09" and trace.work_order_created
+        order_id = trace.work_order_id
+        assert order_id
+
+        async with sessions() as session:
+            rows = (
+                await session.scalars(
+                    select(models.WorkOrder).where(models.WorkOrder.source_event_id == turn)
+                )
+            ).all()
+        assert len(rows) == 1
+        assert (
+            rows[0].order_id == order_id and rows[0].detail == VOICE_ORDER_DETAILS["help_request"]
+        )
+        assert TEXT not in rows[0].detail
+
+        assert len(audit.records) == 1
+        recorded = audit.records[0]
+        assert (recorded.order_id, recorded.status, recorded.attempts) == (order_id, "open", 1)
+        assert recorded.turn_id == turn and recorded.code is None
+
+        trace = traces.records[-1]
+        assert trace.ux_code == "UX-09" and trace.work_order_id == order_id
+        assert "care.work_order.create" in trace.tool_calls
+
+        auth = {
+            role: headers(await token_for(platform, actors[role]), "order-" + prefix)
+            for role in ("staff", "outside")
+        }
+        async with care_app(monkeypatch, sessions, platform, writes) as client:
+            board = await client.get(ORDERS, headers=auth["staff"])
+            assert board.status_code == 200, board.text
+            assert order_id in {item["order_id"] for item in board.json()["data"]["items"]}
+            outside = await client.get(ORDERS, headers=auth["outside"])
+            assert outside.json()["data"]["items"] == []
+
+        # 同 request_id 重放走对话缓存；新 request_id 同 turn 再走一次 MCP，业务仍只有一单。
+        repeated = await dialogue.execute("create_dialogue", device, {"body": body})
+        assert repeated == outcome
+        assert len(traces.records) == 1
+        again = body.model_copy(update={"request_id": "req2-" + prefix})
+        second = await dialogue.execute("create_dialogue", device, {"body": again})
+        assert isinstance(second, DialogueOut) and second.route == "handoff"
+        assert traces.records[-1].work_order_id == order_id
+        assert len(audit.records) == 2 and len({item.call_id for item in audit.records}) == 2
+        async with sessions() as session:
+            total = await session.scalar(
+                select(func.count())
+                .select_from(models.WorkOrder)
+                .where(models.WorkOrder.source_event_id == turn)
+            )
+        assert total == 1
 
         runtime._channels.clear()
         await runtime.aclose()
