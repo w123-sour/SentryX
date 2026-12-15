@@ -88,7 +88,9 @@ class FamilyReportTool(Protocol):
 
 
 class MedicationReader(Protocol):
-    async def list_active(self, elder_id: Id) -> list[str]: ...
+    """只读取运行时身份本人的在用用药；elder_id 由 AuthContext 注入，不接受模型传入。"""
+
+    async def list_active(self, auth_context: AuthContext) -> list[str]: ...
 
 
 class MediaCatalog(Protocol):
@@ -110,8 +112,8 @@ class InMemoryMedicationReader:
     def __init__(self, plans: dict[str, list[str]] | None = None) -> None:
         self._plans = plans or {"elder_demo_a": ["降压药 1 片，早饭后服用"]}
 
-    async def list_active(self, elder_id: Id) -> list[str]:
-        return list(self._plans.get(elder_id, []))
+    async def list_active(self, auth_context: AuthContext) -> list[str]:
+        return list(self._plans.get(auth_context.elder_id or "", []))
 
 
 class StaticMediaCatalog:

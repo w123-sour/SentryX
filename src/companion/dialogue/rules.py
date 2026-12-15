@@ -247,7 +247,7 @@ class RuleEngine:
     async def _medication_rule(self, actor: AuthContext) -> RuleOutcome:
         assert actor.elder_id is not None
         try:
-            medications = await self._medications.list_active(actor.elder_id)
+            medications = await self._medications.list_active(actor)
         except ToolError:
             return RuleOutcome(
                 rule_id="medication.self",
