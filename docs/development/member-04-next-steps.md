@@ -366,3 +366,15 @@ speakReply(reply, state.voice.lastAsrTurn || turnId);
 | 成员 1 | 已完成（#72/#73：`voiceprint_candidates`、`on_speaker_match`、待提升兑现）；若补 `voiceprints` 元数据约束，迁移编号须从 **0010** 起（0009 已被幂等部分唯一索引占用）；`docker-compose.yml` 是否纳入 8766 |
 | 成员 2/3 | care 调度器与设备绑定查询，U5 才能真正联调 |
 | 你 | U7 HTTPS 方案审核；U3 出网文本范围确认（只播报脱敏文本）；8766 是否纳入 Compose |
+
+---
+
+## 九、2026-12-15 半双工静默期（二次裁决，已实现待合入）
+
+- 口径：回复期间（含等音频）除唤醒词/转待机词外不转写不上屏不送后端不排队；文字页冻结；
+  播完才听下一句；系统主动播报抢占插队；被打断未播部分不入会话记忆。
+  详见 `voice-tts-bargein-flow.md` §8。
+- 状态：分支 `feat/half-duplex-reply-gate`；node 15/15、pytest 全量 78.72%、
+  ruff/format/mypy/契约 --check 全绿；dist 已重建（v=115172a20224）。
+- 待办：成员1 会审 main.py 挂钩（高风险清单）；成员2 知悉 dialogue 截断语义；
+  真机批恢复后专项观察 KWS 短词（关闭/退出等）误触发率；阈值 0.25 不自改。

@@ -1004,6 +1004,8 @@ def create_app(
         app.mount("/pad", StaticFiles(directory=pad_dist, html=True), name="pad")
     if web_dist is not None:
         app.mount("/", StaticFiles(directory=web_dist, html=True), name="web")
+    global _active_dialogue_port
+    _active_dialogue_port = app.state.domain_ports.get("dialogue")
     return app
 
 
@@ -1036,6 +1038,28 @@ _dialogue_port = (
 
 # 语音证据（M-02 复算）：转写/播放回执落 JSONL，目录为空时整体关闭
 _evidence = SpeechEvidenceWriter(_settings.speech_evidence_dir)
+
+# 半双工裁决：播放回执要截断对话记忆，需拿到 create_app 最终装配的 dialogue 端口
+_active_dialogue_port: object | None = None
+
+
+async def _on_playback_receipt(event: dict[str, object]) -> None:
+    """播放回执：证据落盘＋按已播时长截断未播部分（被打断的回复未播部分不入记忆）。"""
+    await _evidence.write(event)
+    apply = getattr(_active_dialogue_port, "apply_playback_receipt", None)
+    if apply is None:
+        return
+    payload = event.get("payload") or {}
+    if not isinstance(payload, dict):
+        return
+    try:
+        apply(
+            str(payload.get("turn_id") or ""),
+            int(payload.get("played_ms") or 0),
+            bool(payload.get("completed")),
+        )
+    except (TypeError, ValueError):
+        LOG.warning("播放回执截断记忆失败 turn_id=%s", payload.get("turn_id"))
 
 
 async def _on_speaker_frame(frame: dict[str, object]) -> None:
@@ -1120,7 +1144,7 @@ _speech = (
     SpeechRuntime(
         SpeechConfig.from_settings(_settings),
         on_transcript=_evidence.write,
-        on_playback=_evidence.write,
+        on_playback=_on_playback_receipt,
         on_speaker=_on_speaker_frame,
         # 回执钩子只在真库形态挂：内存形态没有 care 表可落，挂了也只会 unknown_call
         on_call_response=_on_call_response if _settings.platform_store == "db" else None,

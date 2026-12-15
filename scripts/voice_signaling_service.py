@@ -48,6 +48,21 @@ MAX_CANDIDATES = 8
 # 唤醒词：说话人无关的流式 KWS；待机音频只进这里，不进 ASR、不落盘
 DEFAULT_KWS_DIR = ".cache/audio-models/kws"
 DEFAULT_KWS_KEYWORDS = "scripts/fixtures/kws_keywords.txt"
+# 转待机词（与 dialogue/rules.py STANDBY_KEYWORDS 同步）：静默期命中即停播报回待机。
+# 短词误触发风险见 docs/development/voice-tts-bargein-flow.md §8。
+STANDBY_KWS_WORDS: tuple[str, ...] = (
+    "关闭",
+    "退出",
+    "别说话",
+    "别说了",
+    "休息吧",
+    "回去",
+    "安静点",
+    "停止",
+    "等一下",
+    "先不说",
+    "待会再说",
+)
 KWS_ENCODER = "encoder-epoch-12-avg-2-chunk-16-left-64.onnx"
 KWS_DECODER = "decoder-epoch-12-avg-2-chunk-16-left-64.onnx"
 KWS_JOINER = "joiner-epoch-12-avg-2-chunk-16-left-64.onnx"
@@ -80,18 +95,18 @@ class WakeWordEngine:
     def new_stream(self) -> Any:
         return self._kws.create_stream()
 
-    def accept(self, stream: Any, chunk: bytes) -> bool:
-        """喂 60 ms 16k int16；命中返回 True 并复位该流，避免连续重复触发。"""
+    def accept(self, stream: Any, chunk: bytes) -> str | None:
+        """喂 60 ms 16k int16；命中返回命中词并复位该流，避免连续重复触发。"""
         samples = self._numpy.frombuffer(chunk, dtype="<i2").astype("float32") / 32768.0
         stream.accept_waveform(SAMPLE_RATE, samples)
         while self._kws.is_ready(stream):
             self._kws.decode_stream(stream)
         text = self._kws.get_result(stream)
         if not text:
-            return False
+            return None
         LOG.info("唤醒命中：%s", text)
         self._kws.reset_stream(stream)
-        return True
+        return text
 
 
 def build_wake_engine(model_dir: str, keywords: str, threshold: float) -> WakeWordEngine | None:
@@ -270,6 +285,9 @@ class FunAsrBridge:
         self._last_key: Any = None
         self._pending = ""
         self._pending_at = 0.0
+        # 半双工静默期：置 True 后丢弃一切 partial/final（含收尾离线尾句），
+        # 保证回复播放期间的环境音不上屏、不落盘、不进后端
+        self.muted = False
         self._pending_task: asyncio.Task[None] | None = None
 
     def _ssl(self) -> ssl.SSLContext | None:
@@ -313,6 +331,8 @@ class FunAsrBridge:
             LOG.exception("FunASR 读循环异常")
 
     async def _emit(self, kind: str, text: str) -> None:
+        if self.muted:
+            return
         if self.on_text is not None and text:
             await self.on_text(kind, text)
 
@@ -398,8 +418,13 @@ class FunAsrBridge:
         if self._reader is not None and not self._reader.done():
             self._reader.cancel()
 
-    async def restart(self) -> None:
-        """收尾本轮并重开连接：静默结束后会话仍能听下一轮，而不是一次性消费。"""
+    async def restart(self, drop_pending: bool = False) -> None:
+        """收尾本轮并重开连接：静默结束后会话仍能听下一轮，而不是一次性消费。
+
+        drop_pending=True 用于静默期解除：窗口里的环境音碎片直接作废，不补发。
+        """
+        if drop_pending:
+            self._clear_pending()
         await self.close()
         self._closed = False
         self._sent = 0
@@ -431,6 +456,8 @@ class Session:
     ws: Any = None
     awake: bool = True
     wake_stream: Any = None
+    # 半双工静默期：回复播报（含等音频）期间音频只进 KWS（唤醒词+转待机词）
+    reply_gated: bool = False
     # close 幂等：ICE failed 主动回收与 finally 兜底可能各调一次
     closed: bool = False
 
@@ -673,11 +700,19 @@ class SignalingService:
                 elif kind == "tts":
                     # F4：合成进 per-turn task，接收循环不被出网合成阻塞
                     self._request_tts(ws, msg, tts_tasks)
+                elif msg.get("type") == "reply_gate":
+                    # 半双工静默期开关（平板发起/结束回复时发送）
+                    if session is not None:
+                        await self._reply_gate(
+                            session, bool(msg.get("on")), bool(msg.get("resume", True))
+                        )
                 elif msg.get("event_type") == "speech.cancel.v1":
                     # 前端退出对话（stopVoice）发 reason=stopped：回到待机唤醒检测。
                     # interrupted 是「新回答替换旧回答」，对话仍在继续，不能重新入睡。
                     payload = msg.get("payload") or {}
                     if session is not None and payload.get("reason") == "stopped":
+                        session.reply_gated = False
+                        session.asr.muted = False
                         self._cancel_tts(tts_tasks)
                         self._resleep(session)
         except (ConnectionClosed, asyncio.CancelledError):
@@ -1089,20 +1124,80 @@ class SignalingService:
             session.wake_stream = self._wake.new_stream()
         LOG.info("设备回到待机唤醒检测：%s", session.device_code)
 
+    async def _reply_gate(self, session: Session, on: bool, resume: bool) -> None:
+        """半双工静默期：回复期间音频只进 KWS（唤醒词/转待机词），不进 ASR、不做声纹、不落盘。
+
+        on=True：闸住 ASR 输出（muted）并切到 KWS 流；
+        on=False：解除闸门；resume=True 恢复普通收音，False 回待机唤醒检测。
+        解除时重开 ASR 并丢弃静默期缓冲，避免环境音尾巴漏进下一轮。
+        """
+        if on:
+            session.reply_gated = True
+            session.awake = False
+            session.asr.muted = True
+            if self._wake is not None:
+                session.wake_stream = self._wake.new_stream()
+            LOG.info("回复静默期开启：%s", session.device_code)
+            return
+        was_gated = session.reply_gated
+        session.reply_gated = False
+        if resume:
+            session.awake = True
+        else:
+            session.awake = False
+            if self._wake is not None:
+                session.wake_stream = self._wake.new_stream()
+        if was_gated:
+            # muted 保持到重开完成：收尾离线尾句一并丢弃
+            with contextlib.suppress(Exception):
+                await session.asr.restart(drop_pending=True)
+        session.asr.muted = False
+        LOG.info("回复静默期解除（resume=%s）：%s", resume, session.device_code)
+
     async def _gate_wake(self, session: Session, chunk: bytes) -> bool:
-        """待机阶段音频只进 KWS：未命中返回 False，不进 ASR、不做声纹、不落盘。"""
+        """待机/静默期音频只进 KWS：未命中返回 False，不进 ASR、不做声纹、不落盘。"""
         if session.awake or self._wake is None or session.wake_stream is None:
             return True
-        if not self._wake.accept(session.wake_stream, chunk):
+        keyword = self._wake.accept(session.wake_stream, chunk)
+        if not keyword:
             return False
+        if not isinstance(keyword, str):  # 旧测试桩返回 bool：退化为默认唤醒词
+            keyword = self._wake.keyword
+        if keyword in STANDBY_KWS_WORDS:
+            if not session.reply_gated:
+                return False  # 待机期说待机词：保持待机，不唤醒
+            # 静默期听到转待机词：停播报回待机（平板侧 stopVoice 会再发 stopped 确认）
+            session.reply_gated = False
+            with contextlib.suppress(Exception):
+                await session.asr.restart(drop_pending=True)
+            session.asr.muted = False
+            session.awake = False
+            session.wake_stream = self._wake.new_stream()
+            await self._send(
+                session.ws,
+                {
+                    "type": "wake",
+                    "device_id": session.device_id,
+                    "keyword": keyword,
+                    "standby": True,
+                },
+            )
+            LOG.info("静默期转待机词命中：%s（%s）", keyword, session.device_code)
+            return False
+        was_gated = session.reply_gated
+        session.reply_gated = False
         session.awake = True
+        if was_gated:
+            with contextlib.suppress(Exception):
+                await session.asr.restart(drop_pending=True)
+        session.asr.muted = False
         # 唤醒词本身那一块不进 ASR，避免「小伴小伴」被当成用户发言
         await self._send(
             session.ws,
             {
                 "type": "wake",
                 "device_id": session.device_id,
-                "keyword": self._wake.keyword,
+                "keyword": keyword,
             },
         )
         LOG.info("设备已唤醒：%s", session.device_code)

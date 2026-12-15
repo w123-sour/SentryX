@@ -102,3 +102,71 @@
 - **口径澄清**：待机类词（"关闭/待机"等，dialogue 返回 `client_action=standby`）
   走 `stopVoice` 打断并回待机，属用户允许的打断入口；其确认回复以文字气泡呈现，
   音频随打断作废（既有行为）。用药外呼弹窗打断播报属系统主动事件，不在语音打断口径内。
+
+## 8. 半双工静默期（2026-12-15 二次裁决，覆盖 §7 末条口径）
+
+**裁决原文口径**：回复期间（含等合成音频）除唤醒词与转待机词外，其余声音不转写、
+不上屏、不送后端、不排队；对话文字页冻结在当前回复；播完才听下一句；
+**系统主动播报（用药/来电/健康采集）也要打断当前回复并排最前**；
+**被打断回复的未播部分不入会话记忆**。
+
+### 8.1 流程（按时间序）
+
+1. 平板发起回复 `startReply` → 发内部帧 `{type:'reply_gate', on:true}`；
+   8765 置 `session.reply_gated=True`、`awake=False`、`asr.muted=True`、重建 KWS 流。
+   此后音频**只进 KWS**（词表含唤醒词＋转待机词），不进 ASR、不做声纹、不落盘。
+2. 静默期命中**唤醒词** → 8765 发 `wake` 帧、解除闸门、`asr.restart(drop_pending=True)`
+   丢弃环境音缓冲；平板 `handleWake` 停播报、恢复普通收音。
+3. 静默期命中**转待机词** → 8765 发 `wake{standby:true}`、保持待机；平板停播报回 idle。
+   待机期（非静默期）说待机词**不唤醒**，保持待机。
+4. 回复播完 `finishPlayback` → 发 `reply_gate{on:false, resume:mode==='dialogue'}`；
+   8765 解除闸门并重开 ASR（丢缓冲）；平板恢复收音。静默期晚到的同 turn 尾句由
+   平板 `gateTurns` 集合二次作废，见到新 turn 才恢复。
+5. **主动播报抢占**：`speakReply(..., {priority:'proactive'})` 遇普通回复播放中 →
+   `cancelSpeech('interrupted')` 后立即播；遇主动播报播放中 → `unshift` 排最前不互断。
+   普通回复（含手动文字）仍排队等播完（上限 3 丢最旧）。
+6. **记忆截断**：dialogue 轮次落历史时登记 `turn_id→(thread, 全文)`；companion 收到
+   `speech.playback.v1` 回执：`completed=true` 保留全文；`false` 按
+   `played_ms × 4.5 字/秒`（zh-CN TTS 估算口径）换算已听字数，**按句粒度**截断
+   assistant 文本（`ThreadRegistry.amend_last_assistant`，仅末轮仍是该 turn 才改）。
+
+### 8.2 改了什么
+
+- `frontend/pad/js/voice.js`：静默期转写闸门＋`gateTurns` 尾句作废＋`reply_gate` 帧＋
+  主动抢占/插队＋待机词入口；`main.js` 六处系统播报标 `proactive`。
+- `scripts/voice_signaling_service.py`：`Session.reply_gated`、`FunAsrBridge.muted`、
+  `restart(drop_pending)`、`_reply_gate`、`_gate_wake` 双词表分支；
+  `scripts/fixtures/kws_keywords.txt` 增补 11 个转待机词（拼音 token）。
+- `src/companion/dialogue/port.py`／`s2.py`：播放回执截断（`REPLY_CHARS_PER_SEC=4.5`、
+  `_heard_prefix` 按句截断、`ConversationTurn.turn_id` 仅内部定位不出网）。
+- `src/companion/main.py`（**高风险装配文件**）：`on_playback` 换 `_on_playback_receipt`
+  （证据落盘＋截断），`create_app` 末尾登记最终 dialogue 端口。
+
+### 8.3 风险与缓解
+
+- **KWS 短词误触发**：关闭/退出/回去等双字词比四字唤醒词更易被电视音误命中；
+  仅静默期生效（待机期已过滤），阈值沿用 0.25 不自改；误触发后果＝提前回待机，
+  唤醒词可随时叫回，不产生写操作。真机批恢复后需专项观察误触发率。
+- **记忆截断是估算**：回执只带 played_ms 不带字边界，4.5 字/秒为估算口径，
+  按句取整保证不留半句；误差≤一句。长期记忆（memory_chunks）不受影响——
+  它只由显式"记住…"句式写入，本就不含播报全文。
+- **双闸冗余**：服务端闸 ASR、平板闸显示/送后端；旧 dist 或服务端旧版时至少一层生效。
+  改 pad 源码后必须重建 dist（§7 纪律）。
+- **主动抢占打断普通回复**：被抢占回复未播部分按 §8.1-6 截断记忆；排队中的普通
+  回复随打断作废（沿用 #172 口径）。
+
+### 8.4 回归
+
+- node：`scripts/test_pad_bargein.mjs` 新增 6 例（闸门帧/环境音丢弃/唤醒词 final 兜底/
+  待机词回 idle/尾句作废/主动抢占插队），合计 15 例全绿。
+- pytest：`test_voice_reply_gate.py` 6 例＋`test_reply_gate_memory.py` 6 例；
+  全量 78.72%（≥70% 门禁过）；ruff/format/mypy/契约 --check 全绿。
+
+### 8.5 对其他成员的影响
+
+- 成员2（dialogue）：`ConversationTurn` 增可选 `turn_id`、`ThreadRegistry` 增
+  `amend_last_assistant`、`DialoguePort` 增 `apply_playback_receipt`；历史语义不变，
+  仅打断轮次的 assistant 文本可能被截短。
+- 成员1（平台/装配）：main.py 挂钩改动属高风险清单，需会审；契约零改动。
+- 演示口径：回复期间旁人说话不再产生任何气泡/回复；喊"小伴小伴"立即接话，
+  喊"关闭/退出/休息吧…"立即安静回待机。
