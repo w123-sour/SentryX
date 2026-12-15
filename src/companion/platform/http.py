@@ -1,9 +1,11 @@
 """Shared transport and fail-closed composition for the new API."""
 
+import hashlib
 import inspect
 import logging
 import re
 from collections.abc import Awaitable, Callable
+from contextvars import ContextVar
 from typing import Annotated, Any, cast
 from uuid import uuid4
 
@@ -27,6 +29,14 @@ ERROR_CODES = {
     503: "DEPENDENCY_UNAVAILABLE",
 }
 logger = logging.getLogger(__name__)
+
+# A non-bearer fingerprint for checking that a delayed operation still belongs
+# to the originally authenticated session. Never persist the bearer itself.
+session_fingerprint: ContextVar[str | None] = ContextVar("session_fingerprint", default=None)
+
+
+def fingerprint_for_hash(token_hash: str) -> str:
+    return hashlib.sha256(("care-recovery:" + token_hash).encode()).hexdigest()
 
 
 class ContractError(HTTPException):
@@ -61,6 +71,9 @@ async def authenticated(
     actor = await provider.authenticate(credentials.credentials) if provider else None
     if actor is None:
         raise HTTPException(401, "凭证无效或已过期。")
+    if actor.role == "device":
+        digest = hashlib.sha256(credentials.credentials.encode()).hexdigest()
+        session_fingerprint.set(fingerprint_for_hash(digest))
     return actor
 
 
@@ -88,7 +101,11 @@ def install_http(app: FastAPI) -> None:
         request: Request, call_next: Callable[[Request], Awaitable[Response]]
     ) -> Response:
         request.state.trace_id = uuid4().hex
-        response = await call_next(request)
+        marker = session_fingerprint.set(None)
+        try:
+            response = await call_next(request)
+        finally:
+            session_fingerprint.reset(marker)
         response.headers["X-Trace-Id"] = request.state.trace_id
         return response
 

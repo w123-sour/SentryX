@@ -167,4 +167,5 @@ def test_contract_snapshot_operation_count() -> None:
     # Day09 健康采集会话、护工复核查询 +2 → 66
     # ★ 上面三行来自三条分支：健康会话(65)+护工复核(66)+凭证重置，合并后共 +3 → 67
     schema = create_app().openapi()
-    assert sum(len(operations) for operations in schema["paths"].values()) == 67
+    assert "get" in schema["paths"]["/api/v1/work-order-recoveries/{turn_id}"]
+    assert sum(len(operations) for operations in schema["paths"].values()) == 68

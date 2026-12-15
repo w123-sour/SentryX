@@ -5,8 +5,10 @@ from __future__ import annotations
 import asyncio
 import json
 from datetime import UTC, datetime
+from unittest.mock import AsyncMock
 
 import pytest
+from fastapi import HTTPException
 from mcp.client import Client
 
 from companion.care.api import Order, OrderIn
@@ -16,7 +18,7 @@ from companion.dialogue.api import DialogueIn, DialogueOut
 from companion.dialogue.defaults import build_dialogue_port
 from companion.dialogue.tools import ToolError, WorkOrderRequest
 from companion.mcp.audit import InMemoryMcpAuditSink
-from companion.mcp.care_server import build_care_server
+from companion.mcp.care_server import PortCareWorkOrderBusiness, build_care_server
 from companion.mcp.client import McpCareWorkOrderTool
 from companion.mcp.handoff import InMemoryMcpFailureSink
 from companion.mcp.models import CARE_TOOL_NAME, McpToolConfig, ToolContext
@@ -303,6 +305,51 @@ async def test_failure_handoff_skips_non_retryable_errors(status: int, code: str
 
     assert failure.value.code == code
     assert sink.events == []
+
+
+@pytest.mark.parametrize("field", ["order_id", "status"])
+async def test_invalid_port_receipt_retries_then_hands_off(field: str) -> None:
+    result = _order().model_dump()
+    if field == "order_id":
+        del result[field]
+    else:
+        result[field] = "invalid"
+    port = AsyncMock()
+    port.execute.return_value = result
+    sink = InMemoryMcpFailureSink()
+    tool = McpCareWorkOrderTool(PortCareWorkOrderBusiness(port), failure_sink=sink)
+
+    with pytest.raises(ToolError) as failure:
+        await tool.create(_request(), VERIFIED)
+
+    assert failure.value.code == "DEPENDENCY_UNAVAILABLE"
+    assert port.execute.await_count == 2
+    assert [event.retries for event in sink.events] == [1]
+
+
+@pytest.mark.parametrize(
+    ("status", "code"),
+    [
+        (401, "UNAUTHENTICATED"),
+        (403, "FORBIDDEN"),
+        (409, "STATE_CONFLICT"),
+        (422, "VALIDATION_ERROR"),
+        (429, "HTTP_ERROR"),
+        (503, "DEPENDENCY_UNAVAILABLE"),
+    ],
+)
+async def test_plain_http_error_retry_and_handoff(status: int, code: str) -> None:
+    business = FakeBusiness(error=HTTPException(status, "内部详情"))
+    sink = InMemoryMcpFailureSink()
+    tool = McpCareWorkOrderTool(business, failure_sink=sink)
+
+    with pytest.raises(ToolError) as failure:
+        await tool.create(_request(), VERIFIED)
+
+    assert failure.value.code == code
+    assert "内部详情" not in failure.value.message
+    assert len(business.calls) == (2 if status == 503 else 1)
+    assert len(sink.events) == (1 if status == 503 else 0)
 
 
 async def test_failure_handoff_skips_success() -> None:

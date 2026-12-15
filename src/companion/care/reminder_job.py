@@ -9,6 +9,8 @@ from datetime import datetime, timedelta
 from uuid import uuid4
 
 from companion.care.call_dispatch import CallOutbox, CallPublisher
+from companion.care.missed_dose import escalate_missed_dose
+from companion.care.reminders import EscalationDue
 from companion.care.scheduler import SchedulerRepository, run_once
 
 LOG = logging.getLogger(__name__)
@@ -40,10 +42,31 @@ class ReminderJob:
                 await task
 
     async def _run(self) -> None:
+        deadlines: list[EscalationDue] = []
         while True:
+            started = self.clock()
             trace_id = uuid4().hex
             wake: datetime | None = None
+            # Known deadlines take priority over the full plan scan. The locked
+            # transaction still checks the actual clock and latest confirmation.
+            for due in deadlines:
+                if self.clock() < due.due_at:
+                    break
+                try:
+                    await escalate_missed_dose(
+                        due,
+                        clock=self.clock,
+                        repository=self.repository,
+                        resolve_building=self.resolve_building,
+                    )
+                except Exception as error:
+                    LOG.error(
+                        "Care escalation failed trace_id=%s error_type=%s",
+                        trace_id,
+                        type(error).__name__,
+                    )
             try:
+                upcoming: list[EscalationDue] = []
                 wake = await run_once(
                     clock=self.clock,
                     repository=self.repository,
@@ -54,7 +77,9 @@ class ReminderJob:
                     publisher=self.publisher,
                     trace_id=trace_id,
                     continue_on_reminder_error=True,
+                    deadlines=upcoming,
                 )
+                deadlines = sorted(upcoming, key=lambda item: item.due_at)
             except Exception as error:
                 LOG.error(
                     "Care reminder pass failed trace_id=%s error_type=%s",
@@ -63,7 +88,13 @@ class ReminderJob:
                 )
             # Never sleep past the next call slot or the escalation deadline,
             # otherwise a 30-second scan can miss the 15-minute SLA boundary.
-            delay = self.poll_interval.total_seconds()
+            # Plan times have minute precision. Wake at the next boundary even
+            # before the first reminder instance has been materialized.
+            now = self.clock()
+            next_minute = started.replace(second=0, microsecond=0) + timedelta(minutes=1)
+            target = min(now + self.poll_interval, next_minute)
             if wake is not None:
-                delay = min(delay, max(0.0, (wake - self.clock()).total_seconds()))
-            await asyncio.sleep(delay)
+                target = min(target, wake)
+            if deadlines and deadlines[0].due_at > now:
+                target = min(target, deadlines[0].due_at)
+            await asyncio.sleep(max(0.0, (target - self.clock()).total_seconds()))

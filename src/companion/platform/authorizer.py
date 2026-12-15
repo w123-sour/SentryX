@@ -288,6 +288,8 @@ class PlatformAuthorizer:
             # ★ 写操作（record_health/request_plan_change 等）定位不到 elder 一律拒绝，
             #   generic 设备无 actor.elder_id 时不能靠角色白名单蒙混过关。
             return False
+        if operation == "get_work_order_recovery":
+            return actor.role == "device" and actor.identity_mode == "verified"
         if operation in _CARE_ORDER_OPS:
             # ★ 工单类：authorizer 拿不到工单对象，行级楼栋过滤在 care 领域层完成
             return actor.role in ("staff", "doctor", "device")

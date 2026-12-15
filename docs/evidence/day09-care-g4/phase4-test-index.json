@@ -1,0 +1,146 @@
+{
+  "started_utc": "2026-12-15T12:23:13.148213+00:00",
+  "base_commit": "4de1740864ffb8eeebe58bf6dcbc3f9298209a0976103826cf6cdaf4dafabd41",
+  "working_tree_blobs": {
+    "frontend/pad/js/api.js": "916af163da0ea1a9755e9a4c7d461ee9d0a2fd0bf4de8f8b065ddb5de574b828",
+    "frontend/pad/js/main.js": "26178eb2c7974db09bf970356224f987cd261e52d84b0dd2f86f85d86d616fba",
+    "frontend/pad/js/medication.js": "e55d8708950276946255fc685394c26ce094b59568c22effd37683b2546bd4ac",
+    "scripts/test_pad_medication.mjs": "281b6b415a03002789cd730599a33921accfe405c9fe99f91d9a628e708b243a",
+    "src/companion/care/api.py": "718bf99da65f4808fa524e1fc08a84578612b34c405a8b9e5e3d89091c5be605",
+    "src/companion/care/reminder_job.py": "b44efe3d7dd5b792bee7a825fd2625ed573c99fc5a68e0fba6e8dc4a936531fc",
+    "src/companion/care/scheduler.py": "825b36e44672ba83905d22f23c5a9f2aa2f2a634f28317666f539aed700efda7",
+    "src/companion/care/sql_port.py": "0740b0a47a261812d8363a616d2db113f2375302435c2b865fd91aec5066cbe2",
+    "src/companion/care/work_order_recovery.py": "f91a7823fabed9dbd990597a179ceb5b26b6080f4cb0df6a948ec3d094703bdc",
+    "src/companion/dialogue/rules.py": "a4596c9d67e43e92e9dc1975c84636b87a3b3c56dac0eaac2845923668898a21",
+    "src/companion/main.py": "7aeaed189bcbc76c324d663ed9584317df6e606778a5c623bcdb0f9546840d59",
+    "src/companion/mcp/client.py": "b44a902e25aec280f9a558e3a38b2b859fc0bc30770df7c4874a35cdf2613000",
+    "src/companion/platform/authorizer.py": "d1388ae8204c99948ee04126089dcc9f642db6fdd16a4feaeaeec6c96c96006e",
+    "src/companion/platform/http.py": "4830e95b5454e5a589a261408fc9ec45ab47ddc47286b0724086c1a68b4d6b79",
+    "src/companion/tests/test_care_day04_scheduler.py": "9286c309fdfea3cf45972fed0e88e8e6bbf549eeaf1bd14c6795cbe25926ef07",
+    "src/companion/tests/test_care_day09_recovery.py": "8f2f3b2141b2fed82cbe73fee08931771fc847f454659eaf5e64e661482df103",
+    "src/companion/tests/test_day01_contract.py": "744c0438ada2b1598f9d99b716592f919b11bdafe830f4f09db8b1311e4e3c53",
+    "src/companion/tests/test_dialogue_day01_samples.py": "cda30274b01c3c888317b9497d49e095ad2a25d72cbf1a21dcf5341790faee09",
+    "scripts/care_m08_wall_clock.py": "cf9e4da8c3273dc55b71cd5cae421ca01e720e1ee6ad2f107391a6e111cd6480",
+    "scripts/care_phase4_browser.cjs": "d12f9090991a5a0dccd5ff41b15121c549d33ea87c6f39e567c2b525970e8420",
+    "scripts/care_phase4_browser.py": "b44506c64e99856038b927679e3019950559362034f05d12bf2fefecd1eaf6fd",
+    "src/companion/care/recovery_queue.py": "e057ad4f98706e909385308b5627ec7027d96be540c7da80aa66efbab78de8fe",
+    "src/companion/tests/test_care_day09_durable_recovery.py": "f628739dff04cd677a48debfa580bd84fe2c6a55edde0506394f5b6a2d19131e"
+  },
+  "database_revision": "0016_health_records_source_event",
+  "python_suite": {
+    "passed": 906
+  },
+  "scope": "Selected pytest functions with passed case counts, including parametrization. Counts overlap across requirements. No browser or physical device verification. E24 includes PostgreSQL queue and fresh interpreter checks. E26 covers Care only.",
+  "passed_cases_by_requirement": {
+    "E06": {
+      "test_care_day04_scheduler.py::test_accepted_call_followed_by_confirmation_stops_retries": 1,
+      "test_care_day05_postgres.py::test_confirm_reminder_through_http_and_postgres": 1
+    },
+    "E07": {
+      "test_care_day04_scheduler.py::test_delivery_timeline_records_three_attempts_and_creates_one_order": 1,
+      "test_care_day04_scheduler.py::test_job_wakes_on_first_minute_then_escalates_before_rescan": 1,
+      "test_care_day07_phase3_postgres.py::test_e07_retry_after_plan_change_keeps_frozen_snapshot": 1,
+      "test_care_missed_dose.py::test_e07_uses_original_deadline_and_returns_original_order_on_restart": 1,
+      "test_care_missed_dose.py::test_not_taken_keeps_waiting_without_creating_an_order": 1,
+      "test_care_reminder_timeline.py::test_timeout_uses_original_deadline_even_after_restart": 3,
+      "test_care_signaling_publisher.py::test_publish_raises_when_device_offline": 1
+    },
+    "E08": {
+      "test_care_day05_postgres.py::test_e08_refusal_and_parallel_claims_through_http": 1,
+      "test_care_day07_phase3_postgres.py::test_e08_claim_and_close_permissions_on_real_sessions": 1,
+      "test_care_day07_phase3_postgres.py::test_e08_refusal_and_timeout_race_creates_one_order": 1,
+      "test_care_missed_dose.py::test_e08_refusal_via_confirmation_http_escalates_immediately_and_keeps_one_order": 1,
+      "test_care_work_order_claim.py::test_e08_two_authorized_staff_can_only_claim_once": 1
+    },
+    "E09": {
+      "test_care_day07_phase3_postgres.py::test_e09_late_confirmation_keeps_claimed_order_and_report": 1,
+      "test_care_missed_dose.py::test_late_confirmation_keeps_the_refusal_order_and_original_receipt": 1
+    },
+    "E10": {
+      "test_care_day08_gaps.py::test_compound_turn": 4,
+      "test_care_day08_gaps.py::test_room_help_and_minimal_staff_queue": 1,
+      "test_care_day08_phase5_postgres.py::test_care_day08_health_help_and_review": 1,
+      "test_care_day09_mcp_postgres.py::test_mcp_work_order_source_summary_and_dedup": 1
+    },
+    "E11": {
+      "test_care_day08_phase5_postgres.py::test_care_day08_health_help_and_review": 1
+    },
+    "E15": {
+      "test_care_day08_phase5_postgres.py::test_care_day08_health_help_and_review": 1,
+      "test_care_day09_health_sessions.py::test_doctor_list_legacy_null_thread": 1,
+      "test_care_day09_health_sessions.py::test_verified_health_session_without_dialogue": 1
+    },
+    "E24": {
+      "test_care_day09_durable_recovery.py::test_database_lease_fences_late_worker": 1,
+      "test_care_day09_durable_recovery.py::test_fresh_process_reconciles_only_committed_order": 2,
+      "test_care_day09_durable_recovery.py::test_parallel_delivery_claim_and_exact_session": 1,
+      "test_care_day09_durable_recovery.py::test_revocation_after_enqueue": 3,
+      "test_care_day09_recovery.py::test_accept_queues_once_per_source": 1,
+      "test_care_day09_recovery.py::test_accept_rejects_untrusted_or_terminal": 6,
+      "test_care_day09_recovery.py::test_accept_reports_storage_unavailable": 1,
+      "test_care_day09_recovery.py::test_binding_change_stops_before_lookup": 3,
+      "test_care_day09_recovery.py::test_concurrent_accept_and_claim_are_single": 1,
+      "test_care_day09_recovery.py::test_dependency_failure_recovers_on_next_attempt": 1,
+      "test_care_day09_recovery.py::test_duplicate_notice_cannot_disclose_another_order": 3,
+      "test_care_day09_recovery.py::test_existing_order_short_circuits_creation": 1,
+      "test_care_day09_recovery.py::test_expired_final_lease_only_reconciles": 2,
+      "test_care_day09_recovery.py::test_expired_task_stops": 1,
+      "test_care_day09_recovery.py::test_feedback_failure_keeps_done": 1,
+      "test_care_day09_recovery.py::test_lease_expiry_reclaims_interrupted_task": 1,
+      "test_care_day09_recovery.py::test_reclaimed_lease_ignores_late_worker": 2,
+      "test_care_day09_recovery.py::test_retryable_failure_backs_off_then_exhausts": 1,
+      "test_care_day09_recovery.py::test_revoked_identity_stops_without_write": 1,
+      "test_care_day09_recovery.py::test_success_finishes_and_notifies_once": 1,
+      "test_care_day09_recovery.py::test_timeout_retry_reuses_same_source": 1,
+      "test_care_day09_recovery.py::test_without_proof_stops_instead_of_writing": 1,
+      "test_care_day09_recovery_postgres.py::test_recovery_reconciles_committed_order": 1,
+      "test_care_day09_recovery_postgres.py::test_recovery_without_proof_or_binding_never_writes": 1,
+      "test_mcp_care_tool.py::test_failure_handoff_after_timeout_retries_exhausted": 1,
+      "test_mcp_care_tool.py::test_failure_handoff_for_dependency_unavailable": 1,
+      "test_mcp_care_tool.py::test_failure_handoff_sink_error_does_not_mask_tool_error": 1,
+      "test_mcp_care_tool.py::test_failure_handoff_skips_non_retryable_errors": 3,
+      "test_mcp_care_tool.py::test_failure_handoff_skips_success": 1,
+      "test_mcp_care_tool.py::test_invalid_port_receipt_retries_then_hands_off": 2,
+      "test_mcp_care_tool.py::test_plain_http_error_retry_and_handoff": 6
+    },
+    "E25": {
+      "test_care_day05_postgres.py::test_e25_reject_and_authorize_approval_through_http": 1,
+      "test_care_day07_phase4_postgres.py::test_e25_approval_keeps_old_snapshot_and_new_slot_uses_new_version": 1,
+      "test_care_day07_phase4_postgres.py::test_e25_concurrent_review_and_competing_requests": 1,
+      "test_care_day07_phase4_postgres.py::test_e25_direct_update_blocks_stale_request_then_resubmit": 1,
+      "test_care_day07_phase4_postgres.py::test_e25_direct_update_rolls_back_on_receipt_failure": 1,
+      "test_care_day07_phase4_postgres.py::test_e25_permissions_and_revoked_binding_replay": 1,
+      "test_care_day07_phase4_postgres.py::test_e25_review_receipt_is_isolated_per_change": 1,
+      "test_care_day07_phase4_postgres.py::test_e25_staff_apply_doctor_reject_then_approve": 1,
+      "test_care_plan_change_requests.py::test_e25_staff_request_is_pending_without_changing_plan": 1,
+      "test_platform_real.py::test_e25_revoke_denies_family": 2
+    },
+    "E26": {
+      "test_care_day09_mcp_postgres.py::test_e26_dialogue_to_mcp_single_order": 1,
+      "test_care_day09_mcp_postgres.py::test_mcp_work_order_source_summary_and_dedup": 1,
+      "test_care_day09_mcp_work_orders.py::test_adapter_keeps_trusted_turn_and_runtime_actor": 1,
+      "test_care_day09_mcp_work_orders.py::test_order_contract_rejects_identity_and_routing_fields": 1,
+      "test_care_day09_mcp_work_orders.py::test_port_conflict_and_unavailable_keep_tool_codes": 1,
+      "test_care_day09_mcp_work_orders.py::test_receipt_without_id_or_valid_status_reports_failure": 3,
+      "test_care_day09_mcp_work_orders.py::test_voice_order_refuses_kinds_outside_device_allowlist": 1,
+      "test_care_day09_mcp_work_orders.py::test_voice_order_replaces_final_text_with_structured_summary": 2,
+      "test_mcp_care_tool.py::test_build_dialogue_port_uses_mcp_when_enabled": 1,
+      "test_mcp_care_tool.py::test_contract_error_is_mapped_without_retry": 1,
+      "test_mcp_care_tool.py::test_dependency_error_retries_and_succeeds": 1,
+      "test_mcp_care_tool.py::test_failure_handoff_after_timeout_retries_exhausted": 1,
+      "test_mcp_care_tool.py::test_failure_handoff_for_dependency_unavailable": 1,
+      "test_mcp_care_tool.py::test_failure_handoff_sink_error_does_not_mask_tool_error": 1,
+      "test_mcp_care_tool.py::test_failure_handoff_skips_non_retryable_errors": 3,
+      "test_mcp_care_tool.py::test_failure_handoff_skips_success": 1,
+      "test_mcp_care_tool.py::test_invalid_port_receipt_retries_then_hands_off": 2,
+      "test_mcp_care_tool.py::test_plain_http_error_retry_and_handoff": 6,
+      "test_mcp_care_tool.py::test_same_source_replays_return_original_order": 1,
+      "test_mcp_care_tool.py::test_server_rejects_sos_source_even_if_called_directly": 1,
+      "test_mcp_care_tool.py::test_server_schema_exposes_only_kind_and_detail": 1,
+      "test_mcp_care_tool.py::test_timeout_retries_once_with_same_source_event": 1,
+      "test_mcp_care_tool.py::test_tool_binds_trusted_context_and_records_audit": 1,
+      "test_mcp_care_tool.py::test_tool_rejects_untrusted_sources_kinds_and_identities": 4,
+      "test_mcp_care_tool.py::test_unexpected_error_maps_to_dependency_unavailable": 1
+    }
+  }
+}
