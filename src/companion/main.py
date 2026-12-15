@@ -868,12 +868,18 @@ def create_app(
             # 锚定项目根（Path("public") 依赖 CWD，dev.ps1 / pytest 下可能漂移）
             _PROJECT_ROOT = Path(__file__).resolve().parent.parent.parent
             _PUBLIC_DIR = _PROJECT_ROOT / "public"
+            _PUBLIC_ROOT = _PUBLIC_DIR.resolve()
+
+            def _inside_public(candidate: Path) -> bool:
+                # ★ resolve() 把 .. 和符号链接都摊平，再比对锚定根，挡住路径遍历读 .env
+                return candidate.resolve().is_relative_to(_PUBLIC_ROOT)
 
             asset_path = _PUBLIC_DIR / f"{asset_ref}.mp4"
-            if not asset_path.exists():
+            if not (_inside_public(asset_path) and asset_path.is_file()):
                 # 兼容 services 域 asset_ref 直接存文件名的情况
                 asset_path = _PUBLIC_DIR / str(asset_ref)
-            if not asset_path.exists():
+            if not (_inside_public(asset_path) and asset_path.is_file()):
+                # ★ 越界与"文件不存在"同码 404，不给攻击者区分信号
                 raise HTTPException(404, "ASSET_NOT_FOUND")
 
             # 安全红线：公开接口绝不返回服务器内部文件路径；
@@ -1261,8 +1267,12 @@ def _ensure_signaling_service(settings: Settings) -> str | None:
     log_path.parent.mkdir(parents=True, exist_ok=True)
     try:
         with log_path.open("a", encoding="utf-8") as log_file:
+            # CREATE_NO_WINDOW：建不可见控制台且子进程继承它。不能用
+            # DETACHED_PROCESS——venv 的 python.exe 是跳转启动器，会再拉一层
+            # 真解释器；父进程无控制台时 Windows 会给那层子进程新开可见控制台
+            # （Windows Terminal 黑窗），用户关窗即杀 8765，看门狗再拉再弹窗。
             flags = (
-                getattr(subprocess, "DETACHED_PROCESS", 0)
+                getattr(subprocess, "CREATE_NO_WINDOW", 0)
                 | getattr(subprocess, "CREATE_NEW_PROCESS_GROUP", 0)
                 if sys.platform == "win32"
                 else 0

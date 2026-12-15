@@ -201,6 +201,9 @@ ACCESS_BINDINGS: list[dict[str, Any]] = [
 ]
 
 _ITERATIONS = 60_000
+# ★ 轮数下限/上限：stored 串来自 DB，无钳制时恶意超大便能把 CPU 拖死（DoS）
+_MIN_ITERATIONS = 1_024
+_MAX_ITERATIONS = 1_000_000
 
 
 def hash_password(password: str) -> str:
@@ -216,9 +219,11 @@ def verify_hash(password: str, stored: str) -> bool:
         algorithm, iterations, salt, digest = stored.split("$")
         if algorithm != "pbkdf2_sha256":
             return False
-        candidate = hashlib.pbkdf2_hmac(
-            "sha256", password.encode(), salt.encode(), int(iterations)
-        ).hex()
+        rounds = int(iterations)
+        # ★ 越界直接拒绝，不是 clamp 后照算——clamp 仍要跑一次超大 PBKDF2，挡不住 DoS
+        if not _MIN_ITERATIONS <= rounds <= _MAX_ITERATIONS:
+            return False
+        candidate = hashlib.pbkdf2_hmac("sha256", password.encode(), salt.encode(), rounds).hex()
     except (ValueError, TypeError):
         return False
     return hmac.compare_digest(candidate, digest)

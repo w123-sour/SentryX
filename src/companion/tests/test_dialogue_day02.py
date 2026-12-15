@@ -264,7 +264,11 @@ async def test_media_control_actions_are_forwarded_to_pad() -> None:
 async def test_sensitive_symptom_handoff_creates_one_work_order() -> None:
     app, traces, work_orders = make_app()
     response = await post_dialogue(
-        app, "verified", text="我胸痛，喘不上气", request_id="req_sensitive"
+        app,
+        "verified",
+        text="我胸痛，喘不上气",
+        request_id="req_sensitive",
+        turn_id="turn_sensitive_1",
     )
     assert response.status_code == 200
     data = response.json()["data"]
@@ -277,6 +281,8 @@ async def test_sensitive_symptom_handoff_creates_one_work_order() -> None:
     assert trace.work_order_created is True
     assert len(work_orders.requests) == 1  # type: ignore[attr-defined]
     assert work_orders.requests[0][1].kind == "sensitive_event"  # type: ignore[attr-defined]
+    # E10-D：敏感工单必须用本次定稿 turn_id 作业务事件号，健康链路才能对齐同一事件。
+    assert work_orders.requests[0][1].source_event_id == "turn_sensitive_1"  # type: ignore[attr-defined]
 
 
 async def test_generic_personal_request_is_handoff() -> None:
@@ -311,7 +317,9 @@ async def test_verified_medication_reads_own_plan() -> None:
 
 async def test_help_request_creates_help_order() -> None:
     app, traces, work_orders = make_app()
-    response = await post_dialogue(app, "verified", text="快来帮我", request_id="req_help")
+    response = await post_dialogue(
+        app, "verified", text="快来帮我", request_id="req_help", turn_id="turn_help_1"
+    )
     assert response.status_code == 200
     data = response.json()["data"]
     assert data["route"] == "handoff"
@@ -321,6 +329,56 @@ async def test_help_request_creates_help_order() -> None:
     assert trace.work_order_created is True
     assert trace.s2_called is False
     assert work_orders.requests[0][1].kind == "help_request"  # type: ignore[attr-defined]
+    assert work_orders.requests[0][1].source_event_id == "turn_help_1"  # type: ignore[attr-defined]
+
+
+async def test_same_turn_replays_create_one_order_across_request_ids() -> None:
+    """E10-D：同一语音定稿换 request_id 重试，source_event_id 不变，只建一单。"""
+    app, traces, work_orders = make_app()
+    first = await post_dialogue(
+        app, "verified", text="快来帮我", request_id="req_turn_a", turn_id="turn_shared"
+    )
+    second = await post_dialogue(
+        app, "verified", text="快来帮我", request_id="req_turn_b", turn_id="turn_shared"
+    )
+    assert first.status_code == second.status_code == 200
+    assert first.json()["data"]["route"] == second.json()["data"]["route"] == "handoff"
+    assert len(work_orders.requests) == 1  # type: ignore[attr-defined]
+    assert work_orders.requests[0][1].source_event_id == "turn_shared"  # type: ignore[attr-defined]
+    assert [trace.turn_id for trace in traces.records] == ["turn_shared", "turn_shared"]
+
+
+async def test_compound_event_same_turn_keeps_first_order() -> None:
+    """E10-D：同一事件先后命中求助与敏感，按 source_event_id 复用首单，不因 kind 不同重建。"""
+    app, traces, work_orders = make_app()
+    await post_dialogue(
+        app, "verified", text="快来帮我", request_id="req_compound_help", turn_id="turn_compound"
+    )
+    await post_dialogue(
+        app,
+        "verified",
+        text="我胸痛，喘不上气",
+        request_id="req_compound_sensitive",
+        turn_id="turn_compound",
+    )
+    assert len(work_orders.requests) == 1  # type: ignore[attr-defined]
+    assert work_orders.requests[0][1].kind == "help_request"  # type: ignore[attr-defined]
+    assert work_orders.requests[0][1].source_event_id == "turn_compound"  # type: ignore[attr-defined]
+    assert len(traces.records) == 2
+
+
+async def test_distinct_turns_create_distinct_orders() -> None:
+    """去重只认 turn_id，不按长者或文本合并：新的定稿事件要建新单。"""
+    app, _traces, work_orders = make_app()
+    for index, turn_id in enumerate(("turn_help_a", "turn_help_b"), start=1):
+        response = await post_dialogue(
+            app, "verified", text="快来帮我", request_id=f"req_turn_{index}", turn_id=turn_id
+        )
+        assert response.status_code == 200
+    assert [request.source_event_id for _, request in work_orders.requests] == [  # type: ignore[attr-defined]
+        "turn_help_a",
+        "turn_help_b",
+    ]
 
 
 async def test_s1_timeout_falls_back_to_s2() -> None:
@@ -367,7 +425,11 @@ async def test_generic_s1_health_intent_is_handoff() -> None:
 async def test_s1_sensitive_signal_creates_work_order_without_s2() -> None:
     app, traces, work_orders = make_app(classifier=SensitiveClassifier())
     response = await post_dialogue(
-        app, "verified", text="我有点难受", request_id="req_s1_sensitive"
+        app,
+        "verified",
+        text="我有点难受",
+        request_id="req_s1_sensitive",
+        turn_id="turn_s1_1",
     )
     assert response.status_code == 200
     data = response.json()["data"]
@@ -379,6 +441,7 @@ async def test_s1_sensitive_signal_creates_work_order_without_s2() -> None:
     assert trace.s2_called is False
     assert trace.work_order_created is True
     assert work_orders.requests[0][1].kind == "sensitive_event"  # type: ignore[attr-defined]
+    assert work_orders.requests[0][1].source_event_id == "turn_s1_1"  # type: ignore[attr-defined]
 
 
 async def test_s2_failure_returns_ux04() -> None:

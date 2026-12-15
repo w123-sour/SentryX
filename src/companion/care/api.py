@@ -175,6 +175,10 @@ class OrderIn(Contract):
 class Order(OrderIn):
     order_id: Id
     elder_id: Id | None
+    # ★ 0015：身份锚点——无主工单 elder_id 为空时，靠设备/房间定位现场。
+    #   服务端从会话注入，不采信客户端；字段可空兼容有主工单只填 elder_id。
+    device_id: Id | None = None
+    room_id: Id | None = None
     building_id: Id
     status: WorkState
     assignee_id: Id | None = None
