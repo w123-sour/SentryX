@@ -172,6 +172,16 @@ class HealthList(DateList):
     grade: Grade | None = None
 
 
+class PendingHealthReview(Contract):
+    record_id: Id
+    thread_id: Id | None
+    elder_id: Id
+    grade: Grade
+    review_state: ReviewState
+    recorded_at: Instant
+    order_id: Id | None
+
+
 class HealthReview(Contract):
     thread_id: Id
     decision: Literal["confirm", "dismiss", "follow_up", "escalate"]
@@ -300,6 +310,16 @@ expose(
     Page[HealthRecord],
     filters=HealthList,
     roles=MD,
+)
+expose(
+    router,
+    "care",
+    "GET",
+    "/health-records/pending-review",
+    "list_pending_health_reviews",
+    Page[PendingHealthReview],
+    filters=Listing,
+    roles=("staff",),
 )
 expose(
     router,

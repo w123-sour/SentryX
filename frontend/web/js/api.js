@@ -213,6 +213,7 @@ export const care = {
     reviewChange: (id, decision, note, key) => http.post(`/api/v1/medication-plan-changes/${id}/review`, { decision, note }, { idempotencyKey: key }),
 
     /** Page[HealthRecord]，仅 doctor；date_from/date_to/grade 服务端过滤 */
+    pendingReviews: q => http.get('/api/v1/health-records/pending-review', q),
     healthRecords: (elderId, q) => http.get(`/api/v1/elders/${elderId}/health-records`, q),
     /** HealthReview {thread_id, decision: confirm|dismiss|follow_up|escalate, note} */
     reviewHealth: (b, key) => http.post('/api/v1/health/hitl/resume', b, { idempotencyKey: key }),

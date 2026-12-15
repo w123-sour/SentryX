@@ -163,5 +163,5 @@ def test_contract_snapshot_operation_count() -> None:
     # 2026-12 语音探测 /health/voice +1 → 53；SSE 流式对话 +1 → 54；
     # 手动认领 claim-options/claim +2 → 56，长期记忆 +2 → 58；真人通话 +6 → 64
     schema = create_app().openapi()
-    # Day09 健康采集会话 +1 → 65
-    assert sum(len(operations) for operations in schema["paths"].values()) == 65
+    # Day09 健康采集会话、护工复核查询 +2 → 66
+    assert sum(len(operations) for operations in schema["paths"].values()) == 66

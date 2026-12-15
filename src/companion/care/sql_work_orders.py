@@ -9,7 +9,6 @@ from uuid import uuid4
 
 from pydantic import ValidationError
 from sqlalchemy import Select, func, select, true
-from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 from sqlalchemy.orm import aliased
 
@@ -28,6 +27,8 @@ def order_from_row(row: WorkOrder) -> Order:
         {
             "order_id": row.order_id,
             "elder_id": row.elder_id,
+            "device_id": row.device_id,
+            "room_id": row.room_id,
             "kind": row.type,
             "status": row.status,
             "source_event_id": row.source_event_id,
@@ -118,41 +119,82 @@ class PostgresWorkOrderRepository:
 
     async def create_order(
         self,
-        elder_id: str,
+        elder_id: str | None,
         building_id: str,
         body: OrderIn,
         created_at: datetime,
+        device_id: str,
+        room_id: str,
     ) -> Order:
-        try:
-            async with self.sessions.begin() as session:
-                existing = await session.scalar(
-                    select(WorkOrder).where(WorkOrder.source_event_id == body.source_event_id)
-                )
-                if existing is not None:
-                    return order_from_row(existing)
-                row = WorkOrder(
-                    order_id=f"wo_{uuid4().hex}",
-                    elder_id=elder_id,
-                    building_id=building_id,
-                    source_event_id=body.source_event_id,
-                    type=body.kind,
-                    status="open",
-                    detail=body.detail,
-                    created_at=created_at,
-                    version=1,
-                )
-                session.add(row)
-                await session.flush()
-                return order_from_row(row)
-        except IntegrityError:
-            # uq_work_orders_source：并发重试落到既有工单，重试不等于报错。
-            async with self.sessions() as session:
-                existing = await session.scalar(
-                    select(WorkOrder).where(WorkOrder.source_event_id == body.source_event_id)
-                )
-                if existing is None:
-                    raise
-                return order_from_row(existing)
+        async with self.sessions.begin() as session:
+            await lock_source(session, body.source_event_id)
+            row = await merge_order(
+                session, elder_id, building_id, body, created_at, device_id, room_id
+            )
+            return order_from_row(row)
+
+
+async def lock_source(session: AsyncSession, source: str) -> None:
+    # Serialize first inserts as well as upgrades. A row lock alone cannot lock an absent row.
+    await session.execute(select(func.pg_advisory_xact_lock(func.hashtext(source))))
+
+
+async def merge_order(
+    session: AsyncSession,
+    elder_id: str | None,
+    building_id: str,
+    body: OrderIn,
+    created_at: datetime,
+    device_id: str,
+    room_id: str,
+    *,
+    red: bool = False,
+) -> WorkOrder:
+    """Caller owns the source lock. Row lock also serializes claim and close."""
+    if not device_id or not room_id:
+        raise ContractError(403, "FORBIDDEN", "求助缺少设备或房间。")
+    row = await session.scalar(
+        select(WorkOrder).where(WorkOrder.source_event_id == body.source_event_id).with_for_update()
+    )
+    if row is None:
+        row = WorkOrder(
+            order_id=f"wo_{uuid4().hex}",
+            elder_id=elder_id,
+            device_id=device_id,
+            room_id=room_id,
+            building_id=building_id,
+            source_event_id=body.source_event_id,
+            type=body.kind,
+            status="open",
+            detail=body.detail,
+            created_at=created_at,
+            version=1,
+        )
+        session.add(row)
+        await session.flush()
+        return row
+    if (row.elder_id, row.building_id, row.device_id, row.room_id) != (
+        elder_id,
+        building_id,
+        device_id,
+        room_id,
+    ):
+        raise ContractError(403, "FORBIDDEN", "来源事件不属于当前设备与长者。")
+    upgrade = (red and row.type in ("help_request", "sensitive_event")) or (
+        row.type == "help_request" and body.kind in ("sensitive_event", "health_alert")
+    )
+    if upgrade:
+        row.type = body.kind
+        row.detail = f"{body.detail}；原事项：{row.detail or ''}"[:1000]
+        row.version += 1
+        if row.status == "closed":
+            # The original close receipt retains the assignee, time and resolution.
+            row.status = "open"
+            row.assignee_id = None
+            row.closed_at = None
+            row.resolution = None
+        await session.flush()
+    return row
 
 
 @dataclass

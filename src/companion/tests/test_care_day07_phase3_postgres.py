@@ -2,7 +2,7 @@
 
 import asyncio
 import os
-from collections.abc import AsyncIterator
+from collections.abc import AsyncIterator, Callable
 from contextlib import asynccontextmanager
 from dataclasses import dataclass
 from datetime import timedelta
@@ -216,6 +216,9 @@ async def committed_sessions() -> AsyncIterator[tuple[async_sessionmaker[AsyncSe
                     )
                 )
                 await session.execute(
+                    delete(models.HealthRecord).where(models.HealthRecord.elder_id == seed.elder)
+                )
+                await session.execute(
                     delete(models.ConversationThread).where(
                         models.ConversationThread.elder_id == seed.elder
                     )
@@ -326,6 +329,7 @@ def care_port(
     platform: SqlPlatformRepository,
     authorizer: PlatformAuthorizer,
     clock: FakeClock,
+    verify_turn: Callable[[str, int | None, str, str], bool] | None = None,
 ) -> PostgresCareWrites:
     async def authorize_elder(actor: AuthContext, elder_id: str) -> bool:
         return await authorizer.authorize(actor, "get_elder", {"elder_id": elder_id})
@@ -343,6 +347,8 @@ def care_port(
         work_order_scope=platform.active_work_order_scope,
         elder_scope=platform.active_elder_scope,
         building_of_room=platform.building_of_room,
+        verify_health_source=verify_turn,
+        verify_turn=verify_turn,
     )
 
 
