@@ -51,8 +51,9 @@
 ```powershell
 uv run --frozen --extra dev python scripts/seed_care_demo.py   # 家属日报冻结三事实（幂等 merge）
 uv run --frozen python scripts/demo_live_care.py               # 2 条演示用药计划，默认 inactive
-# F3 兜底（care 域修复前必做，否则医生端健康列表 500）：
-docker exec companion-pg psql -U postgres -d companion -c "update health_records set thread_id='seed-demo-01' where record_id='health_demo_01' and thread_id is null;"
+# F2/F3 已合入（#169）：健康演示记录走真实路径重灌，不再需要手工补 thread：
+#   POST /api/v1/health-sessions（device）→ POST /api/v1/health-records
+#   （source_event_id=null、绿色正常值；2026-12-15 已重灌并移除 seed-demo-01 兜底行）
 ```
 
 - 验证：医生端健康列表 200；家属日报 `business_date=2026-12-07` 返回 `status=ready`＋3 条事实＋语音摘要。
@@ -99,7 +100,7 @@ uv run --frozen python scripts/demo_live_care.py --cleanup --include-six --purge
 | D1 | 唤醒＋闲聊/天气 | 平板说"小伴小伴，今天天气怎么样" | 注入级 PASS；真机待真机批 |
 | D2 | 真人呼叫帮助通话 | 平板发起→护工 Web 接听（双真浏览器） | 需真机双浏览器 |
 | D3 | 用药外呼＋口头确认 | --activate 后等外呼；说"吃了/还没吃/不想吃" | 全链 PASS（含确认收口） |
-| D4 | 健康口述 | 口述血压/睡眠→陪伴对话回应 | **落档被 F2/F3 阻塞**：演示改"口述＋医生端看既有档案"话术 |
+| D4 | 健康口述 | 口述血压/睡眠→健康采集落档 | F2/F3 已合入（#169）：专用健康线程写入可用（E2E 已验）；注意健康线程一次性消费 |
 | D5 | 戏曲点播 | "我想听京剧"→播放京剧·武生亮相；"我想听越剧"→诚实澄清（#157 片库无越剧） | 注入级 PASS |
 | D6 | 家属日报 | 家属 H5 打开 2026-12-07 日报＋语音摘要 | 200 ready |
 
@@ -108,8 +109,8 @@ uv run --frozen python scripts/demo_live_care.py --cleanup --include-six --purge
 | 现象 | 归因 | 处置 |
 | --- | --- | --- |
 | `/rtc/offer` 504 | FunASR 容器未就绪/刚重启 | 等 10096 WS 握手成功再试 |
-| 确认/健康提交 403 | thread_id 与设备自有活跃线程不匹配 | 用药确认必须用 `med-<call_id>`；健康落档等 care 域修 F2 |
-| 医生端健康列表 500 | F3：NULL thread_id 读路径缺陷 | 执行 §3 兜底 SQL；根治归 care 域 |
+| 确认/健康提交 403 | thread_id 与设备自有活跃线程不匹配；或 sess_* 来源未定稿/已取消/跨会话 | 用药确认必须用 `med-<call_id>`；健康写入来源须为已定稿未取消 turn（登记簿核验），人工采集留 source=NULL |
+| 医生端健康列表 500 | 历史 F3 缺陷（NULL thread_id 读路径） | 已修复（#169），空线程原样返回 null；§3 兜底 SQL 已退役 |
 | 登录被顶下线 4001 | 同 device_id 双登录 | 关掉另一处 |
 | 麦克风不可用 | 非安全上下文/CA 未信任 | 走 https＋§2 信任步骤 |
 | 回复慢 2–20s | 动态句未预生成走实时 edge-tts | §4 预生成；或容忍（生产口径不改） |
