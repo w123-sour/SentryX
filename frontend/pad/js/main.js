@@ -6,7 +6,7 @@
  */
 import {
     deviceLogin, padMe, getElder, dialogue, dialogueStream, PadApiError,
-    confirmMedication, listPlans, submitHealth,
+    confirmMedication, listPlans, startHealthSession, submitHealth,
     createHelpOrder, getPreferences, setDeviceToken, getDeviceToken, clearDeviceToken,
     newKey, rtcClose, claimOptions, claimIdentity,
     startHumanCall, bridgeOffer, bridgeIce, bridgeClose, finishHumanCall, openCallEvents,
@@ -227,6 +227,9 @@ function applyIdentity(me) {
     state.identityMode = me.identity_mode || 'generic';
     // 认出的长者变了（或刚认出来）：换到这位长者自己的对话上下文
     const nextElderId = me.elder_id || null;
+    if (healthActive && (nextElderId !== state.elderId || state.identityMode !== 'verified')) {
+        closeHealth();
+    }
     if (nextElderId !== state.elderId) {
         state.elderId = nextElderId;
         state.elderName = null;
@@ -674,6 +677,7 @@ let healthData = {};
 let healthActive = false;
 let healthReviewing = false;
 let healthSubmitting = false;
+let healthSession = null;
 let healthMicStarting = false;
 
 // 弹窗开着时保持收听。换题很快时可能连续触发，用标志保证同一时刻只开一路麦克风。
@@ -684,6 +688,12 @@ async function ensureHealthListening() {
 }
 
 function openHealth() {
+    if (healthSubmitting) return;
+    if (state.identityMode !== 'verified' || !state.elderId) {
+        banner('请先确认您是谁，再开始健康采集。');
+        return;
+    }
+    healthSession = { token: getDeviceToken(), elderId: state.elderId, threadId: null };
     healthStep = 0;
     healthData = {};
     healthReviewing = false;
@@ -694,6 +704,7 @@ function openHealth() {
     renderHealthStep(); // 里面会自动开始听
 }
 function closeHealth() {
+    healthSession = null;
     $('health-modal').hidden = true;
     if (!healthActive) return;
     healthActive = false;
@@ -889,14 +900,27 @@ document.querySelectorAll('#health-stepper .step-btn').forEach(btn => {
 });
 
 async function finishHealth() {
-    if (healthSubmitting) return;
+    const session = healthSession;
+    if (healthSubmitting || !session || !healthReviewing) return;
     healthSubmitting = true;
     $('health-q').classList.remove('review');
     $('health-q').textContent = '正在帮您记下来…';
     $('health-submit').disabled = true;
     try {
         const { bp_gate, ...record } = healthData; // 「量过没有」只用于引导，不提交
-        const res = await submitHealth(state.threadId, record);
+        // 手动与来电共用此流程。确认后才登记，失败重试沿用本次采集的线程。
+        if (session.token !== getDeviceToken()) throw new PadApiError(403, 'SESSION_CHANGED');
+        if (!session.threadId) {
+            const issued = await startHealthSession();
+            if (issued.elder_id !== session.elderId || !issued.thread_id) {
+                throw new PadApiError(403, 'SESSION_CHANGED');
+            }
+            session.threadId = issued.thread_id;
+        }
+        if (session !== healthSession) return;
+        if (session.token !== getDeviceToken()) throw new PadApiError(403, 'SESSION_CHANGED');
+        const res = await submitHealth(session.threadId, record);
+        if (session !== healthSession || session.token !== getDeviceToken()) return;
         closeHealth();
         const missing = (res.missing_fields || []).length;
         let msg;
@@ -912,6 +936,7 @@ async function finishHealth() {
         addBubble(msg + '（以上内容为您自报，供社区参考）', 'avatar');
         voice.speakReply(msg, 'turn-health-' + Date.now());
     } catch (err) {
+        if (session !== healthSession) return;
         $('health-q').textContent = err.status === 403 || err.status === 401
             ? '还没认出您，暂时不能记录健康信息。先跟我聊几句吧～'
             : `没能记上（${err.message}），稍后再试试。`;

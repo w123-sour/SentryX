@@ -165,9 +165,13 @@ export function listPlans(elderId, offset = 0) {
 }
 
 // ---- 健康自报（device）----
+export function startHealthSession() {
+    return api('/api/v1/health-sessions', { method: 'POST' });
+}
+
 /** HealthIn {thread_id, systolic?, diastolic?, sleep_hours?, mood?, chief_complaint?} → HealthRecord */
 export function submitHealth(threadId, data) {
-    return api('/api/v1/health-records', { method: 'POST', body: { thread_id: threadId, ...data } });
+    return api('/api/v1/health-records', { method: 'POST', body: { ...data, thread_id: threadId } });
 }
 
 // ---- 工单（device 可创建求助）----
