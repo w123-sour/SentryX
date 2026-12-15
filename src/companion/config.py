@@ -47,6 +47,10 @@ class Settings(BaseSettings):
 
     # Dialogue Port：real=Day02 完整链路（默认，成员 2 Day03 入口测试用），mock=无依赖演示模式
     dialogue_port: Literal["real", "mock"] = "real"
+    # MCP 工单（Day09）：同进程 in-memory transport；默认关闭，E26 验收通过后开启。
+    mcp_tool_enabled: bool = False
+    mcp_tool_timeout_ms: int = Field(default=2000, ge=1)
+    mcp_tool_max_retries: int = Field(default=1, ge=0, le=3)
 
     # 语音信令上游（课堂语音进程，外部服务；companion 只做信令代理，不直连 ASR）
     # 空 SPEECH_INTERNAL_TOKEN = 语音能力显式关闭：_speech=None、voice 端口不挂载、
