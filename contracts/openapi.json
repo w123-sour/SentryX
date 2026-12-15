@@ -1560,6 +1560,18 @@
             ],
             "title": "Sleep Hours"
           },
+          "source_event_id": {
+            "anyOf": [
+              {
+                "pattern": "^[A-Za-z0-9_-]{1,64}$",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Source Event Id"
+          },
           "systolic": {
             "anyOf": [
               {
@@ -1716,6 +1728,18 @@
             "default": "self_report",
             "title": "Source",
             "type": "string"
+          },
+          "source_event_id": {
+            "anyOf": [
+              {
+                "pattern": "^[A-Za-z0-9_-]{1,64}$",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Source Event Id"
           },
           "systolic": {
             "anyOf": [
