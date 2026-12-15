@@ -223,9 +223,7 @@ def verify_hash(password: str, stored: str) -> bool:
         # ★ 越界直接拒绝，不是 clamp 后照算——clamp 仍要跑一次超大 PBKDF2，挡不住 DoS
         if not _MIN_ITERATIONS <= rounds <= _MAX_ITERATIONS:
             return False
-        candidate = hashlib.pbkdf2_hmac(
-            "sha256", password.encode(), salt.encode(), rounds
-        ).hex()
+        candidate = hashlib.pbkdf2_hmac("sha256", password.encode(), salt.encode(), rounds).hex()
     except (ValueError, TypeError):
         return False
     return hmac.compare_digest(candidate, digest)

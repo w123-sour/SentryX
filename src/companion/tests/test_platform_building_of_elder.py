@@ -60,7 +60,7 @@ async def repo(request: pytest.FixtureRequest) -> AsyncGenerator[PlatformReposit
     await engine.dispose()
 
 
-async def _add_second_active_binding(repo: PlatformRepository, factory: object = None) -> None:
+async def _add_second_active_binding(repo: PlatformRepository, factory: Any = None) -> None:
     """给 elder_demo_a 挂第二台 active 设备（room_b），制造多绑定歧义。"""
     if isinstance(repo, PlatformStore):
         repo.devices["pad_extra"] = {
@@ -78,7 +78,7 @@ async def _add_second_active_binding(repo: PlatformRepository, factory: object =
         }
         return
     assert factory is not None
-    async with factory() as session, session.begin():  # type: ignore[attr-defined]
+    async with factory() as session, session.begin():
         session.add(
             Device(device_id="pad_extra", label="换房未解绑的旧平板", status="active", version=1)
         )
