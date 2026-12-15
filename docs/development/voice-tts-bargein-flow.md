@@ -62,8 +62,18 @@
 
 - 门禁：pytest 全量 78.34%（阈值 70）、ruff/format/mypy(214)/契约 `--check` 全绿；
   `node --test scripts/test_pad_bargein.mjs scripts/test_pad_medication.mjs` 8/8。
-- 合入后真测计划（复测后回填本表）：单轮缓存首包、多轮连续播报间隔、
-  stopped 回待机时延、合成中 hangup 时延；基线对照 F4 修复前 19538ms。
+- 合入后真测（2026-12-15 15:01，dev c025f96，`f4_retest.py` 留存 workspace）：
+
+  | 项 | 修复前基线 | 合入后实测 |
+  | --- | --- | --- |
+  | 单轮缓存句首包 | 45ms | 50.0ms |
+  | 未缓存句在途时后续缓存句 | 19538ms | 5.2ms（首轮 499.2ms，均 <1s） |
+  | stopped 取消在途合成后缓存句 | 排队至合成结束 | 5.1ms |
+  | 合成中 hangup（8765 断连） | 排队至合成结束 | 1.7ms |
+
+  复测时 edge-tts 出网不可达，未缓存句走出网超时/失败路径，恰好验证"在途合成
+  不阻塞控制面与后续缓存句"；平板侧 ws 关闭传播不在本项口径（close_code=null，
+  既有行为，非 F4 引入）。
 
 ## 6. 对其他成员的影响
 
