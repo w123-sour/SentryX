@@ -80,7 +80,7 @@ class McpCareWorkOrderTool:
                     attempts,
                     started,
                 )
-                await self._handoff(call_id, request, error, attempts, started)
+                await self._handoff(call_id, request, error, attempts, started, auth_context)
                 raise error
         raise AssertionError("unreachable")
 
@@ -130,6 +130,7 @@ class McpCareWorkOrderTool:
         error: ToolError,
         attempts: int,
         started: float,
+        actor: AuthContext,
     ) -> None:
         """仅超时/依赖故障移交；移交失败不能掩盖原 UX-08 错误。"""
         if error.code not in _HANDOFF_CODES:
@@ -143,7 +144,14 @@ class McpCareWorkOrderTool:
             retries=attempts - 1,
         )
         try:
-            await self.failure_sink.handoff(event)
+            # The text is only for same-process turn verification. Keep it
+            # off the serializable failure event and all logging sinks.
+            receive = getattr(self.failure_sink, "handoff_verified", None)
+            if receive is None:
+                await self.failure_sink.handoff(event)
+            else:
+                async with asyncio.timeout(self.config.timeout_ms / 1000):
+                    await receive(event, actor, request.detail)
         except Exception as failure:
             LOG.warning("mcp failure handoff failed: %s", type(failure).__name__)
 

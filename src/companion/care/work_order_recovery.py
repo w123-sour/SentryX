@@ -16,7 +16,8 @@ from uuid import uuid4
 from companion.contracts.ports import AuthContext
 from companion.platform.http import ContractError
 
-RecoveryState = Literal["pending", "processing", "done", "stopped"]
+RecoveryState = Literal["pending", "processing", "reconciling", "done", "stopped"]
+DEFAULT_MAX_ATTEMPTS = 3
 RecoveryKind = Literal["help_request", "sensitive_event"]
 RETRYABLE_CODES = frozenset({"DEPENDENCY_UNAVAILABLE"})
 VOICE_KINDS = frozenset({"help_request", "sensitive_event"})
@@ -56,6 +57,18 @@ class RecoveryTask:
     order_id: str | None = None
     last_code: str | None = None
     stop_reason: str | None = None
+    voice_session: str | None = None
+
+    def claim(self, now: datetime, lease_until: datetime, max_attempts: int) -> RecoveryTask:
+        # Once all write attempts are spent, only look for a lost receipt.
+        readonly = self.state == "reconciling" or self.attempts >= max_attempts
+        return replace(
+            self,
+            state="reconciling" if readonly else "processing",
+            attempts=self.attempts if readonly else self.attempts + 1,
+            lease_until=lease_until,
+            updated_at=now,
+        )
 
 
 @dataclass(frozen=True)
@@ -89,10 +102,19 @@ class RecoveryRepository(Protocol):
         ...
 
     async def claim_due(
-        self, now: datetime, worker_id: str, lease_until: datetime
-    ) -> RecoveryTask | None: ...
+        self,
+        now: datetime,
+        worker_id: str,
+        lease_until: datetime,
+        *,
+        max_attempts: int = DEFAULT_MAX_ATTEMPTS,
+    ) -> RecoveryTask | None:
+        """Atomically reserve one attempt or a read-only reconciliation lease."""
+        ...
 
-    async def save(self, task: RecoveryTask) -> None: ...
+    async def save(self, task: RecoveryTask, *, claimed: RecoveryTask) -> bool:
+        """Update only if the claimed lease has not been replaced."""
+        ...
 
 
 class InMemoryRecoveryRepository:
@@ -117,31 +139,33 @@ class InMemoryRecoveryRepository:
             return True
 
     async def claim_due(
-        self, now: datetime, worker_id: str, lease_until: datetime
+        self,
+        now: datetime,
+        worker_id: str,
+        lease_until: datetime,
+        *,
+        max_attempts: int = DEFAULT_MAX_ATTEMPTS,
     ) -> RecoveryTask | None:
         async with self._lock:
             candidates = sorted(self.tasks.values(), key=lambda task: task.created_at)
             for task in candidates:
-                reclaimable = task.state == "processing" and (
+                reclaimable = task.state in ("processing", "reconciling") and (
                     task.lease_until is None or task.lease_until <= now
                 )
                 due = task.state == "pending" and task.next_attempt_at <= now
                 if not (due or reclaimable):
                     continue
-                claimed = replace(
-                    task,
-                    state="processing",
-                    attempts=task.attempts + 1,
-                    lease_until=lease_until,
-                    updated_at=now,
-                )
+                claimed = task.claim(now, lease_until, max_attempts)
                 self.tasks[task.task_id] = claimed
                 return claimed
             return None
 
-    async def save(self, task: RecoveryTask) -> None:
+    async def save(self, task: RecoveryTask, *, claimed: RecoveryTask) -> bool:
         async with self._lock:
+            if self.tasks.get(task.task_id) != claimed:
+                return False
             self.tasks[task.task_id] = task
+            return True
 
 
 class WorkOrderRecoveryService:
@@ -154,7 +178,7 @@ class WorkOrderRecoveryService:
         create_order: CreateOrder | None = None,
         notify_result: NotifyResult | None = None,
         clock: Callable[[], datetime] = lambda: datetime.now(UTC),
-        max_attempts: int = 3,
+        max_attempts: int = DEFAULT_MAX_ATTEMPTS,
         ttl: timedelta = timedelta(minutes=30),
         lease: timedelta = timedelta(seconds=30),
         backoff: Sequence[timedelta] = (
@@ -174,7 +198,9 @@ class WorkOrderRecoveryService:
         self._lease = lease
         self._backoff = tuple(backoff)
 
-    async def accept(self, notice: FailureNotice, actor: AuthContext) -> RecoveryOutcome:
+    async def accept(
+        self, notice: FailureNotice, actor: AuthContext, *, voice_session: str | None = None
+    ) -> RecoveryOutcome:
         """Only retryable, verifiable voice failures enter the queue."""
         if notice.code not in RETRYABLE_CODES:
             raise RecoveryRejected(notice.code)
@@ -200,6 +226,7 @@ class WorkOrderRecoveryService:
             next_attempt_at=now,
             expires_at=now + self._ttl,
             last_code=notice.code,
+            voice_session=voice_session,
         )
         try:
             added = await self._repository.add(task)
@@ -210,12 +237,16 @@ class WorkOrderRecoveryService:
         existing = await self._repository.find_by_source(notice.turn_id)
         if existing is None:
             raise RecoveryUnavailable("恢复待办暂时不可用。")
+        if not _same_identity(existing, actor):
+            raise RecoveryRejected("FORBIDDEN")
         return _outcome(existing, deduplicated=True)
 
     async def run_due(self) -> RecoveryOutcome | None:
         """Claim one due task and drive it to done or stopped."""
         now = self._clock()
-        task = await self._repository.claim_due(now, "recovery", now + self._lease)
+        task = await self._repository.claim_due(
+            now, "recovery", now + self._lease, max_attempts=self._max_attempts
+        )
         if task is None:
             return None
 
@@ -229,6 +260,8 @@ class WorkOrderRecoveryService:
         if existing is not None:
             return await self._finish(task, existing)
 
+        if task.state == "reconciling" or task.attempts > self._max_attempts:
+            return await self._stop(task, "RETRY_EXHAUSTED")
         if self._create_order is None:
             return await self._stop(task, "PROOF_UNAVAILABLE")
         try:
@@ -241,7 +274,7 @@ class WorkOrderRecoveryService:
             return await self._stop(task, "INVALID_RECEIPT")
         return await self._finish(task, order_id)
 
-    async def _fail(self, task: RecoveryTask, code: str) -> RecoveryOutcome:
+    async def _fail(self, task: RecoveryTask, code: str) -> RecoveryOutcome | None:
         if code not in RETRYABLE_CODES:
             return await self._stop(task, code)
         if task.attempts >= self._max_attempts:
@@ -256,10 +289,11 @@ class WorkOrderRecoveryService:
             last_code=code,
             updated_at=now,
         )
-        await self._repository.save(pending)
+        if not await self._repository.save(pending, claimed=task):
+            return None
         return _outcome(pending)
 
-    async def _finish(self, task: RecoveryTask, order_id: str) -> RecoveryOutcome:
+    async def _finish(self, task: RecoveryTask, order_id: str) -> RecoveryOutcome | None:
         now = self._clock()
         done = replace(
             task,
@@ -269,7 +303,8 @@ class WorkOrderRecoveryService:
             last_code=None,
             updated_at=now,
         )
-        await self._repository.save(done)
+        if not await self._repository.save(done, claimed=task):
+            return None
         sent = False
         if self._notify_result is not None:
             try:
@@ -278,7 +313,7 @@ class WorkOrderRecoveryService:
                 sent = False
         return _outcome(done, feedback_sent=sent)
 
-    async def _stop(self, task: RecoveryTask, reason: str) -> RecoveryOutcome:
+    async def _stop(self, task: RecoveryTask, reason: str) -> RecoveryOutcome | None:
         now = self._clock()
         stopped = replace(
             task,
@@ -288,7 +323,8 @@ class WorkOrderRecoveryService:
             last_code=reason,
             updated_at=now,
         )
-        await self._repository.save(stopped)
+        if not await self._repository.save(stopped, claimed=task):
+            return None
         return _outcome(stopped)
 
 
@@ -298,7 +334,7 @@ def _same_identity(task: RecoveryTask, actor: AuthContext) -> bool:
         and actor.identity_mode == "verified"
         and actor.elder_id == task.elder_id
         and actor.device_id == task.device_id
-        and (actor.binding_version or 0) >= task.binding_version
+        and actor.binding_version == task.binding_version
     )
 
 

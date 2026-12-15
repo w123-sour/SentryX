@@ -50,6 +50,9 @@ export function deviceLogin(deviceId, registrationToken) {
 }
 /** → AuthContext（identity_mode: verified|generic, elder_id, persona 由后端附带） */
 export function padMe() { return api('/api/v1/auth/me'); }
+export function recoveryStatus(turnId) {
+    return api('/api/v1/work-order-recoveries/' + encodeURIComponent(turnId));
+}
 /** → ClaimOptions {items:[{elder_id, display_name}]}：手动认领候选（本房间在住长者） */
 export function claimOptions() { return api('/api/v1/auth/claim-options'); }
 /** ClaimIn {elder_id} → AuthContext（verified + persona，形状同 /auth/me） */

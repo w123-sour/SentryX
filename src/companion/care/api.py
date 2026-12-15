@@ -137,6 +137,10 @@ class _HealthFields(Contract):
     source_event_id: Id | None = None
 
 
+class RecoveryStatus(Contract):
+    state: Literal["pending", "done", "stopped"]
+
+
 class HealthIn(_HealthFields):
     thread_id: Id
 
@@ -354,6 +358,15 @@ expose(
     idempotent=True,
 )
 expose(router, "care", "GET", "/work-orders/{order_id}", "get_work_order", Order, roles=CARE)
+expose(
+    router,
+    "care",
+    "GET",
+    "/work-order-recoveries/{turn_id}",
+    "get_work_order_recovery",
+    RecoveryStatus,
+    roles=("device",),
+)
 expose(
     router,
     "care",

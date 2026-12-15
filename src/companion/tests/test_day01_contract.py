@@ -76,7 +76,8 @@ def test_registered_contract() -> None:
     # 设备凭证重置 +1 /api/v1/devices/{device_id}/credential → 65
     # ★ 上面三行来自三条分支：健康会话(65)+护工复核(66)+凭证重置，合并后共 +3 → 67
     assert schema["paths"]["/api/v1/health-sessions"]["post"]["security"]
-    assert sum(len(operations) for operations in schema["paths"].values()) == 67
+    # E24 设备端仅查询本人原会话的恢复状态。
+    assert sum(len(operations) for operations in schema["paths"].values()) == 68
     assert "/api/v1/auth/staff" not in schema["paths"]
     assert "/api/v1/auth/family" not in schema["paths"]
     assert schema["paths"]["/rtc/ice"]["post"]["security"]

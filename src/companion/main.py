@@ -76,6 +76,7 @@ _sr.Router.lifespan = _patched_router_lifespan  # type: ignore[method-assign]
 from companion.care.api import router as care_router  # noqa: E402
 from companion.care.call_delivery import consume_call_delivery  # noqa: E402
 from companion.care.daily_facts import SqlDailyFactsGateway  # noqa: E402
+from companion.care.recovery_queue import RecoveryQueue  # noqa: E402
 from companion.care.reminder_job import ReminderJob  # noqa: E402
 from companion.care.reminders import CALL_INTERVAL  # noqa: E402
 from companion.care.signaling_publisher import OfflineCallPublisher, SignalingCallPublisher  # noqa: E402
@@ -675,6 +676,7 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
     engine = create_engine(settings)
     redis = create_redis(settings)
     app.state.session_factory = create_session_factory(engine)
+    recovery: RecoveryQueue | None = None
     app.state.redis = redis
     # ★ 语音启动探测（方案 A）：后台任务，不阻塞 FastAPI startup
     # companion 启动时立刻把 8765/TLS/token 错配暴露到日志，
@@ -703,8 +705,11 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
         async def authorize_building(actor: AuthContext, building_id: str) -> bool:
             return await repo.has_building_access(actor.actor_id, building_id)
 
+        if settings.dialogue_port == "real" and settings.mcp_tool_enabled:
+            recovery = RecoveryQueue(app.state.session_factory, _speech)
         app.state.domain_ports["care"] = PostgresCareWrites(
             app.state.session_factory,
+            recovery=recovery,
             clock=_now_utc,
             resolve_building=repo.building_of_elder,
             authorize_thread=repo.owns_active_thread,
@@ -743,11 +748,15 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
         # 求助/敏感工单也不会落进看板读的 PostgreSQL care 端口。
         if settings.dialogue_port == "real":
             app.state.domain_ports["dialogue"] = build_dialogue_port(
+                settings=settings,
+                failure_sink=recovery,
                 services=services_port,
                 care=app.state.domain_ports["care"],
             )
     try:
         async with AsyncExitStack() as stack:
+            if recovery is not None:
+                await stack.enter_async_context(recovery.running())
             if app.state.care_reminder_job is not None:
                 job = app.state.care_reminder_job(app.state.session_factory)
                 await stack.enter_async_context(job.running())

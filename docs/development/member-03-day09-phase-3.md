@@ -135,6 +135,14 @@ git diff --check
 | Mypy | 230 个源文件无问题（较第二阶段 +4） |
 | 脱敏证据 | [e24-work-order-recovery.json](../evidence/day09-care-g4/e24-work-order-recovery.json)、[e26-mcp-failure-regression.json](../evidence/day09-care-g4/e26-mcp-failure-regression.json) |
 
+### 收尾复验（基于 4de1740 的工作区修复）
+
+新增边界用例在修复前复现 6 个失败。修复后复跑相关八组测试，89 项通过（原 80 项加 9 项），包括独立 PostgreSQL 对账。上方 889 项为修复前全量记录。
+
+- 重复移交与执行均要求长者、设备、绑定版本完全匹配。版本升高、降低或缺失均拒绝旧任务，跨身份重复移交不返回原任务或单号。
+- 领取时原子检查尝试预算。最后一次租约过期后进入只读对账状态 `reconciling`，不增加写入次数。授权有效且找到原单时完成，否则无单时以 `RETRY_EXHAUSTED` 停止。
+- 保存结果时比较领取快照，旧执行者不能回写、重新排队或重复反馈。未来 PostgreSQL 待办仓储须实现相同的条件更新和领取语义。本次租约并发验证使用内存仓储，未覆盖真实进程重启。
+
 ## 八、阶段签收
 
 | 签收项 | 结果 |
@@ -153,5 +161,5 @@ git diff --check
 - **用例索引**：恢复接收/拒绝/退避/对账/撤权/无证明/过期/并发/租约 → `test_care_day09_recovery.py`；真实库对账与无证明 → `test_care_day09_recovery_postgres.py`；失败基线 → `test_mcp_care_tool.py`；E26 正常链路 → `test_care_day09_mcp_work_orders.py`、`test_care_day09_mcp_postgres.py`。
 - **可复现命令**：见第七节；证据由真实库夹具与同进程 MCP 生成，移动端/页面不含在内。
 - **证据位置**：`docs/evidence/day09-care-g4/` 三个 JSON（正常链路、失败回归、恢复对账）。
-- **未闭合项**：待办表迁移与原子领取（成员 1）；`McpFailureSink` 持久化接收端与反馈通道（成员 2）；定稿证明有效期与重启失效边界回签（成员 4）；运行实例开启 `MCP_TOOL_ENABLED` 后的平板/看板联调（成员 3 + 4）；数据库级并发与真实进程重启复测。
+- **第三阶段后续进展**　[第四阶段复测](../acceptance/day09-care-g4.md) 已用现有回执表验证持久化领取、跨进程对账、撤权、并发和浏览器反馈。定稿证明丢失时不新增工单，仍需成员 1 与受影响域 Owner 复核装配和契约，补实体平板联调。
 - **遗留风险**：`create_order` 只在接入层仍能核验定稿时注入，恢复实际补试能力依赖该证明策略；若证明在重启后一律失效，则重启前未落单的求助只能人工兜底，需在第四阶段与成员 1、4 确认可接受范围。

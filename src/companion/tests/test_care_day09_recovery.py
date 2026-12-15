@@ -65,6 +65,7 @@ def _service(
     create: object = _UNSET,
     notify: object = None,
     clock: Clock | None = None,
+    max_attempts: int = 3,
 ) -> tuple[WorkOrderRecoveryService, InMemoryRecoveryRepository, Clock, list[tuple[str, str]]]:
     repository = repo or InMemoryRecoveryRepository()
     tick = clock or Clock()
@@ -93,6 +94,7 @@ def _service(
         ),
         notify_result=notify or default_notify,  # type: ignore[arg-type]
         clock=tick,
+        max_attempts=max_attempts,
     )
     return service, repository, tick, feedback
 
@@ -108,6 +110,7 @@ async def test_accept_queues_once_per_source() -> None:
     task = repo.tasks[first.task_id]
     # 待办只保留关联与最小授权字段，不保存原文、令牌或完整上下文。
     assert set(task.__dataclass_fields__) == {
+        "voice_session",
         "task_id",
         "source_event_id",
         "kind",
@@ -270,12 +273,36 @@ async def test_revoked_identity_stops_without_write() -> None:
     assert calls == []
 
 
-async def test_binding_downgrade_stops() -> None:
-    service, _, _, _ = _service(actor=_actor(binding_version=2))
+@pytest.mark.parametrize(
+    "actor",
+    [_actor(elder_id="other"), _actor(device_id="other"), _actor(binding_version=4)],
+)
+async def test_duplicate_notice_cannot_disclose_another_order(actor: AuthContext) -> None:
+    service, repo, _, feedback = _service()
+    accepted = await service.accept(NOTICE, _actor())
+    done = await service.run_due()
+    assert done is not None and done.order_id == "wo_recovered"
+    with pytest.raises(RecoveryRejected, match=r"^FORBIDDEN$"):
+        await service.accept(NOTICE, actor)
+    assert len(repo.tasks) == 1
+    assert feedback == [(accepted.task_id, done.order_id)]
+    original = await service.accept(NOTICE, _actor())
+    assert original.deduplicated and original.order_id == done.order_id
+
+
+@pytest.mark.parametrize("version", [2, 4, None])
+async def test_binding_change_stops_before_lookup(version: int | None) -> None:
+    async def unexpected_lookup(source: str, actor: AuthContext) -> str | None:
+        raise AssertionError("stale binding must not access the order")
+
+    service, _, _, feedback = _service(
+        actor=_actor(binding_version=version), lookup=unexpected_lookup
+    )
     await service.accept(NOTICE, _actor())
     outcome = await service.run_due()
 
     assert outcome is not None and outcome.code == "FORBIDDEN"
+    assert not feedback
 
 
 async def test_without_proof_stops_instead_of_writing() -> None:
@@ -332,3 +359,57 @@ async def test_lease_expiry_reclaims_interrupted_task() -> None:
     assert recovered is not None and recovered.state == "done"
     assert recovered.attempts == 2
     assert repo.tasks[accepted.task_id].order_id == "wo_recovered"
+
+
+@pytest.mark.parametrize("late_failure", [True, False])
+async def test_reclaimed_lease_ignores_late_worker(late_failure: bool) -> None:
+    started = asyncio.Event()
+    release = asyncio.Event()
+
+    async def slow_create(source: str, kind: str, actor: AuthContext) -> str:
+        started.set()
+        await release.wait()
+        if late_failure:
+            raise TimeoutError
+        return "wo_existing"
+
+    async def lookup(source: str, actor: AuthContext) -> str | None:
+        return "wo_existing" if started.is_set() else None
+
+    service, repo, clock, feedback = _service(lookup=lookup, create=slow_create, max_attempts=1)
+    accepted = await service.accept(NOTICE, _actor())
+    first = asyncio.create_task(service.run_due())
+    await asyncio.wait_for(started.wait(), timeout=2)
+    clock.advance(31)
+    recovered = await service.run_due()
+    release.set()
+    assert await first is None
+    assert recovered is not None and recovered.state == "done" and recovered.attempts == 1
+    assert repo.tasks[accepted.task_id].state == "done"
+    assert feedback == [(accepted.task_id, "wo_existing")]
+
+
+@pytest.mark.parametrize("existing", [None, "wo_committed"])
+async def test_expired_final_lease_only_reconciles(existing: str | None) -> None:
+    async def lookup(source: str, actor: AuthContext) -> str | None:
+        return existing
+
+    async def unexpected_create(source: str, kind: str, actor: AuthContext) -> str | None:
+        raise AssertionError("no fourth write attempt")
+
+    service, repo, clock, feedback = _service(lookup=lookup, create=unexpected_create)
+    accepted = await service.accept(NOTICE, _actor())
+    for attempt in range(1, 4):
+        claim = await repo.claim_due(clock.now, "crashed", clock.now + timedelta(seconds=30))
+        assert claim is not None and claim.attempts == attempt
+        clock.advance(31)
+    outcome = await service.run_due()
+    assert outcome is not None and outcome.attempts == 3
+    assert repo.tasks[accepted.task_id].attempts == 3
+    if existing:
+        assert (outcome.state, outcome.order_id) == ("done", existing)
+        assert feedback == [(accepted.task_id, existing)]
+    else:
+        assert (outcome.state, outcome.code) == ("stopped", "RETRY_EXHAUSTED")
+        assert feedback == []
+    assert await service.run_due() is None
