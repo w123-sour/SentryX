@@ -868,12 +868,18 @@ def create_app(
             # 锚定项目根（Path("public") 依赖 CWD，dev.ps1 / pytest 下可能漂移）
             _PROJECT_ROOT = Path(__file__).resolve().parent.parent.parent
             _PUBLIC_DIR = _PROJECT_ROOT / "public"
+            _PUBLIC_ROOT = _PUBLIC_DIR.resolve()
+
+            def _inside_public(candidate: Path) -> bool:
+                # ★ resolve() 把 .. 和符号链接都摊平，再比对锚定根，挡住路径遍历读 .env
+                return candidate.resolve().is_relative_to(_PUBLIC_ROOT)
 
             asset_path = _PUBLIC_DIR / f"{asset_ref}.mp4"
-            if not asset_path.exists():
+            if not (_inside_public(asset_path) and asset_path.is_file()):
                 # 兼容 services 域 asset_ref 直接存文件名的情况
                 asset_path = _PUBLIC_DIR / str(asset_ref)
-            if not asset_path.exists():
+            if not (_inside_public(asset_path) and asset_path.is_file()):
+                # ★ 越界与"文件不存在"同码 404，不给攻击者区分信号
                 raise HTTPException(404, "ASSET_NOT_FOUND")
 
             # 安全红线：公开接口绝不返回服务器内部文件路径；

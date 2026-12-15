@@ -424,15 +424,33 @@ class SqlPlatformRepository:
             return candidates
 
     async def building_of_elder(self, elder_id: str) -> str | None:
+        """长者所属楼栋；多台有效绑定时歧义返回 None（与 device_of_elder 同策略）。
+
+        原实现 .first() 无排序无过滤：换设备没解绑会留多条绑定，取到停用设备/旧房间
+        的楼栋 → 工单填错楼栋、护工按错楼栋被授权放进来。这里 limit(2) 只判歧义，不猜。
+        """
         async with self._tx() as session:
-            row = (
-                await session.execute(
-                    select(Room.building_id)
-                    .join(DeviceBinding, DeviceBinding.room_id == Room.room_id)
-                    .where(DeviceBinding.elder_id == elder_id)
+            rows = (
+                (
+                    await session.execute(
+                        select(Room.building_id)
+                        .join(DeviceBinding, DeviceBinding.room_id == Room.room_id)
+                        .join(Device, Device.device_id == DeviceBinding.device_id)
+                        .where(
+                            DeviceBinding.elder_id == elder_id,
+                            Device.status == "active",
+                        )
+                        .limit(2)
+                    )
                 )
-            ).first()
-            return row[0] if row is not None else None
+                .scalars()
+                .all()
+            )
+        if len(rows) > 1:
+            # ★ 只记数量不记 elder_id：日志不出现长者标识
+            LOG.warning("elder has multiple active devices; building resolution skipped")
+            return None
+        return rows[0] if rows else None
 
     async def persona_of_elder(self, elder_id: str) -> dict[str, Any] | None:
         async with self._tx() as session:

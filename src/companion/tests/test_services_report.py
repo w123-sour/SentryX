@@ -827,3 +827,72 @@ async def test_old_audio_url_denied_after_unbind() -> None:
         assert denied.status_code == 403
         error = denied.json()["error"]
         assert error["code"] == "FORBIDDEN" and error["message"] == "NO_ACTIVE_BINDING"
+
+
+# ---------------------------------------------------------------------------
+# Day08 空态显式用例（补，2026-12-15 验收口径拍板"必须新增才算补"）：
+# 空态此前靠存量组合覆盖（validator 三键 / 样例对账 / 空日 audio 404），本段
+# 补两条显式守护压住盲区——①接口级（H5 联调面）空态连 updated_at 也 null
+# （"空得彻底"）且与冻结样例 family_report_empty 逐字段全等（样例即测试）；
+# ②空态绝不进 TTS（无事实不合成假音频，无虚假数据红线）。
+# 段内名字全部已在本文件模块级（分段导入守则自然满足，无新增导入）。
+# ---------------------------------------------------------------------------
+
+
+async def test_family_report_empty_day_http_three_nulls() -> None:
+    """接口级空态：空日 HTTP 200，summary/updated_at/audio_url/report_version 全 null，
+    与冻结样例 family_report_empty 逐字段全等——家属 H5 联调空态面取证（E19 接口证据）。"""
+    import json
+
+    _, authorizer, platform_port = memory_platform()
+    services_port = ServicesPort(
+        repo=MediaRepo(),
+        reports=ReportService(
+            repo=DailyReportRepo(), care=FakeCareGateway(DAILY_FACTS), tts=RecordingTts()
+        ),
+        authorizer=authorizer,
+    )
+    app = create_app(
+        authorizer=authorizer,
+        domain_ports={"platform": platform_port, "services": services_port},
+        stream_jwt_secret=Settings().stream_jwt_secret,
+    )
+    async with AsyncClient(transport=ASGITransport(app=app), base_url="https://test") as client:
+        login_resp = await client.post(
+            "/api/v1/auth/login", json={"username": "family_demo_a", "password": "teach-family"}
+        )
+        assert login_resp.status_code == 200, login_resp.text
+        headers = {"Authorization": f"Bearer {login_resp.json()['data']['access_token']}"}
+        resp = await client.get(
+            "/api/v1/family/reports/daily",
+            headers=headers,
+            params={"elder_id": ELDER_ID, "business_date": DATE_EMPTY.isoformat()},
+        )
+    assert resp.status_code == 200, resp.text
+    data = resp.json()["data"]
+    for key in ("summary", "updated_at", "audio_url", "report_version"):
+        assert data[key] is None, f"空态三无被破坏：{key}={data[key]!r}"
+    samples = json.loads((FIXTURES / "http.examples.json").read_text(encoding="utf-8"))
+    assert data == samples["family_report_empty"]["response"]["data"]  # 样例即测试
+
+
+async def test_empty_day_never_calls_tts() -> None:
+    """空态绝不进 TTS：无事实不合成假音频（无虚假数据红线），且 updated_at 也 null。"""
+    tts = RecordingTts()
+    port = make_report_port(DAILY_FACTS, tts=tts, authorizer=FakeAuthorizer("bound"))
+    report = await port.execute(
+        "get_daily_report",
+        FAMILY,
+        {"filters": ReportFilters(elder_id=ELDER_ID, business_date=DATE_EMPTY)},
+    )
+    assert isinstance(report, DailyReport)
+    assert report.status == "empty"
+    assert report.updated_at is None  # "空得彻底"：连生成时间都不带
+    assert (report.summary, report.audio_url, report.report_version) == (None, None, None)
+    assert tts.texts == []  # 空态零合成调用，绝不产生假语音
+    assert (
+        await port.execute(
+            "get_report_audio", FAMILY, {"elder_id": ELDER_ID, "business_date": DATE_EMPTY}
+        )
+        is None
+    )
