@@ -729,3 +729,47 @@ async def test_old_stream_url_denied_after_license_revoked() -> None:
         assert denied.json()["error"]["message"] == "MEDIA_UNPLAYABLE"
         # 同时过检索与新授权面（发布+授权双重过滤，缺一不可）
         assert repo.check_playable("media_opera_01") is None
+
+
+async def test_stream_asset_ref_path_traversal_rejected() -> None:
+    """N-5 红线：asset_ref 逃出 public/ 一律 404，不读外部文件；合法素材仍可播。
+    services 域注入恶意 asset_ref（assets 内存字节让 check_playable 放行），
+    端点侧必须自己用锚定根挡住——不能信 services 的 asset_ref 已合法。
+    """
+    _, _, platform_port = memory_platform()
+    evil_repo = MediaRepo(
+        [
+            Media(
+                media_id="media_opera_01",
+                media_type="opera",
+                title="天仙配",
+                genre="黄梅戏",
+                duration_seconds=5400,
+                license_ref="lic_demo_01",
+                status="published",
+                version=1,
+            )
+        ],
+        assets={"media_opera_01": b"fixture"},
+        asset_refs={"media_opera_01": "../README.md"},  # ★ 逃出 public/ 指向项目根真实文件
+    )
+    app = create_app(
+        authorizer=FakeAuth(),
+        domain_ports={"platform": platform_port, "services": ServicesPort(repo=evil_repo)},
+        stream_jwt_secret=Settings().stream_jwt_secret,
+    )
+    async with AsyncClient(transport=ASGITransport(app=app), base_url="https://test") as client:
+        grant = await client.get("/api/v1/media/media_opera_01/playback", headers=GENERIC_HEADERS)
+        assert grant.status_code == 200, grant.text
+        url = grant.json()["data"]["playback_url"]
+        traversed = await client.get(url)
+        assert traversed.status_code == 404
+        assert traversed.json()["error"]["message"] == "ASSET_NOT_FOUND"
+        assert b"README" not in traversed.content  # ★ 关键：外部文件内容一点都没漏
+
+    # 对照：合法 asset_ref 照常 200，证明校验没误伤正常播放
+    app_ok, _ = stream_app()
+    async with AsyncClient(transport=ASGITransport(app=app_ok), base_url="https://test") as client:
+        grant = await client.get("/api/v1/media/media_opera_01/playback", headers=GENERIC_HEADERS)
+        ok = await client.get(grant.json()["data"]["playback_url"])
+        assert ok.status_code == 200 and ok.content

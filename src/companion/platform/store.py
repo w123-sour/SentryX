@@ -264,14 +264,22 @@ class PlatformStore:
         return candidates
 
     async def building_of_elder(self, elder_id: str) -> str | None:
-        """长者所属楼栋从设备绑定反查，不在 Elder DTO 上冗余存。"""
+        """长者所属楼栋从设备绑定反查；与真库同口径：只认 active，多台返回 None。"""
+        buildings: list[str] = []
         for device in self.devices.values():
+            if device["status"] != "active":
+                continue
             binding = device.get("binding")
-            if binding is not None and binding["elder_id"] == elder_id:
-                room = self.rooms.get(binding["room_id"])
-                if room is not None:
-                    return room["building_id"]
-        return None
+            if binding is None or binding["elder_id"] != elder_id:
+                continue
+            room = self.rooms.get(binding["room_id"])
+            if room is not None:
+                buildings.append(room["building_id"])
+        if len(buildings) > 1:
+            # ★ 只记数量不记 elder_id：日志不出现长者标识
+            LOG.warning("elder has multiple active devices; building resolution skipped")
+            return None
+        return buildings[0] if buildings else None
 
     async def persona_of_elder(self, elder_id: str) -> dict[str, Any] | None:
         """长者绑定的生效人设；与真库同合同：未绑定/停用一律 None。"""
