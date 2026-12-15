@@ -5,14 +5,14 @@ from __future__ import annotations
 from dataclasses import dataclass
 from typing import Literal, Protocol
 
-from fastapi import HTTPException
 from mcp.server.mcpserver import MCPServer
 from pydantic import ValidationError
+from starlette.exceptions import HTTPException
 
 from companion.care.api import Order, OrderIn
 from companion.contracts.ports import AuthContext, DomainPort
 from companion.mcp.models import CARE_SERVER_NAME, CARE_TOOL_NAME, ToolContext
-from companion.platform.http import ContractError
+from companion.platform.http import ERROR_CODES, ContractError
 
 
 class CareWorkOrderBusiness(Protocol):
@@ -32,7 +32,11 @@ class PortCareWorkOrderBusiness:
         if isinstance(result, Order):
             return result
         # 演示形态的内存 Care 端口返回同合同 dict。
-        return Order.model_validate(result)
+        try:
+            return Order.model_validate(result)
+        except ValidationError:
+            # 请求已交给 Care，回执损坏时只能按原来源重试。
+            raise ContractError(503, "DEPENDENCY_UNAVAILABLE", "工单服务返回了无效回执。") from None
 
 
 def _error(code: str, message: str) -> dict[str, object]:
@@ -74,7 +78,9 @@ def build_care_server(business: CareWorkOrderBusiness, context: ToolContext) -> 
             )
         except ContractError as error:
             return _error(error.code, str(error.detail))
-        except HTTPException:
+        except HTTPException as error:
+            if 400 <= error.status_code < 500:
+                return _error(ERROR_CODES.get(error.status_code, "HTTP_ERROR"), "工单请求被拒绝。")
             return _error("DEPENDENCY_UNAVAILABLE", "工单服务暂时不可用。")
         except ValidationError:
             return _error("VALIDATION_ERROR", "工单参数不合法。")

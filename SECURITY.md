@@ -65,6 +65,21 @@
 - **embedding 维度校验在服务端**：1024 维红线由 `services/repos.py` 的 `_check_dim`（ValueError）→ port 转 422 `VALIDATION_ERROR`，不以 DTO 层为唯一校验点。证据：`test_port_memory_bad_dim_rejected`。
 - **状态**：闸门1 的 `authorizer.py` 白名单由成员1按裁决代码段合入；合入前两 op fail-closed 全 403、对现有功能零影响。
 
+## 四之四、Day09 Care 人工确认与副作用边界
+
+系统可以按已验证的来源创建内部待办。建单只表示已提交给工作人员，不能据此宣称护工已到场、医生已确认或医院已受理。语音求助保留社区呼叫渠道提示，不替代 SOS。
+
+| 操作 | 由谁确认 | 服务端约束与复核证据 |
+| --- | --- | --- |
+| 用药自述与漏服（E06–E09） | 长者本人报告，负责楼栋的护工认领并记录处理结果 | 含糊回答不确认服药。明确拒绝立即转单，未确认按原计划重试。同一实例只建一单，迟到确认保留原工单及认领状态，不能代替人工关闭。见 [E08、E09 回归](src/companion/tests/test_care_day07_phase3_postgres.py) |
+| 计划变更（E25） | 护工提交申请，绑定医生批准或驳回 | 护工不能直接改计划，申请待审或驳回时不生效。审批校验权限与版本，并发提交不能重复生效，保留历史提醒快照。医生直接维护计划走医生专用入口。见 [审批回归](src/companion/tests/test_care_day07_phase4_postgres.py) |
+| 健康复核（E10、E11、E15） | 黄色由负责楼栋的护工先复核，可转医生。红色由绑定医生复核 | 内部紧急工单可先生成。仅当原记录为红色、状态待医生、绑定医生明确提交 `confirm`，才请求模拟医院。普通求助、黄色转医生、继续跟进均不触发。重放复用回执。见 [复核实现](src/companion/care/sql_health.py) 和 [数据库回归](src/companion/tests/test_care_day08_phase5_postgres.py) |
+| 工单失败与恢复（E24、E26） | 自动补试只延续原定稿事件，人工认领、关闭和医生复核仍分别授权 | 先提示 UX-08。后台复核原会话、绑定和来源，同源对账后才向原会话反馈 UX-09。重启后可查回已提交工单。原单不存在且定稿证明已失效时停止补写。见 [恢复回归](src/companion/tests/test_care_day09_durable_recovery.py) |
+
+**恢复数据与限制**　启用数据库、真实对话端口和工单 MCP 后，恢复任务在 Care 幂等回执表中保留来源、设备与长者关联、绑定版本、语音会话标识、会话指纹和处理状态。不得把这些标识作为独立授权凭据。任务不保存原始定稿文本或登录令牌。恢复查询只返回状态，护工及其他设备会话不能代查。移交时数据库不可用可能导致任务未入队，前端不得报告成功。
+
+上述证据覆盖本地教学环境和模拟医院。实体设备、真实麦克风及合入复核进度见 [Care G4 签收记录](docs/development/member-03-day09-phase-5.md)。
+
 ## 五、未闭合项（如实登记，不藏）
 
 以下均为**当前真实缺口**，不是计划完成项。写进本文是为了答辩时能说清"知道边界在哪"。
@@ -91,6 +106,12 @@
    - 落点：`scripts/cleanup_audio.py` 扫描原始音频目录（默认 `var/audio/raw`、可配），按文件 mtime 删除超过 72h 的音频（`.wav/.mp3/.m4a/.ogg/.flac/.pcm/.aac`），只保留结构化摘要与脱敏文本；删除前先向 `var/evidence/audio_cleanup.jsonl` 写审计（相对路径/年龄/字节/动作，不含 elder_id 或音频内容），支持 `--dry-run` / `--once` / 常驻 `--interval-hours`。声纹向量属长期落盘、不在此脚本范围。
    - 定时：`docker-compose.yml` 的 `audio-cleanup` 服务挂载 `var/`，每 24h 跑一轮。
    - 证据：`src/companion/tests/test_audio_cleanup.py`（73h 旧音频被删+审计、71h 保留、dry-run 不删、非音频不碰、空目录静默）；`docker compose config` 校验通过。
+
+5. **声纹候选态全内存，重启 / 多副本即失效（单进程演示可用）**（对应 N-8；与 N-11 未决来电态共用未来方案）
+   - 现状（未闭合）：`platform/speaker_state.py` 的 `PendingPromotionStore._items`、`CandidateBook._buckets` 只存在 companion 进程内存（TTL 300s），无 Redis / DB 持久化。单进程、不重启时可用；加 `--workers N` 或多副本后请求落到不同实例会"认不出"彼此的候选，重启后长者需重新下发候选短句。
+   - 边界说明：本项属**可用性/一致性**限制，不是越权或隐私泄露——候选 token 只是声纹比对索引，`PendingPromotion` 虽带 `elder_id`，但只在下一个已鉴权 HTTP 请求上经 `platform/authorizer.py` 的 `_promote_pending` 兑现，且校验 `binding_version` 一致性（换绑即作废），**不直接构成授权凭证**；最终 `elder_id` 仍由 `platform/authorizer.py` 的设备—房间—声纹—主动确认四层锚点确定。语音服务只返回 `candidate_token` 与分数（见本文第二节硬规则 3）。
+   - 仍缺：单进程演示可用、多副本部署前必须改造。短期按本文如实登记为已知限制；中期把 `_items`/`_buckets` 迁 Redis（带 TTL），与 N-11 `voice/runtime.py` 的 `_pending_calls` 共用一套持久化方案。二者当前均未实现，也未做多副本联调，不写成已闭合。
+   - 责任：成员 1（持久化方案）+ 成员 4（声纹业务流程确认）。
 
 ---
 

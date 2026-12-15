@@ -23,6 +23,15 @@ test('only explicit current-dose statements match', () => {
     }
 });
 
+test('spoken alternatives require a complete answer, not an embedded phrase', () => {
+    for (const text of ['我吃啦', '服过了']) assert.equal(medicationAnswer(text), 'confirmed');
+    for (const text of ['等会儿吃', '我过会儿再吃药']) assert.equal(medicationAnswer(text), 'not_taken');
+    for (const text of ['不吃', '我不想吃药', '别再让我吃']) assert.equal(medicationAnswer(text), 'refused');
+    for (const text of ['吃没吃', '我不是说不吃', '他还没吃', '没吃吗', '我不想吃饭']) {
+        assert.equal(medicationAnswer(text), null);
+    }
+});
+
 test('display requires exact ownership even for the same device or drug name', async () => {
     const lookup = async (_, offset) => ({
         items: [{ ...plan, elder_id: 'owner', plan_id: offset ? 'plan' : 'other' }], total: 2,

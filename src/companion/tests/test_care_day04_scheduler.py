@@ -5,12 +5,14 @@ from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
 from dataclasses import dataclass
 from datetime import date, datetime, timedelta
+from types import SimpleNamespace
 from uuid import uuid4
 
 import pytest
 
 from companion.care.api import ConfirmIn, Plan
 from companion.care.call_delivery import DeliveryReceipt, consume_call_delivery
+from companion.care.reminder_job import ReminderJob
 from companion.care.reminders import ReminderInstance
 from companion.care.scheduler import run_once
 from companion.contracts.events import CallDelivery, CallDeliveryPayload, CallStatus
@@ -138,6 +140,47 @@ async def test_before_plan_time_has_no_instance_or_call(simulation: SchedulerSim
 
     assert not simulation.repository.reminders
     assert not simulation.publisher.sends
+
+
+async def test_job_wakes_on_first_minute_then_escalates_before_rescan(
+    simulation: SchedulerSimulation,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    simulation.clock.now = T - timedelta(seconds=7)
+    job = ReminderJob(
+        simulation.repository,
+        simulation.outbox,
+        simulation.publisher,
+        simulation.resolve_device,
+        resolve_building,
+        simulation.clock,
+        timedelta(seconds=30),
+        timedelta(minutes=1),
+    )
+    scan = simulation.repository.list_plans_for_date
+    deadline = T + timedelta(minutes=15)
+    scans: list[tuple[datetime, int]] = []
+
+    async def check_priority(day: date) -> list[Plan]:
+        scans.append((simulation.clock.now, len(simulation.repository.orders)))
+        if simulation.clock.now >= deadline:
+            raise asyncio.CancelledError
+        return await scan(day)
+
+    async def advance(seconds: float) -> None:
+        assert 0 < seconds <= 30
+        assert simulation.clock.now < deadline
+        simulation.clock.now += timedelta(seconds=seconds)
+
+    monkeypatch.setattr(simulation.repository, "list_plans_for_date", check_priority)
+    monkeypatch.setattr("companion.care.reminder_job.asyncio", SimpleNamespace(sleep=advance))
+    with pytest.raises(asyncio.CancelledError):
+        await job._run()
+    assert scans[-1] == (deadline, 1)
+    assert all(count == 0 for _, count in scans[:-1])
+    assert [event.occurred_at for event in simulation.publisher.sends] == [
+        T + timedelta(minutes=offset) for offset in (0, 5, 10)
+    ]
 
 
 async def test_repeated_ticks_at_plan_time_publish_once(simulation: SchedulerSimulation) -> None:

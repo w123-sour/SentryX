@@ -39,6 +39,7 @@ async def run_once(
     publisher: CallPublisher,
     trace_id: str,
     continue_on_reminder_error: bool = False,
+    deadlines: list[EscalationDue] | None = None,
 ) -> datetime | None:
     """Materialize today's due plans, process reminders, and return the next wake time.
 
@@ -84,6 +85,8 @@ async def run_once(
         candidates: list[datetime] = []
         deadline = reminder.escalation_deadline
         if deadline > now:
+            if deadlines is not None:
+                deadlines.append(EscalationDue(reminder.reminder_id, deadline))
             candidates.append(deadline)
             if reminder.scheduled_at > now:
                 candidates.append(reminder.scheduled_at)

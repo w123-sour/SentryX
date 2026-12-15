@@ -1,0 +1,57 @@
+{
+  "scenario": "E24 工单失败恢复（回执丢失对账、无证明停止、并发唯一）",
+  "executed_at": "2026-12-15T09:57:27.789459+00:00",
+  "environment": {
+    "branch": "codex/care-day09-recovery",
+    "head": "7eecee5",
+    "mcp_fix_commit": "f848bf2",
+    "database_revision": "0016",
+    "database": "独立测试库（与开发/演示库隔离）",
+    "care_task_table": "未创建：待成员 1 基于 origin/dev 单 head 追加迁移",
+    "recovery_repository": "内存仓储（服务层）；工单对账走真实 PostgreSQL"
+  },
+  "foreground": {
+    "transport": "同进程 MCP Client(server) → Care 端口 → PostgreSQL",
+    "mcp_calls": 2,
+    "handoffs": 1,
+    "handoff_call_id": "mcp_d0b800b9e0714538a3e15948be5dc8cd",
+    "orders_committed": 1,
+    "code": "DEPENDENCY_UNAVAILABLE",
+    "ux_on_failure": "UX-08（ToolError 时由求助规则返回，见 test_dialogue_care_tool）"
+  },
+  "recovery": {
+    "accepted_state": "pending",
+    "final_state": "done",
+    "attempts": 1,
+    "order_id": "wo_527125de52704a498547e05699676923",
+    "matched_foreground_order": true,
+    "feedback_sent": true,
+    "notified_orders": 1,
+    "orders_created_by_recovery": 0
+  },
+  "database": {
+    "orders_for_source_after_foreground": 1,
+    "orders_for_source_after_recovery": 1,
+    "recovered_order_id": "wo_527125de52704a498547e05699676923"
+  },
+  "cross_identity_lookup_visible": false,
+  "restart_without_proof": {
+    "final_state": "stopped",
+    "code": "PROOF_UNAVAILABLE",
+    "orders_for_source": 0
+  },
+  "concurrency_service_layer": {
+    "concurrent_accepts": 5,
+    "distinct_tasks": 1,
+    "concurrent_claims": 2,
+    "completed": 1,
+    "state": "done",
+    "orders_created": 1
+  },
+  "redaction": {
+    "raw_text_recorded": false,
+    "personal_fields_recorded": false,
+    "note": "仅保留工单号、错误码与计数，未记录长者姓名、房间、原文、令牌或连接串"
+  },
+  "verification_level": "自动化 + 真实 PostgreSQL；未上真机与平板/看板页面"
+}

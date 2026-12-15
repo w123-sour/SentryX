@@ -60,6 +60,7 @@ class PostgresCareWrites:
         building_of_room: Callable[[str], Awaitable[str | None]] | None = None,
         hospital: HospitalPort | None = None,
         speech: CareSpeech | None = None,
+        recovery: DomainPort | None = None,
         push_staff_call: Callable[[str, dict], Awaitable[bool]] | None = None,
         online_staff: Callable[[], list[str]] | None = None,
         push_elder_call: Callable[[str, dict], Awaitable[bool]] | None = None,
@@ -82,6 +83,8 @@ class PostgresCareWrites:
             "review_plan_change": PostgresPlanReviewPort(sessions, authorize_elder, clock),
         }
 
+        if recovery is not None:
+            self._ports["get_work_order_recovery"] = recovery
         work_orders = PostgresWorkOrderRepository(sessions)
         if work_order_scope is not None:
             reads = SqlWorkOrderReads(work_orders, work_order_scope)

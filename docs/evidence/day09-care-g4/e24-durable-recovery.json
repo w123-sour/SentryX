@@ -1,0 +1,63 @@
+{
+  "date": "2026-12-15",
+  "base": "4de1740 + working tree (see phase4-test-index.json)",
+  "scope": "Local Edge, HTTP, in-process MCP, synthetic final events, isolated PostgreSQL. Restart checks run separately in fresh Python interpreters.",
+  "browser": {
+    "command": "python scripts/care_phase4_browser.py",
+    "result": "passed",
+    "scenarios": [
+      {
+        "fault": "request unavailable before Care write",
+        "attempts": 2,
+        "feedback": [
+          "UX-08",
+          "UX-09"
+        ],
+        "worker": "created one order with live proof"
+      },
+      {
+        "fault": "response lost after Care write",
+        "attempts": 2,
+        "feedback": [
+          "UX-08",
+          "UX-09"
+        ],
+        "worker": "reconciled original order ID"
+      },
+      {
+        "fault": null,
+        "feedback": [
+          "UX-09"
+        ]
+      }
+    ],
+    "turns": 3,
+    "completed_recovery_receipts": 2,
+    "orders": 3,
+    "manual_replays": 0,
+    "status_http": {
+      "staff": 403,
+      "other_device_session": 404
+    }
+  },
+  "postgres": {
+    "suite": "src/companion/tests/test_care_day09_durable_recovery.py",
+    "passed": 7,
+    "independent_process": {
+      "prior_commit": "done, existing order ID",
+      "no_commit_and_lost_proof": "stopped, PROOF_UNAVAILABLE, zero orders"
+    },
+    "revoked": [
+      "logout",
+      "rebind",
+      "cancel"
+    ],
+    "concurrent_claim": "one completion",
+    "stale_lease_save": "rejected"
+  },
+  "limits": [
+    "No physical microphone or tablet.",
+    "No new order after loss of final-turn proof.",
+    "Queue requires PostgreSQL availability during handoff."
+  ]
+}

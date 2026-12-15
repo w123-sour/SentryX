@@ -5,7 +5,7 @@
  * 「暂未实现」功能（提醒推送等）由 features.js 开关控制，接通后自动开放。
  */
 import {
-    deviceLogin, padMe, getElder, dialogue, dialogueStream, PadApiError,
+    deviceLogin, padMe, getElder, dialogue, dialogueStream, PadApiError, recoveryStatus,
     confirmMedication, listPlans, startHealthSession, submitHealth,
     createHelpOrder, getPreferences, setDeviceToken, getDeviceToken, clearDeviceToken,
     newKey, rtcClose, claimOptions, claimIdentity,
@@ -17,7 +17,7 @@ import { createPadAvatar } from './avatar.js';
 import { FEATURES, PENDING_NOTES } from './features.js';
 import { getDeviceCredential } from './credentials.js';
 import { createCallLog, decideCall, planFromCall } from './call-log.js';
-import { ownsMedication, submitMedication } from './medication.js';
+import { medicationAnswer, ownsMedication, submitMedication } from './medication.js';
 
 const $ = id => document.getElementById(id);
 const DEBUG = new URLSearchParams(location.search).get('debug') === '1';
@@ -394,6 +394,39 @@ async function handleUserInput(text, turnId = null) {
     }
 }
 
+// 仅查询恢复回执，不重发原话。换人、解绑或没有可信恢复记录时退出。
+const recoveryWatchers = new Set();
+async function watchRecovery(tid, token, elder) {
+    if (!token || !elder || recoveryWatchers.has(tid)) return;
+    const current = () => token === getDeviceToken() && elder === state.elderId
+        && state.identityMode === 'verified';
+    recoveryWatchers.add(tid);
+    try {
+        for (const delay of [1500, 2500, 4000, 6000, 8000, 12000, 15000, 20000, 30000]) {
+            await new Promise(resolve => setTimeout(resolve, delay));
+            if (!current()) return;
+            let result;
+            try {
+                result = await recoveryStatus(tid);
+            } catch (err) {
+                if (err.status >= 400 && err.status < 500) return;
+                continue;
+            }
+            if (!current() || result.state === 'stopped') return;
+            if (result.state === 'done') {
+                const message = '已提交给工作人员跟进。';
+                addBubble(message, 'avatar');
+                if (!medContext && !healthActive && !voice.state.speaking) {
+                    voice.speakReply(message, 'recovery-' + crypto.randomUUID());
+                }
+                return;
+            }
+        }
+    } finally {
+        recoveryWatchers.delete(tid);
+    }
+}
+
 async function processInput(clean, turnId) {
     const inputToken = getDeviceToken(), inputElder = state.elderId;
     voice.clearIdleTimer();
@@ -420,6 +453,9 @@ async function processInput(clean, turnId) {
         const reply = r.reply_text || '我在呢，您再说一遍好吗？';
         finishReplyBubble(replyBubble, reply, ROUTE_LABEL[r.route] || r.route);
         voice.speakReply(reply, tid);
+        if (tid.startsWith('sess_') && reply === '暂时没能提交，请使用社区呼叫渠道。') {
+            void watchRecovery(tid, inputToken, inputElder);
+        }
         // 复合话语保留原定稿来源，复述后由本人确认。确认用的下一句不能覆盖来源。
         if (inputToken === getDeviceToken() && inputElder === state.elderId
             && r.route === 'handoff' && tid.startsWith('sess_') && /胸痛|胸口疼|呼吸困难|喘不上气/.test(clean)
@@ -618,17 +654,6 @@ async function submitMedResult(result, source) {
     }
 }
 
-// FR-03 口语三态：先判拒服/未服再判已服，避免「还没吃」误判已服；
-// 双重否定（「我不是说不吃」）与其余未命中一律含糊 → 只澄清不写库
-function matchMedSpoken(text) {
-    const t = String(text || '');
-    if (/不是说不吃|不是不吃/.test(t)) return null;
-    if (/不想吃|不吃|别让我吃|别再让我吃/.test(t)) return 'refused';
-    if (/还没吃|没吃|一会儿吃|等会儿吃|待会儿吃|过会儿吃/.test(t)) return 'not_taken';
-    if (/吃了|吃过了|服了|服过了|已经吃|吃啦/.test(t)) return 'confirmed';
-    return null;
-}
-
 async function handleMedSpoken(clean) {
     if (!medContext?.ready) {
         const tip = '我还不确定您是哪位、或提醒详情还没接通，先按屏幕上的提示来，认出您之后才能帮您记录用药哦。';
@@ -641,7 +666,7 @@ async function handleMedSpoken(clean) {
         $('med-note').textContent = '有多条用药提醒，请看清本次药名，点选下方回答。';
         return;
     }
-    const hit = matchMedSpoken(clean);
+    const hit = medicationAnswer(clean);
     if (hit) {
         const ok = await submitMedResult(hit, 'voice');
         if (!ok && !$('med-modal').hidden) {

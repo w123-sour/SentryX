@@ -1,9 +1,9 @@
 // Only a complete, unambiguous answer to the active reminder can write a result.
 export function medicationAnswer(text) {
     const answer = text.trim().replace(/[。！!，,\s]+$/u, '').replace(/\s/g, '');
-    if (/^我?(?:已经|刚刚|刚才|刚)?(?:吃(?:过|完)?|服(?:用)?(?:过)?)(?:药)?了$/u.test(answer)) return 'confirmed';
-    if (/^(?:我)?(?:(?:还)?没(?:有)?吃(?:药)?|等一会儿再吃|待会儿再吃)$/u.test(answer)) return 'not_taken';
-    if (/^(?:我)?(?:就是|明确|决定)?不吃(?:这个药|这次的药|药)?了$/u.test(answer)) return 'refused';
+    if (/^我?(?:已经|刚刚|刚才|刚)?(?:吃(?:过|完)?|服(?:用)?(?:过)?)(?:药)?[了啦]$/u.test(answer)) return 'confirmed';
+    if (/^我?(?:(?:还)?没(?:有)?吃药?|(?:等一|一|等|待|过)会儿再?吃药?)$/u.test(answer)) return 'not_taken';
+    if (/^(?:我?(?:就是|明确|决定)?不想?吃|别再?让我吃)(?:这个药|这次的药|药)?了?$/u.test(answer)) return 'refused';
     return null;
 }
 
