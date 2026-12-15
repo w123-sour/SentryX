@@ -122,8 +122,12 @@ class ChangeReview(Contract):
     note: Text
 
 
-class HealthIn(Contract):
+class HealthSession(Contract):
     thread_id: Id
+    elder_id: Id
+
+
+class _HealthFields(Contract):
     systolic: int | None = Field(default=None, strict=True, gt=0)
     diastolic: int | None = Field(default=None, strict=True, gt=0)
     sleep_hours: float | None = Field(default=None, ge=0, le=24, allow_inf_nan=False)
@@ -133,7 +137,13 @@ class HealthIn(Contract):
     source_event_id: Id | None = None
 
 
-class HealthRecord(HealthIn):
+class HealthIn(_HealthFields):
+    thread_id: Id
+
+
+class HealthRecord(_HealthFields):
+    # Historical imports can predate session tracking. New writes still require an Id.
+    thread_id: Id | None
     record_id: Id
     elder_id: Id
     recorded_at: Instant
@@ -261,6 +271,15 @@ expose(
     body=ChangeReview,
     roles=MD,
     idempotent=True,
+)
+expose(
+    router,
+    "care",
+    "POST",
+    "/health-sessions",
+    "start_health_session",
+    HealthSession,
+    roles=("device",),
 )
 expose(
     router,

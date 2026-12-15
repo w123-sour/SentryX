@@ -104,6 +104,7 @@ class PostgresCareWrites:
             )
             health = self._ports["record_health"]
             self._ports.update(
+                start_health_session=health,
                 list_health_records=health,
                 review_health=health,
             )
@@ -134,6 +135,8 @@ class PostgresCareWrites:
         if port is None:
             raise unavailable()
         body = arguments.get("body")
+        if isinstance(body, ConfirmIn) and body.thread_id.startswith("health-"):
+            raise ContractError(403, "FORBIDDEN", "健康采集会话不能确认用药。")
         if isinstance(body, (ConfirmIn, HealthIn)) and body.thread_id.startswith("med-"):
             # A device can have multiple simultaneous reminders. Never use one
             # call's thread for a different reminder or a health questionnaire.

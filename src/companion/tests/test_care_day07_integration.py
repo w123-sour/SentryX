@@ -162,7 +162,16 @@ async def test_bound_device_receives_one_snapshot_for_doctor_plan(
                     path, headers=headers, json={**body_in, "thread_id": "thread-" + seed}
                 )
                 assert forged.status_code == 403
+                wrong_purpose = await client.post(
+                    "/api/v1/health-records",
+                    headers=headers,
+                    json={"thread_id": body_in["thread_id"], "systolic": 160},
+                )
+                assert wrong_purpose.status_code == 403
+                health = await client.post("/api/v1/health-sessions", headers=headers)
+                assert health.status_code == 200, health.text
                 for change in (
+                    {"thread_id": health.json()["data"]["thread_id"]},
                     {"thread_id": "med-" + seed},
                     {"reminder_id": seed},
                 ):
