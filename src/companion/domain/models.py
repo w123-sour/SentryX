@@ -139,7 +139,7 @@ class VoiceprintConsent(Base):
             "action IN ('enroll', 'revoke', 'renew')", name="ck_voiceprint_consents_action"
         ),
         CheckConstraint(
-            "actor_role IN ('device', 'staff')",
+            "actor_role IN ('device', 'staff', 'operator')",
             name="ck_voiceprint_consents_actor_role",
         ),
         CheckConstraint("method IN ('voice', 'staff_token')", name="ck_voiceprint_consents_method"),

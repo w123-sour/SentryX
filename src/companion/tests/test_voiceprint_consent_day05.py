@@ -74,6 +74,20 @@ def test_device_and_staff_allowed() -> None:
     ensure_consent_allowed("staff", "revoke")
 
 
+def test_operator_allowed() -> None:
+    """b139183 方案 B：运营可管声纹，策略层放行 operator（库层 CHECK 0017 同步）。"""
+    ensure_consent_allowed("operator", "enroll")
+    ensure_consent_allowed("operator", "revoke")
+
+
+class _PgConstraintError(Exception):
+    """冒充 asyncpg 约束错误：带 sqlstate，供注册器区分 unique_violation。"""
+
+    def __init__(self, sqlstate: str, message: str) -> None:
+        super().__init__(message)
+        self.sqlstate = sqlstate
+
+
 class _FakeTxn:
     async def __aenter__(self) -> _FakeTxn:
         return self
@@ -85,11 +99,16 @@ class _FakeTxn:
 class _BoomSession:
     """只做一件事：执行时抛 IntegrityError，验证 409 映射。"""
 
+    def __init__(self, sqlstate: str = "23505") -> None:
+        self._sqlstate = sqlstate
+
     def begin(self) -> _FakeTxn:
         return _FakeTxn()
 
     async def execute(self, *_args: object, **_kwargs: object) -> Any:
-        raise IntegrityError("INSERT INTO voiceprints", {}, Exception("duplicate key"))
+        raise IntegrityError(
+            "INSERT INTO voiceprints", {}, _PgConstraintError(self._sqlstate, "constraint")
+        )
 
     def add(self, _obj: object) -> None:
         return None
@@ -99,11 +118,14 @@ class _BoomSession:
 
 
 class _BoomFactory:
+    def __init__(self, sqlstate: str = "23505") -> None:
+        self._sqlstate = sqlstate
+
     def __call__(self) -> _BoomFactory:
         return self
 
     async def __aenter__(self) -> _BoomSession:
-        return _BoomSession()
+        return _BoomSession(self._sqlstate)
 
     async def __aexit__(self, *_exc: object) -> bool:
         return False
@@ -116,6 +138,35 @@ async def test_conflict_maps_to_409() -> None:
         await registry.enroll(elder_id=ELDER, actor_id=ACTOR, actor_role="device", method="voice")
     assert caught.value.status_code == 409
     assert caught.value.code == "VOICEPRINT_CONFLICT"
+
+
+async def test_non_unique_integrity_error_is_not_409() -> None:
+    """CHECK 违反（23514）等非唯一约束错误不能被伪装成「已有有效声纹」409。"""
+    factory = cast("async_sessionmaker[AsyncSession]", _BoomFactory("23514"))
+    registry = SqlVoiceprintRegistry(factory)
+    with pytest.raises(IntegrityError):
+        await registry.enroll(elder_id=ELDER, actor_id=ACTOR, actor_role="operator", method="voice")
+
+
+async def test_operator_enroll_and_revoke_is_audited(
+    registry: SqlVoiceprintRegistry,
+) -> None:
+    """真库回归：operator 角色注册/撤销都能写进 voiceprint_consents（0017 放开 CHECK）。"""
+    enrolled = await registry.enroll(
+        elder_id=ELDER, actor_id="operator_demo_a", actor_role="operator", method="voice"
+    )
+    assert enrolled["revoked_previous"] is False
+    assert (await registry.active(ELDER)) is not None
+
+    revoked_at = await registry.revoke(
+        elder_id=ELDER, actor_id="operator_demo_a", actor_role="operator", method="voice"
+    )
+    assert isinstance(revoked_at, datetime)
+    assert await registry.active(ELDER) is None
+
+    consents = await registry.consents(ELDER)
+    assert [row["action"] for row in consents][:2] == ["revoke", "enroll"]
+    assert all(row["actor_role"] == "operator" for row in consents[:2])
 
 
 async def test_family_enroll_rejected_before_db() -> None:
