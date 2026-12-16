@@ -1,0 +1,135 @@
+{
+  "date": "2026-12-16",
+  "candidate": "fd7edab2e61707b308d49b5eefc96d5d1bab27e5c136621339d7ca9d6568c55b",
+  "base_record": "c2a2667",
+  "changes": "local browser harness and documentation only",
+  "database": "companion_test@0017_voiceprint_consent_operator_role",
+  "tests": {
+    "care_mcp": {
+      "passed": 94,
+      "deselected": 880,
+      "seconds": 10.77
+    },
+    "frontend": {
+      "passed": 17
+    },
+    "voice_call": {
+      "passed": 82,
+      "deselected": 892,
+      "seconds": 2.4,
+      "warnings": [
+        "anyio already imported"
+      ]
+    },
+    "weather_notification": {
+      "passed": 18,
+      "deselected": 956,
+      "seconds": 3.18
+    }
+  },
+  "browser": {
+    "script": "scripts/care_phase4_browser.py",
+    "mode": "Edge, local HTTP, intercepted signaling, synthetic final turns, simulated TTS end, PostgreSQL rollback",
+    "checks": [
+      "PASS pad UX-08",
+      "PASS pad UX-08",
+      "PASS pad UX-09",
+      "PASS recovery status restricted to original device session",
+      "PASS board: three turns, three summaries",
+      "PASS staff claim and close one order",
+      "PASS E06 ambiguous answer ignored, explicit answer confirmed once",
+      "PASS late success after local session removal: no bubble or TTS",
+      "PASS E15 six grades, E11 unauthorized review denied",
+      "PASS E11 doctor confirmation and simulated receipt",
+      "PASS E15 yellow referral retains grade, no hospital receipt",
+      "PASS MCP audit, three durable recoveries, one order per turn"
+    ],
+    "orders": 4,
+    "recoveries_done": 3,
+    "staff_status": 403,
+    "other_session_status": 404,
+    "elapsed_scope": "foreground MCP call only",
+    "records": [
+      {
+        "scenario": "lost_reply",
+        "call_id": "mcp_868c9e31052a42aaa5b8e7e07ebe8f2b",
+        "turn_id": "sess_324503de35d8484fa3c2c2ce9484d488-2",
+        "code": "DEPENDENCY_UNAVAILABLE",
+        "attempts": 2,
+        "elapsed_ms": 117.132,
+        "foreground_order_id": null,
+        "database_order_id": "wo_b49929c09d1c4fe3a4ab93f3bf6324d4"
+      },
+      {
+        "scenario": "before_write",
+        "call_id": "mcp_41e73cb8edb8425fbd667d9f649f24bd",
+        "turn_id": "sess_324503de35d8484fa3c2c2ce9484d488-3",
+        "code": "DEPENDENCY_UNAVAILABLE",
+        "attempts": 2,
+        "elapsed_ms": 13.021,
+        "foreground_order_id": null,
+        "database_order_id": "wo_ca61f8aef0a04d0293e97c4940f16139"
+      },
+      {
+        "scenario": "normal",
+        "call_id": "mcp_c4f960005a234ebaa5096b720689eb93",
+        "turn_id": "sess_324503de35d8484fa3c2c2ce9484d488-1",
+        "code": null,
+        "attempts": 1,
+        "elapsed_ms": 181.249,
+        "foreground_order_id": "wo_5d4da87cbcb041e183cdc6e5a12dd6a6",
+        "database_order_id": "wo_5d4da87cbcb041e183cdc6e5a12dd6a6"
+      },
+      {
+        "scenario": "session_changed_before_response",
+        "call_id": "mcp_5f9d701fc40247a8bc27c8d864608689",
+        "turn_id": "sess_324503de35d8484fa3c2c2ce9484d488-4",
+        "code": "DEPENDENCY_UNAVAILABLE",
+        "attempts": 2,
+        "elapsed_ms": 12.966,
+        "foreground_order_id": null,
+        "database_order_id": "wo_713f586614d44bfeb40e9177a2664f70"
+      }
+    ]
+  },
+  "fault_injection": {
+    "mode": "MCP client with FakeBusiness, in-memory failure sink, 2500 ms delayed business for timeout",
+    "timeout_ms": 2000,
+    "max_retries": 1,
+    "same_source_on_retry": true,
+    "records": [
+      {
+        "call_id": "mcp_dafe0f9afb2f403ca1605c61ddaee416",
+        "turn_id": "sess_g5-f3a59ea19e",
+        "code": "FORBIDDEN",
+        "attempts": 1,
+        "elapsed_ms": 184.117,
+        "handoffs": 0
+      },
+      {
+        "call_id": "mcp_4799bdf0d9774e1fb750460a056d52c1",
+        "turn_id": "sess_g5-61bb85d398",
+        "code": "STATE_CONFLICT",
+        "attempts": 1,
+        "elapsed_ms": 5.601,
+        "handoffs": 0
+      },
+      {
+        "call_id": "mcp_5e88864506624f8eb7e63950b6b90d16",
+        "turn_id": "sess_g5-577bc30adf",
+        "code": "VALIDATION_ERROR",
+        "attempts": 1,
+        "elapsed_ms": 4.322,
+        "handoffs": 0
+      },
+      {
+        "call_id": "mcp_bbb4e92c985641edb171c1ab93939e9b",
+        "turn_id": "sess_g5-3be87f3cc6",
+        "code": "DEPENDENCY_UNAVAILABLE",
+        "attempts": 2,
+        "elapsed_ms": 4017.003,
+        "handoffs": 1
+      }
+    ]
+  }
+}

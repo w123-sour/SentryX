@@ -1,0 +1,116 @@
+{
+  "date": "2026-12-16",
+  "candidate": "fd7edab2e61707b308d49b5eefc96d5d1bab27e5c136621339d7ca9d6568c55b",
+  "scope": "Day10 candidate plus local browser test and evidence changes. No production changes.",
+  "database": "Dedicated temporary PostgreSQL database, migrated from empty to 0017_voiceprint_consent_operator_role, removed after run",
+  "pytest": {
+    "passed": 974,
+    "failed": 0,
+    "skipped": 0,
+    "seconds": 147.19,
+    "warnings": 1,
+    "care_test_filename_prefix": "test_care_",
+    "care_cases_in_total": 202
+  },
+  "coverage": [
+    [
+      "scope",
+      "statements",
+      "missed",
+      "percent"
+    ],
+    [
+      "companion including tests",
+      22050,
+      1463,
+      93.37
+    ],
+    [
+      "companion excluding tests",
+      9558,
+      1306,
+      86.34
+    ],
+    [
+      "companion/care",
+      2275,
+      180,
+      92.09
+    ]
+  ],
+  "node": {
+    "passed": 17,
+    "failed": 0,
+    "skipped": 0
+  },
+  "checks": [
+    "ruff check",
+    "ruff format --check",
+    "mypy",
+    "export_contracts.py --check",
+    "alembic heads",
+    "alembic upgrade head --sql",
+    "node --check scripts/care_phase4_browser.cjs"
+  ],
+  "browser": {
+    "mode": "Edge, local HTTP, synthetic final frames, simulated speech end, PostgreSQL rollback",
+    "exit_code": 0,
+    "checks": [
+      "PASS pad UX-08",
+      "PASS pad UX-08",
+      "PASS pad UX-09",
+      "PASS recovery status restricted to original device session",
+      "PASS board: three turns, three summaries",
+      "PASS staff claim and close one order",
+      "PASS E06 ambiguous answer ignored, explicit answer confirmed once",
+      "PASS late success after local session removal: no bubble or TTS",
+      "PASS E15 six grades, E11 unauthorized review denied",
+      "PASS E11 doctor confirmation and replay, simulated receipt SHA256 07ecc087b998708a63d6eb592d705c8aa1ddfaff933f43263323b6a527160f2a",
+      "PASS E15 yellow referral retains grade, no hospital receipt",
+      "PASS MCP audit, three durable recoveries, one order per turn"
+    ],
+    "mcp": [
+      {
+        "scenario": "lost_reply",
+        "call_id": "mcp_b0d1b148bdf74a85b04e0f44a19b0291",
+        "turn_id": "sess_cc5275496f9d4d6d8bfe54179df90997-2",
+        "code": "DEPENDENCY_UNAVAILABLE",
+        "attempts": 2,
+        "elapsed_ms": 84.58,
+        "foreground_order_id": null,
+        "database_order_id": "wo_0448802c09dd416e842a5c2fea9f8786"
+      },
+      {
+        "scenario": "before_write",
+        "call_id": "mcp_04d232f65fb7411ca4c0df124089eaee",
+        "turn_id": "sess_cc5275496f9d4d6d8bfe54179df90997-3",
+        "code": "DEPENDENCY_UNAVAILABLE",
+        "attempts": 2,
+        "elapsed_ms": 16.126,
+        "foreground_order_id": null,
+        "database_order_id": "wo_1eafd8d58fdf44f4b85528de3b9de50f"
+      },
+      {
+        "scenario": "normal",
+        "call_id": "mcp_08e5d63ecc88412d80647f6423dac96b",
+        "turn_id": "sess_cc5275496f9d4d6d8bfe54179df90997-1",
+        "code": null,
+        "attempts": 1,
+        "elapsed_ms": 134.745,
+        "foreground_order_id": "wo_007421ef26ab40bd920ea6c10557c7c6",
+        "database_order_id": "wo_007421ef26ab40bd920ea6c10557c7c6"
+      },
+      {
+        "scenario": "session_changed_before_response",
+        "call_id": "mcp_96d51c808085460a9413876c437e204e",
+        "turn_id": "sess_cc5275496f9d4d6d8bfe54179df90997-4",
+        "code": "DEPENDENCY_UNAVAILABLE",
+        "attempts": 2,
+        "elapsed_ms": 17.599,
+        "foreground_order_id": null,
+        "database_order_id": "wo_7be3c90300034b40b2712fbaf36c0e67"
+      }
+    ]
+  },
+  "physical_device_verified": false
+}

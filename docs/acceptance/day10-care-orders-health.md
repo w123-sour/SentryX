@@ -19,12 +19,14 @@
 ```powershell
 $env:TEST_DATABASE_URL="<companion_test>"; $env:DATABASE_URL=$env:TEST_DATABASE_URL
 New-Item -ItemType Directory -Force .cache | Out-Null
-uv run --locked --extra dev pytest -ra --tb=short --basetemp=".cache/g5-review-<run>" -k "test_care_day05_postgres or test_care_day07_phase3_postgres or test_care_work_order_claim or test_care_daily_facts or test_human_call_day07 or test_care_day08_gaps or test_care_day08_phase5_postgres or test_care_day09_health_sessions or test_e25"
+$run = [guid]::NewGuid().ToString("N")
+uv run --locked --extra dev pytest -ra --tb=short --basetemp=".cache/g5-review-$run" -k "test_care_day05_postgres or test_care_day07_phase3_postgres or test_care_work_order_claim or test_care_daily_facts or test_human_call_day07 or test_care_day08_gaps or test_care_day08_phase5_postgres or test_care_day09_health_sessions or test_e25"
 ```
 
 | 项目 | 结果 |
 |---|---|
 | 专项回归 | **86 passed**，888 deselected，0 failed，0 skipped（22.28s） |
+| 交接复核 | 原 86 项中的 84 项复跑通过（10.65 秒，890 项未选中）。本次将末尾 test_e25 改为 (test_e25 and not test_platform_real)，排除会清理平台表的文件中的两种参数组合。原结果与复跑结果不累加 |
 | 首次复跑 | 85 passed、888 deselected、1 error：`test_platform_real.py::test_e25_revoke_denies_family[sql]` 清库时被第二阶段教学会话外键阻塞 |
 | 处理 | 步骤 B 现场记录完成后重置 `companion_test` 并迁移到 0017，重跑全绿；平台用例的清库逻辑要求测试库无残留教学会话，已写入交接注意事项 |
 | 页面 | 步骤 B 未重复截图；页面在第二阶段已验证（两行待处理、统计 2/2）。本轮为 HTTP + 数据库逐单核对 |
@@ -51,12 +53,12 @@ uv run --locked --extra dev pytest -ra --tb=short --basetemp=".cache/g5-review-<
 | 已验证定稿语音求助 | 建单成功，详情脱敏为“语音求助：长者请求护工到房间协助”，重放同一单 | 现场 HTTP + 语音证明（`wo_23f9…`） |
 | 求助合并红色信号 | 先提示呼叫渠道，再进入医生复核，同源一单 | `test_care_day08_gaps.py::test_compound_turn` |
 | 忙线 / 无人接听 / 拒绝 | 按 `call_id` 建兜底单，重复结束不重复建单 | `test_human_call_day07.py::test_finish_busy_or_no_answer_files_fallback_order`、`test_replayed_finish_receipt_never_files_second_order` |
-| 已接通后结束 | 正常关单，不另建兜底单 | `test_human_call_day07.py::test_finish_ended_notifies_both_sides_and_closes_room` |
+| 已接通后结束 | 不另建兜底单 | `test_human_call_day07.py::test_finish_after_connected_never_files_second_order` |
 | 场景定位 | 兜底单按 `call_id` 去重并带出呼叫场景 | `test_call_fallback_order_keys_on_call_id_and_locates_scene` |
 
 ## 五、C/D 自动化验收映射
 
-E15 分级（`test_care_day08_phase5_postgres.py` 参数化用例）：
+E15 分级由 `test_care_day08_phase5_postgres.py::test_care_day08_health_help_and_review` 的样本循环验证。
 
 | 输入 | 预期 | 结果 |
 |---|---|---|
@@ -64,9 +66,9 @@ E15 分级（`test_care_day08_phase5_postgres.py` 参数化用例）：
 | 160 / 179，无红色主诉 | 黄色 pending_staff | 通过（`sys160`、`sys179`）；归档与转医生见复核用例 |
 | 180 | 红色 pending_doctor | 通过（`sys180`），未授权确认被拒、绑定医生确认与重放见 E11 用例 |
 | 缺血压、无红色主诉 | 未判定，保留缺项 | 通过（缺项用例不补造数值） |
-| 缺血压、明确红色主诉 | 红色 pending_doctor，先提示呼叫 | 通过（`sys159-still-chest` 等红色参数） |
+| 缺血压、明确红色主诉 | 红色 pending_doctor | `no-bp-chest` 验证分级和缺项。语音提示顺序留第四阶段现场核对 |
 
-E11 复核与模拟请求：`test_care_day09_health_sessions.py` 验证待复核列表、护工/医生角色边界、确认回执与数据库一致；模拟医院请求只在有效确认后发生一次，越权与重放不再发起，详见该文件用例断言。
+E11 复核与模拟请求由 `test_care_day08_phase5_postgres.py::test_care_day08_health_help_and_review` 验证。红色复核样本使用 185，越权后请求数为 0，医生确认后为 1，重放后仍为 1，回执一致。`test_care_day09_health_sessions.py` 另验健康会话及复核入口。
 
 E25 计划审批：
 

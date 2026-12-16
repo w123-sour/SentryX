@@ -41,8 +41,8 @@
 
 ## 四、C/D 自动化验收
 
-- E15 分级：159 绿色；160/179 黄色 pending_staff；180 红色 pending_doctor；缺血压保留缺项；缺血压+红色主诉先提示呼叫。由 `test_care_day08_phase5_postgres.py` 参数化用例覆盖。
-- E11 复核与模拟请求：`test_care_day09_health_sessions.py` 覆盖待复核列表、角色边界、确认回执与数据库一致；模拟请求只在有效确认后一次。
+- E15 分级由 `test_care_day08_phase5_postgres.py` 的样本循环验证。159 绿色，160/179 黄色，180 红色。`no-bp` 保留缺项，`no-bp-chest` 为红色。真实提示顺序由第四阶段核对。
+- E11 由 `test_care_day08_phase5_postgres.py::test_care_day08_health_help_and_review` 验证复核权限、模拟医院请求次数和回执重放。`test_care_day09_health_sessions.py` 补充会话与复核入口验证。
 - E25 审批：护工申请、运营直改被拒、未绑定医生审批被拒；驳回不改计划、批准仅一次、原快照保留、新实例用新版本、并发审批。由 `test_care_day07_phase4_postgres.py`、`test_care_plan_change_requests.py`、`test_care_day05_postgres.py` 的 `test_e25_*` 覆盖。
 
 ## 五、复跑与阻断项

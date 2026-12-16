@@ -1,0 +1,53 @@
+{
+  "date": "2026-12-16",
+  "candidate": "fd7edab",
+  "mode": "Local Windows, independent companion in memory, ephemeral loopback port, aiortc client, existing FunASR container",
+  "audio": "scripts/fixtures/probe_l3_zh_16k.wav",
+  "physical_tablet": false,
+  "live_microphone": false,
+  "wake_word_spoken": false,
+  "experiments": [
+    {
+      "path": "Existing signaling service on 8765, main checkout",
+      "login": true,
+      "ws": true,
+      "rtc_answer": true,
+      "final": false,
+      "result": "timeout, including retry with silence padding and reply_gate resume; no change made to running service"
+    },
+    {
+      "path": "Local FunASR L3 realtime probe, port 10096",
+      "exit_code": 0,
+      "elapsed_process_ms": 8271,
+      "expected_keyword": true
+    },
+    {
+      "path": "Candidate independent signaling, wake model disabled",
+      "expected_keyword": true,
+      "final": true
+    },
+    {
+      "path": "Candidate independent signaling, Day10 dev-only environment",
+      "wake_model_loaded": false,
+      "reason": "sherpa_onnx missing in dev-only venv",
+      "final": true
+    },
+    {
+      "path": "Candidate independent signaling, audio-enabled interpreter, isolated localhost port",
+      "wake_model_loaded": true,
+      "mode": "manual resume via reply_gate after negotiation, 1s leading and 4s trailing silence in memory",
+      "first_audio_frame": true,
+      "call_text_frames": 9,
+      "final": true,
+      "expected_keyword": true,
+      "session_closed": true,
+      "tracebacks": 0,
+      "errors": 0
+    }
+  ],
+  "limitations": [
+    "No wake word or physical device test",
+    "No live speech-to-order or audible TTS verification",
+    "L3 elapsed time measures the probe process, not interaction P95"
+  ]
+}
