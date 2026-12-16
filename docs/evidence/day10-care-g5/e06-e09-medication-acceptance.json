@@ -52,9 +52,11 @@
       "test_care_missed_dose.py::test_e07_uses_original_deadline_and_returns_original_order_on_restart",
       "test_care_day07_phase3_postgres.py::test_e07_retry_after_plan_change_keeps_frozen_snapshot",
       "test_care_reminder_timeline.py::test_lost_ack_replays_exact_event_then_next_slot_creates_new_call",
-      "test_care_reminder_timeline.py::test_call_validity_hides_expired_pending_call"
+      "test_care_reminder_timeline.py::test_expired_original_event_is_not_replayed_or_replaced"
     ],
+    "supplement": "e07-explicit-delivery.json",
     "onsite": {
+      "scope": "历史样本键沿用原标签。两组均无明确投递回执或本人结果，明确离线和未服见独立补验。",
       "instance": "隔离集成实例（独立提交、独立连接）",
       "simulated_clock": "2026-12-07T00:00:00Z 起（= 08:00 Asia/Shanghai，测试夹具假时钟）",
       "teaching_ids": {

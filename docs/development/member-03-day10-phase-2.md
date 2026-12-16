@@ -31,7 +31,8 @@
 ### E07 离线与未服
 
 - 自动化：`test_job_wakes_on_first_minute_then_escalates_before_rescan`、`test_e07_uses_original_deadline_and_returns_original_order_on_restart`、`test_e07_retry_after_plan_change_keeps_frozen_snapshot`、`test_lost_ack_replays_exact_event_then_next_slot_creates_new_call` 全部通过；离线保留投递状态、未服继续等待、按原计划三次投递、截止前不转单、重启沿用原快照。
-- 现场对账：独立提交的教学实例（前缀 `c0cc23c7789940b9b23b67bbe52cc328`）假时钟 2026-12-07T00:00Z 起，两个实例各三次投递（00:00、00:05、00:10Z），T+15 各一单（`35440b…`、`311322…`），16:17:02Z 模拟重启重复扫描后仍各 1 单；看板 16:17:03Z 可见，外楼栋 0，页面两行均显示。
+- 初次对账的两个无应答样本各投递三次、到期各一单，模拟重启后无重复。北京时间 16:17:03 核对到原单 `35440b…`、`311322…`，保留供第三阶段使用。
+- [明确离线与未服补验](../evidence/day10-care-g5/e07-explicit-delivery.json) 已通过。离线三次 offline，未服由本人会话提交 not_taken 后继续等待。两条分支均无提前转单，到期各一单，重复扫描不新增。Edge 本楼栋可见两单，外楼栋不可见。受控时钟与模拟回执，事务已回滚。
 - 记录：`delivery_status=null` 表示设备无回执，按未确认处理。
 
 ### E08 拒服与并发
