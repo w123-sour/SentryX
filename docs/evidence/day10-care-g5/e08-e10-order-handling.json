@@ -1,0 +1,128 @@
+{
+  "scenario": "Day10 阶段三 步骤 B 护工工单处理与求助（E08–E10）",
+  "executed_at": "2026-12-16T17:21:34+08:00",
+  "candidate": {
+    "sha": "fd7edab2e61707b308d49b5eefc96d5d1bab27e5c136621339d7ca9d6568c55b",
+    "branch": "codex/care-day10-g5",
+    "head_record": "f9e946a"
+  },
+  "environment": {
+    "timezone": "Asia/Shanghai",
+    "database": "companion_test@0017_voiceprint_consent_operator_role",
+    "clock": "受控时钟：业务时刻 2026-12-07T00:16Z～2026-12-08T00:30Z（加速演示，仅用于业务分支，不作时限判定）",
+    "mode": "隔离集成实例（ASGI + 真实 PostgreSQL + 教学账号），复用第二阶段两张无应答漏服单",
+    "teaching_prefix": "c0cc23c7789940b9b23b67bbe52cc328"
+  },
+  "before": {
+    "offline_order": {
+      "order_id": "35440b9fa42e4cbe8fba30201e1f27c8",
+      "source": "93f38853024b44f8a4e63b2580153ebe",
+      "status": "open",
+      "version": 1,
+      "assignee": null
+    },
+    "not_taken_order": {
+      "order_id": "31132267401c4679b6b318c4859d26e9",
+      "source": "fe9827977f3842e88c5bd722b9a08e8b",
+      "status": "open",
+      "version": 1,
+      "assignee": null
+    },
+    "outside_list_total": 0
+  },
+  "scenario1_claim": {
+    "result": "通过",
+    "claim_statuses": [200, 409],
+    "conflict_code": "STATE_CONFLICT",
+    "winner_assignee": "c0cc23c7789940b9b23b67bbe52cc328_staff",
+    "loser_refresh": "in_progress / staff / version 2",
+    "outside_claim_status": 403,
+    "outside_close_status": 403,
+    "non_claimant_close_status": 409,
+    "non_claimant_close_code": "STATE_CONFLICT",
+    "state_changed_by_unauthorized": false
+  },
+  "scenario2_close": {
+    "result": "通过",
+    "empty_resolution_status": 422,
+    "empty_resolution_code": "VALIDATION_ERROR",
+    "valid_close_status": 200,
+    "closed": {
+      "status": "closed",
+      "version": 3,
+      "assignee": "c0cc23c7789940b9b23b67bbe52cc328_staff",
+      "resolution": "教学处理：已上门核对，长者已补服",
+      "closed_at": "2026-12-07T00:16:00Z"
+    },
+    "replay_status": 200,
+    "replay_same_receipt": true
+  },
+  "scenario3_late_confirm": {
+    "result": "通过",
+    "claim_status": 200,
+    "late_confirm_status": 200,
+    "late_state": "escalated",
+    "late_outcome": "confirmed",
+    "replay_same": true,
+    "report_day1": "今日有 3 条生活记录。用药提醒已转人工跟进。用药提醒已转人工跟进。护工已完成人工跟进。",
+    "report_day2_before_close": "今日有 1 条生活记录。长者自述已服。",
+    "report_day2_after_close": "今日有 2 条生活记录。长者自述已服。护工已完成人工跟进。",
+    "order_after_close": {
+      "status": "closed",
+      "version": 3,
+      "assignee": "c0cc23c7789940b9b23b67bbe52cc328_peer",
+      "resolution": "护工已完成人工跟进",
+      "closed_at": "2026-12-08T00:30:00Z"
+    },
+    "silently_closed": false
+  },
+  "scenario4_key_help": {
+    "result": "通过",
+    "status": 200,
+    "order_id": "wo_be961551985c48b1aec3f65334601e37",
+    "elder_id": null,
+    "replay_same": true,
+    "staff_visible": true,
+    "outside_visible": false
+  },
+  "scenario4_voice_help": {
+    "result": "通过",
+    "status": 200,
+    "order_id": "wo_23f96342d6ec4344b480f79a5be8fc3d",
+    "detail": "语音求助：长者请求护工到房间协助",
+    "replay_same": true
+  },
+  "database": {
+    "idempotency_receipts": {
+      "claim_offline": 1,
+      "close_offline": 1,
+      "confirm_not_taken": 1,
+      "close_not_taken": 1
+    },
+    "orders_for_elder": 3,
+    "source_counts": {
+      "reminder_offline": 1,
+      "reminder_not_taken": 1,
+      "key_help": 1,
+      "voice_help": 1
+    }
+  },
+  "automated": {
+    "regression_result": "86 passed, 888 deselected, 0 failed, 0 skipped, 22.28s",
+    "regression_note": "首次复跑 85 passed + 1 error（平台清库被教学会话外键阻塞），重置 companion_test 至 0017 后全绿",
+    "cited": [
+      "test_care_day08_gaps.py::test_compound_turn（求助合并红色信号）",
+      "test_human_call_day07.py::test_finish_busy_or_no_answer_files_fallback_order",
+      "test_human_call_day07.py::test_replayed_finish_receipt_never_files_second_order",
+      "test_human_call_day07.py::test_call_fallback_order_keys_on_call_id_and_locates_scene",
+      "test_human_call_day07.py::test_finish_ended_notifies_both_sides_and_closes_room"
+    ]
+  },
+  "cleanup": "现场操作完成后重置 companion_test 并迁移至 0017，以复跑平台与 E25 用例；本文件为操作时快照，行数据不保留",
+  "redaction": {
+    "raw_transcript_recorded": false,
+    "personal_fields_recorded": false,
+    "note": "仅保留教学前缀、工单号、状态、版本、摘要与计数；不含姓名、房间、语音原文或令牌"
+  },
+  "verification_level": "服务层 + 真实 PostgreSQL + 隔离 HTTP 实例；页面未重复截图，语音与真机留第四阶段"
+}

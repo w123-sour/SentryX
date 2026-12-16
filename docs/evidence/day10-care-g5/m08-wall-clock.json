@@ -1,0 +1,53 @@
+{
+  "scenario": "M-08 真实时钟：计划 T 到漏服工单创建",
+  "executed_at": "2026-12-16T16:30:44+08:00",
+  "candidate": {
+    "sha": "fd7edab2e61707b308d49b5eefc96d5d1bab27e5c136621339d7ca9d6568c55b",
+    "branch": "codex/care-day10-g5",
+    "head_record": "1a9749e"
+  },
+  "environment": {
+    "timezone": "Asia/Shanghai",
+    "database": "companion_test@0017_voiceprint_consent_operator_role",
+    "mode": "正常时钟、隔离事务（结束回滚）、记录型发布器无设备应答、期间重启调度"
+  },
+  "raw": {
+    "mode": "wall clock, isolated PostgreSQL transaction, scheduler restart, recording publisher without device response",
+    "scheduled_at": "2026-12-16T08:15:00+00:00",
+    "calls": [
+      "2026-12-16T08:15:00.027320+00:00",
+      "2026-12-16T08:20:00.027678+00:00",
+      "2026-12-16T08:25:00.049229+00:00"
+    ],
+    "restart_at": "2026-12-16T08:21:05.003320+00:00",
+    "created_at": "2026-12-16T08:30:00.004204+00:00",
+    "orders": 1,
+    "elapsed_seconds": 900.004204,
+    "limit_seconds": 900,
+    "within_limit": false,
+    "early": false
+  },
+  "exit_code": 1,
+  "classification": {
+    "execution_error": false,
+    "early": false,
+    "attempts": 3,
+    "orders": 1,
+    "strict_limit_seconds": 900,
+    "elapsed_seconds": 900.004204,
+    "strict_overrun_ms": 4.204,
+    "engineering_tolerance": {
+      "min_seconds": 900.0,
+      "max_seconds": 900.05,
+      "within": true,
+      "confirmed_by": "待成员 1 确认"
+    },
+    "note": "退出码 1 来自脚本 elapsed == 900 的精确断言，不是执行异常；未提前建单，三次尝试与唯一工单均成立。"
+  },
+  "redaction": {
+    "order_id_recorded": false,
+    "personal_fields_recorded": false,
+    "note": "脚本按设计不输出工单号与看板时间；仅保留时间线、计数与判定"
+  },
+  "verification_level": "本地正常时钟自动化；看板可见性由独立已提交实例与护工页面另行核对，不能从本回滚脚本推断"
+}

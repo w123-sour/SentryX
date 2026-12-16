@@ -53,7 +53,29 @@ async function checkHealth(browser) {
     const receipt = (await result.json()).data.hospital_receipt;
     assert.ok(receipt);
     await rows.filter({hasText:receipt}).first().waitFor();
-    console.log('PASS E11 doctor confirmation and simulated receipt');
+    const request = result.request();
+    const key = await request.headerValue('idempotency-key');
+    assert.ok(key);
+    const replay = await api.request.post(request.url(), {
+        headers: {Authorization: 'Bearer ' + tokens.doctor, 'Idempotency-Key': key},
+        data: request.postDataJSON(),
+    });
+    assert.equal(replay.status(), 200);
+    assert.equal((await replay.json()).data.hospital_receipt, receipt);
+    const digest = require('node:crypto').createHash('sha256').update(receipt).digest('hex');
+    console.log('PASS E11 doctor confirmation and replay, simulated receipt SHA256', digest);
+    const staff = await pageFor(browser, 'staff', 'staff/orders');
+    await staff.getByRole('button', {name:'复核黄色事项'}).first().click();
+    await staff.locator('select:visible').filter({has:staff.locator('option[value=escalate]')}).selectOption('escalate');
+    await staff.locator('textarea:visible').fill('教学转交');
+    const escalation = staff.waitForResponse(r => r.url().endsWith('/health/hitl/resume'));
+    await staff.getByRole('button', {name:'提交复核'}).click();
+    const yellow = (await (await escalation).json()).data;
+    assert.equal(yellow.review_state, 'pending_doctor');
+    assert.equal(yellow.grade, 'yellow');
+    assert.ok(!yellow.hospital_receipt);
+    console.log('PASS E15 yellow referral retains grade, no hospital receipt');
+    await staff.close();
     await api.close();
     await doctor.close();
 }
@@ -62,7 +84,21 @@ async function checkOrders(browser) {
     const page = await browser.newPage();
     page.setDefaultTimeout(10000);
     let socket;
-    await page.routeWebSocket('**/ws/signaling/**', s => {socket = s;});
+    let recoverySpeech = 0;
+    // Simulated signaling has no TTS server. Finish the local fallback and
+    // let the production half-duplex gate reopen before sending another turn.
+    await page.addInitScript(() => {
+        speechSynthesis.speak = utterance => setTimeout(() => utterance.onend?.(), 60);
+    });
+    await page.routeWebSocket('**/ws/signaling/**', s => {
+        socket = s;
+        s.onMessage(raw => {
+            const msg = JSON.parse(raw);
+            if (msg.type === 'tts' && msg.turn_id.startsWith('recovery-')) recoverySpeech++;
+            if (msg.type === 'tts') s.send(JSON.stringify({type:'tts_error', turn_id:msg.turn_id}));
+        });
+    });
+    const waitListening = () => page.locator('#avatar-stage:not(.speaking)').waitFor({state:'attached'});
     await page.addInitScript(c => {window.__DEVICE_CRED__ = c;}, cred);
     await page.goto(url + '/pad/');
     for (let i=0; !socket && i<100; i++) await page.waitForTimeout(100);
@@ -70,6 +106,7 @@ async function checkOrders(browser) {
     socket.send(JSON.stringify({event_type:'speech.transcript.v1',payload:{kind:'final',text:'小伴小伴'}}));
     // Send each turn once. Only the server-side worker may recover it.
     for (const i of [1, 2, 0]) {
+        await waitListening();
         const isFailure = i !== 0;
         const successes = await page.getByText('已提交给工作人员跟进').count();
         const expected = isFailure ? '暂时没能提交' : '已提交给工作人员跟进';
@@ -99,12 +136,27 @@ async function checkOrders(browser) {
     assert.equal(await summaries.count(),3);
     assert.ok(!(await staff.locator('body').innerText()).includes('测试乙'));
     console.log('PASS board: three turns, three summaries');
+    const claim = staff.waitForResponse(r => r.url().endsWith('/claim'));
+    await staff.locator('.order-table').getByRole('button',{name:'认领',exact:true}).first().click();
+    const claimed = (await (await claim).json()).data;
+    assert.equal(claimed.status, 'in_progress');
+    await staff.locator('.order-table').getByRole('button',{name:'完成并填写结果'}).first().click();
+    await staff.getByLabel('处理结果',{exact:true}).fill('教学处置完成');
+    const close = staff.waitForResponse(r => r.url().endsWith('/close'));
+    await staff.getByRole('button',{name:'确认完成'}).click();
+    const closed = (await (await close).json()).data;
+    assert.equal(closed.order_id, claimed.order_id);
+    assert.equal(closed.status, 'closed');
+    assert.equal(closed.version, claimed.version + 1);
+    console.log('PASS staff claim and close one order');
+    await staff.close();
     let posts = 0;
     page.on('request', r => {if (r.url().endsWith('/confirm')) posts++;});
     call.payload.expires_at = new Date(Date.now()+300000).toISOString();
     socket.send(JSON.stringify(call));
     await page.click('#btn-call-accept');
     await page.locator('#med-modal [data-result=confirmed]:enabled').waitFor();
+    await waitListening();
     const send = (kind, text) => socket.send(JSON.stringify({
         event_type:'speech.transcript.v1', payload:{turn_id:crypto.randomUUID(), kind, text},
     }));
@@ -112,12 +164,36 @@ async function checkOrders(browser) {
     send('final', '我记不清吃没吃');
     await page.getByText('吃没吃呀？照实告诉我就行', {exact:false}).first().waitFor({state:'attached'});
     assert.equal(posts, 0);
+    await waitListening();
     const confirmed = page.waitForResponse(r=>r.url().endsWith('/confirm'));
     send('final', '我已经吃了。');
     assert.equal((await (await confirmed).json()).data.state, 'confirmed');
     await page.locator('#med-modal').waitFor({state:'hidden'});
     assert.equal(posts, 1);
     console.log('PASS E06 ambiguous answer ignored, explicit answer confirmed once');
+    // Drop the local session after the server has completed, before the page
+    // receives the successful response. The old result must stay private.
+    await waitListening();
+    const successCount = await page.getByText('已提交给工作人员跟进').count();
+    const speechCount = recoverySpeech;
+    const target = '/work-order-recoveries/' + events[3].payload.turn_id;
+    await page.route('**' + target, async route => {
+        const response = await route.fetch();
+        if ((await response.json()).data?.state === 'done') {
+            await page.evaluate(() => localStorage.removeItem('yx.pad.token'));
+        }
+        await route.fulfill({response});
+    });
+    const delivered = page.waitForResponse(async r =>
+        r.url().endsWith(target) && (await r.json()).data?.state === 'done');
+    socket.send(JSON.stringify(events[3]));
+    await (await delivered).finished();
+    await page.waitForFunction(() => !localStorage.getItem('yx.pad.token'));
+    await page.evaluate(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve))));
+    assert.equal(await page.getByText('已提交给工作人员跟进').count(), successCount);
+    assert.equal(recoverySpeech, speechCount);
+    console.log('PASS late success after local session removal: no bubble or TTS');
+    await page.close();
 }
 
 (async () => {

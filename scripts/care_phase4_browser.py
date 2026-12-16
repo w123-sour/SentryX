@@ -68,12 +68,20 @@ async def check(mp: pytest.MonkeyPatch) -> None:
         channel = _channel("sess_" + uuid4().hex)
         channel.device_id = seed.device
         runtime._channels[seed.device] = channel
-        for text in ("快来帮我，测试甲", "快来帮我，测试乙", "快来帮我，测试丙"):
+        for text in (
+            "快来帮我，测试甲",
+            "快来帮我，测试乙",
+            "快来帮我，测试丙",
+            "快来帮我，测试丁",
+        ):
             await runtime._emit_transcript(
                 channel, {"type": "call_text", "kind": "asr_final", "text": text}
             )
-        outage_turn = channel.turn_id
-        assert outage_turn and len(events) == 3
+        logout_turn = channel.turn_id
+        assert logout_turn and len(events) == 4
+        outage_payload = events[2]["payload"]
+        assert isinstance(outage_payload, dict)
+        outage_turn = str(outage_payload["turn_id"])
         payload = events[1]["payload"]
         assert isinstance(payload, dict)
         fault_turn = str(payload["turn_id"])
@@ -104,7 +112,7 @@ async def check(mp: pytest.MonkeyPatch) -> None:
         async def drop_reply(
             self: PortCareWorkOrderBusiness, body: OrderIn, actor: AuthContext
         ) -> Order:
-            if body.source_event_id == outage_turn:
+            if body.source_event_id in (outage_turn, logout_turn):
                 unavailable.append(body.source_event_id)
                 raise TimeoutError
             order = await original(self, body, actor)
@@ -156,10 +164,16 @@ async def check(mp: pytest.MonkeyPatch) -> None:
                 child = await asyncio.create_subprocess_exec(
                     "node", "scripts/care_phase4_browser.cjs", stdin=asyncio.subprocess.PIPE
                 )
-                await child.communicate(json.dumps(data).encode())
+                try:
+                    async with asyncio.timeout(90):
+                        await child.communicate(json.dumps(data).encode())
+                finally:
+                    if child.returncode is None:
+                        child.kill()
+                        await child.wait()
                 assert child.returncode == 0
                 assert len(lost) == 2 and lost[0] == lost[1]
-                assert len(unavailable) == 2
+                assert len(unavailable) == 4
                 assert any(r.order_id and r.turn_id != fault_turn for r in audit.records)
                 assert any(
                     r.turn_id == fault_turn
@@ -167,7 +181,7 @@ async def check(mp: pytest.MonkeyPatch) -> None:
                     and r.code == "DEPENDENCY_UNAVAILABLE"
                     for r in audit.records
                 )
-                async with sessions() as session:
+                async with lock, sessions() as session:
                     orders = (
                         await session.scalars(
                             select(models.WorkOrder).where(
@@ -176,7 +190,8 @@ async def check(mp: pytest.MonkeyPatch) -> None:
                             )
                         )
                     ).all()
-                    assert len(orders) == 3
+                    assert len(orders) == 4
+                    assert sum(o.source_event_id == logout_turn for o in orders) == 1
                     assert sum(o.source_event_id == outage_turn for o in orders) == 1
                     receipts = (
                         await session.scalars(
@@ -187,20 +202,51 @@ async def check(mp: pytest.MonkeyPatch) -> None:
                             )
                         )
                     ).all()
-                    assert len(receipts) == 2 and all(
+                    assert len(receipts) == 3 and all(
                         row.response["state"] == "done" for row in receipts
                     )
                     assert {row.response["order_id"] for row in receipts} == {
-                        o.order_id for o in orders if o.source_event_id in (fault_turn, outage_turn)
+                        o.order_id
+                        for o in orders
+                        if o.source_event_id in (fault_turn, outage_turn, logout_turn)
                     }
                     assert [o.order_id for o in orders if o.source_event_id == fault_turn] == [
                         lost[0]
                     ]
                     assert all(o.detail and "测试" not in o.detail for o in orders)
-                print("PASS MCP audit, two durable recoveries, one order per turn")
+                assert len(audit.records) == 4
+                assert {r.turn_id for r in audit.records} == {o.source_event_id for o in orders}
+                print("PASS MCP audit, three durable recoveries, one order per turn")
+                for record in audit.records:
+                    case = {
+                        fault_turn: "lost_reply",
+                        outage_turn: "before_write",
+                        logout_turn: "session_changed_before_response",
+                    }.get(record.turn_id, "normal")
+                    assert record.attempts == (1 if case == "normal" else 2)
+                    assert record.code == (None if case == "normal" else "DEPENDENCY_UNAVAILABLE")
+                    print(
+                        "AUDIT",
+                        json.dumps(
+                            {
+                                "scenario": case,
+                                "call_id": record.call_id,
+                                "turn_id": record.turn_id,
+                                "code": record.code,
+                                "attempts": record.attempts,
+                                "elapsed_ms": record.elapsed_ms,
+                                "foreground_order_id": record.order_id,
+                                "database_order_id": next(
+                                    o.order_id
+                                    for o in orders
+                                    if o.source_event_id == record.turn_id
+                                ),
+                            }
+                        ),
+                    )
             finally:
                 server.should_exit = True
-                await task
+                await asyncio.wait_for(task, timeout=15)
 
 
 if __name__ == "__main__":

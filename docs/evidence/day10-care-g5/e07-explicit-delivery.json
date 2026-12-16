@@ -1,0 +1,93 @@
+{
+  "case": "E07",
+  "candidate": "fd7edab2e61707b308d49b5eefc96d5d1bab27e5c136621339d7ca9d6568c55b",
+  "worktree_head": "f9e946a",
+  "environment": "companion_test@0017, rollback-only PostgreSQL transaction, local HTTP, Edge, synthetic call receipts, controlled clock",
+  "scheduler": "Scoped run_once with a new repository per pass. Platform repository recreated at T+6. No process restart.",
+  "checks": {
+    "minutes": [
+      0,
+      5,
+      6,
+      10,
+      14,
+      15,
+      16
+    ],
+    "delivery_replays": "ignored",
+    "orders_before_deadline": 0,
+    "order_status": "open",
+    "order_kind": "missed_dose",
+    "same_order_at_minutes": [
+      15,
+      16
+    ],
+    "outside_http": 200,
+    "board_observation": "First verified view after T+16 scan. Wall time is separate from simulated business time."
+  },
+  "branches": {
+    "offline": {
+      "plan_id": "plan_12c600ff766640678206522f5bbfbb05",
+      "reminder_id": "b5874d17ce21439f854ebdfb02facc66",
+      "attempts": [
+        {
+          "call_id": "09cb4c87a592481a8fcb916d7677cfea",
+          "at": "2026-12-07T00:00:00+00:00",
+          "delivery": "offline"
+        },
+        {
+          "call_id": "233bc7fe23504db1bc5ffc4c2a2bb2c1",
+          "at": "2026-12-07T00:05:00+00:00",
+          "delivery": "offline"
+        },
+        {
+          "call_id": "5bf2956c2cf1423bb8197cfcd97b4686",
+          "at": "2026-12-07T00:10:00+00:00",
+          "delivery": "offline"
+        }
+      ],
+      "order_id": "c9c2083d569b46b1884ccc0ed17b0132",
+      "created_at": "2026-12-07T00:15:00+00:00",
+      "order_count": 1,
+      "last_outcome": null
+    },
+    "not_taken": {
+      "plan_id": "plan_8bd5ea8aa76f4fefa8f48dd2bb90626f",
+      "reminder_id": "3f52e05fe0fc4f4aa45c4eec8405f702",
+      "attempts": [
+        {
+          "call_id": "17a5ddae950a4c9d8811e2c9c84a7c4a",
+          "at": "2026-12-07T00:00:00+00:00",
+          "delivery": "accepted"
+        },
+        {
+          "call_id": "fc4df33c85fd4fc1a6a5b5535b1edfda",
+          "at": "2026-12-07T00:05:00+00:00",
+          "delivery": "accepted"
+        },
+        {
+          "call_id": "e29e63cc86574c40b76fe19c3045df1f",
+          "at": "2026-12-07T00:10:00+00:00",
+          "delivery": "accepted"
+        }
+      ],
+      "confirmation": {
+        "http": 200,
+        "at": "2026-12-07T00:00:02+00:00",
+        "state": "waiting"
+      },
+      "order_id": "5ecc9c18a8cb482bb00a53536913f742",
+      "created_at": "2026-12-07T00:15:00+00:00",
+      "order_count": 1,
+      "last_outcome": "not_taken"
+    }
+  },
+  "board": {
+    "edge": "159.0.4402.55",
+    "visible_rows": 2,
+    "ids_match": true,
+    "observed_at": "2026-12-16T09:14:31.236Z"
+  },
+  "outside_visible": 0,
+  "start": "2026-12-07T00:00:00+00:00"
+}
