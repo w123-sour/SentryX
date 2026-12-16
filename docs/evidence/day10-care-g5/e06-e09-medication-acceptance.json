@@ -1,0 +1,157 @@
+{
+  "scenario": "Day10 阶段二 E06–E09 用药确认、离线、拒服与迟到确认验收",
+  "executed_at": "2026-12-16T16:31:00+08:00",
+  "candidate": {
+    "sha": "fd7edab2e61707b308d49b5eefc96d5d1bab27e5c136621339d7ca9d6568c55b",
+    "branch": "codex/care-day10-g5",
+    "head_record": "1a9749e"
+  },
+  "environment": {
+    "timezone": "Asia/Shanghai",
+    "database": "companion_test@0017_voiceprint_consent_operator_role",
+    "test_env": "TEST_DATABASE_URL 与 DATABASE_URL 均指向 companion_test",
+    "normal_clock": false,
+    "note": "本节为自动化断言与假时钟加速演示，仅用于业务结论与看板可见性；正常时钟判定见 m08-wall-clock.json"
+  },
+  "commands": {
+    "targeted_pytest": "pytest -ra --tb=short -k \"test_care_day04_scheduler or test_care_day05_postgres or test_care_day07_phase3_postgres or test_care_missed_dose or test_care_reminder_timeline or test_care_work_order_claim\"",
+    "targeted_result": "73 passed, 901 deselected, 0 failed, 0 skipped, 8.89s",
+    "node": "node --test scripts/test_pad_medication.mjs",
+    "node_result": "5 passed, 0 failed"
+  },
+  "e06": {
+    "result": "通过",
+    "cases": [
+      {
+        "case": "partial、空定稿不提交确认",
+        "result": "不产生确认",
+        "evidence": "scripts/test_pad_medication.mjs: partial and empty final never commit"
+      },
+      {
+        "case": "本人明确确认生效一次",
+        "result": "通过",
+        "evidence": "test_care_day05_postgres.py::test_confirm_reminder_through_http_and_postgres"
+      },
+      {
+        "case": "同键重放返回原回执、同键改写 409、跨身份 403",
+        "result": "通过",
+        "evidence": "test_care_day01.py::test_care_confirm_replay_and_conflict"
+      },
+      {
+        "case": "确认后 T+15 不再重试、不建漏服单",
+        "result": "通过",
+        "evidence": "test_care_day04_scheduler.py::test_accepted_call_followed_by_confirmation_stops_retries"
+      }
+    ],
+    "pending": "含糊与重叠语音未在 Care 层单独构造；由语音侧不发起确认、pad 用例覆盖 partial 保证"
+  },
+  "e07": {
+    "result": "通过（自动化 + 隔离集成实例对账）",
+    "automated": [
+      "test_care_day04_scheduler.py::test_job_wakes_on_first_minute_then_escalates_before_rescan",
+      "test_care_missed_dose.py::test_e07_uses_original_deadline_and_returns_original_order_on_restart",
+      "test_care_day07_phase3_postgres.py::test_e07_retry_after_plan_change_keeps_frozen_snapshot",
+      "test_care_reminder_timeline.py::test_lost_ack_replays_exact_event_then_next_slot_creates_new_call",
+      "test_care_reminder_timeline.py::test_call_validity_hides_expired_pending_call"
+    ],
+    "onsite": {
+      "instance": "隔离集成实例（独立提交、独立连接）",
+      "simulated_clock": "2026-12-07T00:00:00Z 起（= 08:00 Asia/Shanghai，测试夹具假时钟）",
+      "teaching_ids": {
+        "elder": "c0cc23c7789940b9b23b67bbe52cc328_elder",
+        "room": "c0cc23c7789940b9b23b67bbe52cc328_room",
+        "building": "c0cc23c7789940b9b23b67bbe52cc328_building",
+        "staff": "c0cc23c7789940b9b23b67bbe52cc328_staff",
+        "plans": {
+          "offline": "plan_ac7cbba4d16844818bf149510f4fdee7",
+          "not_taken": "plan_4235b645415c4c0badcfcedcc1360170"
+        },
+        "reminders": {
+          "offline": "93f38853024b44f8a4e63b2580153ebe",
+          "not_taken": "fe9827977f3842e88c5bd722b9a08e8b"
+        }
+      },
+      "attempts": {
+        "offline": "3 次投递（00:00、00:05、00:10Z），设备无回执（delivery_status=null），状态保留",
+        "not_taken": "3 次投递（00:00、00:05、00:10Z），本人未确认（delivery_status=null），继续等待"
+      },
+      "escalation": "T+15 两实例各生成 1 单；模拟重启重复扫描（16:17:02Z）后订单数不变",
+      "order_ids": {
+        "offline": "35440b9fa42e4cbe8fba30201e1f27c8",
+        "not_taken": "31132267401c4679b6b318c4859d26e9"
+      },
+      "order_count_per_instance": 1,
+      "board": {
+        "instance": "隔离集成实例（create_app + 真实数据库）",
+        "visible": ["offline", "not_taken"],
+        "other_building_visible": 0,
+        "restarted_instance_visible": ["offline", "not_taken"],
+        "wall_clock_observed_at": "2026-12-16T16:17:03+08:00"
+      }
+    }
+  },
+  "e08": {
+    "result": "通过",
+    "cases": [
+      {
+        "case": "拒服立即转单且仅一单",
+        "result": "通过",
+        "evidence": "test_care_missed_dose.py::test_e08_refusal_via_confirmation_http_escalates_immediately_and_keeps_one_order"
+      },
+      {
+        "case": "拒服与超时并发共享一单",
+        "result": "通过",
+        "evidence": "test_care_missed_dose.py::test_refusal_and_timeout_share_one_order_under_concurrency; test_care_day07_phase3_postgres.py::test_e08_refusal_and_timeout_race_creates_one_order"
+      },
+      {
+        "case": "两名授权护工并发认领仅一人成功",
+        "result": "通过",
+        "evidence": "test_care_work_order_claim.py::test_e08_two_authorized_staff_can_only_claim_once"
+      },
+      {
+        "case": "处理与关闭权限、越权拒绝",
+        "result": "通过",
+        "evidence": "test_care_day07_phase3_postgres.py::test_e08_claim_and_close_permissions_on_real_sessions; test_care_day05_postgres.py::test_e08_refusal_and_parallel_claims_through_http"
+      }
+    ]
+  },
+  "e09": {
+    "result": "通过",
+    "cases": [
+      {
+        "case": "已转单未关闭时补交本人自述：追加一条记录，原单与认领保持",
+        "result": "通过",
+        "evidence": "test_care_day07_phase3_postgres.py::test_e09_late_confirmation_keeps_claimed_order_and_report"
+      },
+      {
+        "case": "迟到确认不静默关单、日报事实保留",
+        "result": "通过",
+        "evidence": "test_care_missed_dose.py::test_late_confirmation_keeps_the_refusal_order_and_original_receipt; test_care_daily_facts.py::test_late_confirmation_repeated_across_midnight"
+      },
+      {
+        "case": "重复迟到确认幂等",
+        "result": "通过",
+        "evidence": "test_care_day05_postgres.py::test_replay_restart_and_late_confirmation"
+      }
+    ]
+  },
+  "page_check": {
+    "url": "http://127.0.0.1:8123/#/staff/orders",
+    "result": "通过（浏览器登录后人工核对）",
+    "observed": "工单看板 2 行，均为漏服提醒、待处理、未认领；统计显示已超时未处理 2、待认领 2；无错误提示",
+    "account": "教学护工账号（用户名与密码仅存于本机教学库）"
+  },
+  "blockers_checked": {
+    "unauthorized_write": "无（跨身份确认 403、越权处理拒绝用例通过）",
+    "duplicate_order": "无（并发拒服/超时、重启重复扫描、重复迟到确认均唯一）",
+    "early_escalation": "无（M-08 early=false，截止前不转单）",
+    "restart_postponement": "无（重启沿用原截止与快照）",
+    "silent_close": "无（迟到确认追加记录、原单保持）"
+  },
+  "redaction": {
+    "raw_transcript_recorded": false,
+    "personal_fields_recorded": false,
+    "note": "教学实例 ID 为随机前缀；不含长者姓名、房间号明文、语音原文、令牌或连接串"
+  },
+  "verification_level": "自动化服务层 + 真实 PostgreSQL + 隔离集成实例 + 护工页面；未上真实平板与语音服务"
+}
