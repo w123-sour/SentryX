@@ -49,8 +49,11 @@ def script() -> ScriptDirectory:
 
 
 def test_revision_chain_is_single_head(script: ScriptDirectory) -> None:
-    """版本链必须是 0001 → … → 0015 → 0016 单 head。"""
-    assert script.get_heads() == ["0016_health_records_source_event"]
+    """版本链必须是 0001 → … → 0016 → 0017 单 head。"""
+    assert script.get_heads() == ["0017_voiceprint_consent_operator_role"]
+    assert script.get_revision("0017_voiceprint_consent_operator_role").down_revision == (
+        "0016_health_records_source_event"
+    )
     assert script.get_revision("0016_health_records_source_event").down_revision == (
         "0015_work_order_unassigned_help"
     )
@@ -284,6 +287,14 @@ def test_offline_ddl_has_platform_tables_and_constraints() -> None:
         "CREATE UNIQUE INDEX uq_health_records_source_event ON health_records "
         "(source_event_id) WHERE source_event_id IS NOT NULL"
     ) in sql
+    # ★ 0017：重建声纹同意审计角色 CHECK，放开 operator（运营端声纹）
+    assert (
+        "ALTER TABLE voiceprint_consents DROP CONSTRAINT ck_voiceprint_consents_actor_role" in sql
+    )
+    assert (
+        "ALTER TABLE voiceprint_consents ADD CONSTRAINT ck_voiceprint_consents_actor_role "
+        "CHECK (actor_role IN ('device', 'staff', 'operator'))"
+    ) in sql
 
 
 def test_0008_kind_check_built_after_building_backfill() -> None:
@@ -401,6 +412,22 @@ async def test_database_voiceprint_embedding_nullable(db_engine: AsyncEngine) ->
             )
         ).scalar_one()
         assert nullable == "YES"
+
+
+async def test_database_voiceprint_consent_role_check_allows_operator(
+    db_engine: AsyncEngine,
+) -> None:
+    """真连库：0017 之后声纹同意审计的 actor_role CHECK 放开了 operator。"""
+    async with db_engine.connect() as conn:
+        definition = (
+            await conn.execute(
+                text(
+                    "select pg_get_constraintdef(oid) from pg_constraint "
+                    "where conname='ck_voiceprint_consents_actor_role'"
+                )
+            )
+        ).scalar_one()
+        assert "'device'" in definition and "'staff'" in definition and "'operator'" in definition
 
 
 async def test_database_services_ledger_tables(db_engine: AsyncEngine) -> None:

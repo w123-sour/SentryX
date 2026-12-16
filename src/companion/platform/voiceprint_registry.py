@@ -48,6 +48,12 @@ def consent_id() -> str:
     return f"vpc_{secrets.token_hex(12)}"
 
 
+def _is_unique_violation(error: IntegrityError) -> bool:
+    """只认 PostgreSQL unique_violation(23505)；asyncpg 看 sqlstate、psycopg 看 pgcode。"""
+    orig = error.orig
+    return (getattr(orig, "sqlstate", None) or getattr(orig, "pgcode", None)) == "23505"
+
+
 def ensure_consent_allowed(actor_role: str, action: str) -> None:
     """越权在写库之前就拒掉：家属看不到也动不了声纹。"""
     if actor_role not in _ALLOWED_ROLES:
@@ -156,6 +162,10 @@ class SqlVoiceprintRegistry:
                 return enrolled
         except IntegrityError as error:
             # 并发重注册撞上部分唯一索引：后到的整体回滚，调用方重试或先撤销
+            # 只有 unique_violation(23505) 才是「已有有效声纹」；其它约束失败
+            # （CHECK / FK / NOT NULL）原样抛出记 500，别伪装成"先撤销再注册"
+            if not _is_unique_violation(error):
+                raise
             raise ContractError(
                 409, "VOICEPRINT_CONFLICT", "该长者已有有效声纹，请先撤销再注册。"
             ) from error
