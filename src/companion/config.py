@@ -117,6 +117,9 @@ class Settings(BaseSettings):
     embedding_api_key: str = ""
     embedding_base_url: str = ""
     embedding_model: str = ""
+    # 服务端截断维度（随请求携带 dimensions）：模型原生维度 > 1024 时填 1024
+    # 对齐仓储红线；留空则用模型原生维度
+    embedding_dimension: int | None = Field(default=None, ge=1)
     embedding_timeout_ms: int = Field(default=20000, ge=1)
 
     # 微信推送：公众号模板消息（默认形态，预留 channel 字段便于切换）

@@ -693,6 +693,54 @@ async def test_openai_compatible_embedding_request_shape() -> None:
     assert seen[0].headers["Authorization"] == "Bearer sk-test"
 
 
+async def test_openai_compatible_embedding_dimensions_sent_when_configured() -> None:
+    """dimensions 配置后随请求携带（服务端截断对齐 1024 红线）；非正值构造即拒。
+
+    背景：doubao-embedding-vision 原生 2048 维，实测方舟 OpenAI 兼容接口支持
+    dimensions 截断到 1024（2026-12-18）；未配置时 body 不携带该键（上方
+    请求形状用例的全等断言守护）。
+    """
+    seen: list[httpx.Request] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        seen.append(request)
+        return httpx.Response(200, json={"data": [{"embedding": [0.1]}]})
+
+    adapter = OpenAICompatibleEmbeddingAdapter(
+        base_url="https://embed.example.com/v1",
+        api_key="sk-test",
+        model="test-embedding",
+        timeout_ms=5000,
+        dimensions=1024,
+        transport=httpx.MockTransport(handler),
+    )
+    await adapter.embed("喜欢越剧")
+    assert json.loads(seen[0].content)["dimensions"] == 1024
+    with pytest.raises(ValueError):
+        OpenAICompatibleEmbeddingAdapter(
+            base_url="https://embed.example.com/v1",
+            api_key="",
+            model="m",
+            dimensions=0,
+        )
+
+
+def test_get_embedding_adapter_passes_dimensions_from_settings() -> None:
+    """装配缝守卫：Settings.embedding_dimension（.env EMBEDDING_DIMENSION）透传给 adapter。"""
+    from companion.config import Settings  # 局部导入不受分段守则限制
+    from companion.infra.adapters import get_embedding_adapter
+
+    adapter = get_embedding_adapter(
+        Settings(
+            embedding_adapter="real",
+            embedding_base_url="https://embed.example.com/v1",
+            embedding_model="m",
+            embedding_dimension=1024,
+        )
+    )
+    assert adapter._dimensions == 1024
+
+
 async def test_openai_compatible_embedding_failure() -> None:
     """real 档位：HTTP 错误与坏响应形状都抛 EmbeddingError，不吞错不假造向量。"""
     failing = OpenAICompatibleEmbeddingAdapter(

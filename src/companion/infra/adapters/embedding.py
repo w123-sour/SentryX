@@ -51,27 +51,37 @@ class OpenAICompatibleEmbeddingAdapter(EmbeddingAdapter):
         api_key: str,
         model: str,
         timeout_ms: int = 20000,
+        dimensions: int | None = None,
         transport: httpx.AsyncBaseTransport | None = None,
     ) -> None:
         if not base_url or not model:
             raise ValueError("embedding real 档位必须配置 base_url 与 model")
         if timeout_ms <= 0:
             raise ValueError("timeout_ms 必须大于 0")
+        if dimensions is not None and dimensions <= 0:
+            raise ValueError("dimensions 必须大于 0")
         self._base_url = base_url.rstrip("/")
         self._api_key = api_key
         self._model = model
         self._timeout_seconds = timeout_ms / 1000
+        # 服务端截断维度（OpenAI 兼容 dimensions 参数，MRL）：原生维度高于
+        # MEMORY_EMBEDDING_DIM(1024) 的模型（如 doubao-embedding-vision 2048）
+        # 靠它对齐仓储 1024 红线；None 则不携带该键，用模型原生维度。
+        self._dimensions = dimensions
         self._transport = transport
 
     async def embed(self, text: str) -> list[float]:
         headers = {"Authorization": f"Bearer {self._api_key}"} if self._api_key else None
+        payload: dict[str, object] = {"model": self._model, "input": [text]}
+        if self._dimensions is not None:
+            payload["dimensions"] = self._dimensions
         try:
             async with httpx.AsyncClient(
                 timeout=self._timeout_seconds, transport=self._transport
             ) as client:
                 response = await client.post(
                     f"{self._base_url}/embeddings",
-                    json={"model": self._model, "input": [text]},
+                    json=payload,
                     headers=headers,
                 )
                 response.raise_for_status()
