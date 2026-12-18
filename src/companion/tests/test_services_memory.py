@@ -738,6 +738,7 @@ def test_get_embedding_adapter_passes_dimensions_from_settings() -> None:
             embedding_dimension=1024,
         )
     )
+    assert isinstance(adapter, OpenAICompatibleEmbeddingAdapter)
     assert adapter._dimensions == 1024
 
 
