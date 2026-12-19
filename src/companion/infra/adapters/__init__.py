@@ -66,6 +66,7 @@ def get_embedding_adapter(settings: Settings) -> EmbeddingAdapter:
         api_key=settings.embedding_api_key,
         model=settings.embedding_model,
         timeout_ms=settings.embedding_timeout_ms,
+        dimensions=settings.embedding_dimension,
     )
 
 
